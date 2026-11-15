@@ -13,16 +13,29 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mendelev.mpos.core.access.Administration
 import com.mendelev.mpos.core.ui.*
-import java.math.BigDecimal
-import java.math.BigInteger
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable fun BackupScreen(model: BackupViewModel,onSettings: ()->Unit,onBack: ()->Unit) {
     val ui by model.state.collectAsStateWithLifecycle()
     val admin by Administration.session.state.collectAsStateWithLifecycle()
     LaunchedEffect(model,admin.generation) {model.open()}
-    val recoveryChooser=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {model.preparationSelected(it?.toString())}
-    val nativeChooser=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {model.nativeSelected(it?.toString())}
+    var selectedUri by androidx.compose.runtime.saveable.rememberSaveable {mutableStateOf<String?>(null)}
+    val recoveryChooser=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+        if(it==null || !admin.active) model.preparationSelected(null) else selectedUri=it.toString()
+    }
+    val notice by model.messages.state.collectAsStateWithLifecycle()
+    LaunchedEffect(admin.generation) {if(!admin.active) {if(selectedUri!=null) model.preparationSelected(null);selectedUri=null}}
+    selectedUri?.takeIf {admin.active}?.let {file->
+        var password by remember(file) {mutableStateOf("")}
+        fun cancel() {password="";selectedUri=null;model.preparationSelected(null)}
+        MposDialog("Пароль резервной копии",{cancel()},maxWidth=460.dp) {
+            MposField(password,{password=com.mendelev.mpos.core.access.RemotePasswordInput.restore(password,it)},"Пароль",password=true)
+            Text("Оставьте пустым, чтобы использовать пароль текущего входа администратора.",style=MaterialTheme.typography.bodySmall)
+            Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                BackupAction("Отмена",{cancel()},Modifier.weight(1f),style=ActionStyle.Secondary)
+                BackupAction("Открыть",{val chars=password.toCharArray();password="";selectedUri=null;model.preparationSelected(file,chars)},Modifier.weight(1f))
+            }
+        }
+    }
     val exporter=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {model.exportSelected(it?.toString())}
     ui.confirmation?.takeIf {admin.active && ui.epoch==admin.generation}?.let {p->
         var activeConfirmed by remember(p.id) {mutableStateOf(false)}
@@ -38,6 +51,7 @@ import java.math.BigInteger
             BackupAction("Отмена",{model.dismissApply()},style=ActionStyle.Secondary)
         }
     }
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         MposAppBar("Резервная копия") {BackupAction("Назад",onBack,style=ActionStyle.Secondary)}
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(24.dp),verticalArrangement=Arrangement.spacedBy(18.dp)) {
@@ -49,72 +63,35 @@ import java.math.BigInteger
                 Text("Для работы с резервными копиями войдите в администрирование")
                 BackupAction("Открыть настройки",onSettings)
             }
-            if(admin.active && (ui.picking || ui.busy || ui.error!=null)) BackupCard(Modifier.fillMaxWidth()) {
-                if(ui.picking) Text("Завершите выбор файла в системном окне")
-                if(ui.busy) Text("Подготавливаем или проверяем копию…",Modifier.testTag("backupBusy"))
+            if(admin.active) {
+                if(ui.picking && selectedUri==null) Text("Выберите файл в системном окне")
+                if(ui.busy) Text("Подготавливаем и проверяем копию…",Modifier.testTag("backupBusy"))
                 ui.error?.let {MposNotice(it,true)}
-            }
-            if(model.nativeEnabled && admin.active) BackupCard(Modifier.fillMaxWidth().testTag("nativeBackupActions")) {
-                Text("Сохранить копию",style=MaterialTheme.typography.titleMedium)
-                FlowRow(horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                    BackupAction("Создать копию",{if(model.beginExport()) try {exporter.launch("M-POS-"+java.time.LocalDate.now()+".mposnative")} catch(_:Exception) {model.exportSelected(null)}},Modifier.testTag("nativeBackupExport"),enabled=!ui.picking && !ui.busy)
-                    BackupAction("Проверить файл",{if(model.beginNativeInspection()) try {nativeChooser.launch(arrayOf("*/*"))} catch(_:Exception) {model.nativeSelected(null)}},Modifier.testTag("nativeBackupInspect"),style=ActionStyle.Secondary,enabled=!ui.picking && !ui.busy)
+                if(model.nativeEnabled) BackupCard(Modifier.testTag("nativeBackupActions")) {
+                    Text("Сохранить копию",style=MaterialTheme.typography.titleMedium)
+                    BackupAction("Сохранить копию",{if(model.beginExport()) try {
+                        exporter.launch("M-POS-"+java.time.LocalDate.now()+".mposnative")
+                    } catch(_:Exception) {model.exportSelected(null)}},Modifier.fillMaxWidth().testTag("nativeBackupExport"),enabled=!ui.picking && !ui.busy)
                 }
-            }
-            if(admin.active) BackupCard(Modifier.fillMaxWidth().testTag("recoveryActions")) {
-                Text("Восстановить данные",style=MaterialTheme.typography.titleMedium)
-                FlowRow(horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                    if(model.recoveryEnabled) BackupAction("Копия M-POS",{if(model.beginPreparation()) try {recoveryChooser.launch(arrayOf("*/*"))} catch(_:Exception) {model.preparationSelected(null)}},Modifier.testTag("recoveryPrepare"),enabled=!ui.picking && !ui.busy)
-                    if(model.recoveryEnabled) BackupAction("Защитные копии",model::loadRecovery,Modifier.testTag("recoveryInventory"),style=ActionStyle.Secondary,enabled=!ui.picking && !ui.busy)
-                }
-                Text("Перед заменой приложение проверит файл и сохранит защитную копию.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if(ui.activated && admin.active) MposNotice("Для завершения проверки закройте M-POS и откройте снова",false)
-            ui.prepared?.takeIf {admin.active && ui.epoch==admin.generation}?.let {p->
-                BackupCard(Modifier.fillMaxWidth().testTag("recoveryPrepared")) {
-                    Text("Готово к восстановлению",style=MaterialTheme.typography.titleMedium)
-                    Text("В выбранной копии: товаров ${p.source.products}, смен ${p.source.shifts}, чеков ${p.source.receipts}")
-                    RecoveryActivity("Выбранная копия",p.sourceActivity)
-                    RecoveryActivity("Защитная копия текущих данных",p.protection.activity)
-                    Text("Защитная копия: ${p.protection.id.take(8)} · "+java.time.Instant.ofEpochMilli(p.protection.createdAt).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime().toString().replace('T',' '))
-                    if(model.activationEnabled) BackupAction("Применить восстановление",{model.requestApply(p)},Modifier.testTag("recoveryApply"),enabled=!ui.busy)
-                    BackupAction("Очистить предпросмотр",{model.clear()},style=ActionStyle.Secondary)
-                }
-            }
-            ui.recovery?.takeIf {admin.active && ui.epoch==admin.generation}?.let {r->
-                BackupCard(Modifier.fillMaxWidth().testTag("recoveryInventoryResult")) {
-                    Text("Защитные копии",style=MaterialTheme.typography.titleMedium)
-                    Text("Проверено: ${r.protections.size} · Подготовлено восстановлений: ${r.prepared.size}")
-                    if(r.damaged>0) MposNotice("Записей, не прошедших проверку: ${r.damaged}. Их файлы сохранены и не будут применены автоматически",true)
-                    if(r.protections.isEmpty()) Text("Проверенных защитных копий пока нет")
-                    r.protections.forEach {p->
-                        Text("Копия ${p.id.take(8)} · "+java.time.Instant.ofEpochMilli(p.createdAt).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime().toString().replace('T',' '))
-                        Text("Товаров: ${p.report.products} · Смен: ${p.report.shifts} · Чеков: ${p.report.receipts}")
-                        RecoveryActivity("Сохранённое состояние",p.activity)
-                        if(model.activationEnabled) BackupAction("Подготовить копию ${p.id.take(8)}",{model.prepareProtection(p.id)},style=ActionStyle.Secondary,enabled=!ui.busy)
+                if(model.recoveryEnabled) BackupCard(Modifier.testTag("recoveryActions")) {
+                    Text("Восстановить из резервной копии",style=MaterialTheme.typography.titleMedium)
+                    BackupAction("Выбрать файл",{if(model.beginPreparation()) try {
+                        recoveryChooser.launch(arrayOf("*/*"))
+                    } catch(_:Exception) {model.preparationSelected(null)}},Modifier.fillMaxWidth().testTag("recoveryPrepare"),enabled=!ui.picking && !ui.busy && !ui.activated)
+                    ui.prepared?.takeIf {ui.epoch==admin.generation}?.let {p->
+                        Text("Товаров: ${p.source.products} · Смен: ${p.source.shifts} · Чеков: ${p.source.receipts}")
+                        if(model.activationEnabled) BackupAction("Восстановить",{model.requestApply(p)},Modifier.fillMaxWidth().testTag("recoveryApply"),enabled=!ui.busy)
+                        BackupAction("Отмена",{model.clear()},Modifier.fillMaxWidth(),style=ActionStyle.Secondary,enabled=!ui.busy)
                     }
-                    if(model.activationEnabled) r.prepared.forEach {p->BackupAction("Применить подготовку ${p.id.take(8)}",{model.requestApply(p)},style=ActionStyle.Secondary,enabled=!ui.busy)}
-                }
-            }
-            ui.native?.takeIf {admin.active && ui.epoch==admin.generation}?.let {n->
-                BackupCard(Modifier.fillMaxWidth().testTag("nativeBackupResult")) {
-                    Text(if(n.exported) "Копия сохранена" else "Файл проверен",style=MaterialTheme.typography.titleMedium)
-                    Text("Товаров: ${n.report.products} · Смен: ${n.report.shifts} · Чеков: ${n.report.receipts} · Фото: ${n.report.photos}")
-                    Text("Размер: ${n.report.bytes} байт")
-                    BackupAction("Очистить результат",{model.clear()},style=ActionStyle.Secondary)
+                    if(ui.activated) Text("Закройте и снова откройте M-POS для завершения восстановления")
                 }
             }
 
         }
     }
+    MposTopNotice(notice)
+    }
 }
-private fun money(minor: BigInteger)=BigDecimal(minor,2).toPlainString().replace('.',',')+" BYN"
-
-@Composable private fun RecoveryActivity(label: String,a: com.mendelev.mpos.data.backup.NativeSnapshotActivity) {
-    Text("$label: открытых смен ${a.openShifts}; "+(a.partials?.let {"частичных оплат $it"} ?: "частичные оплаты требуют отдельной проверки"))
-    a.paidMinor?.let {Text("$label — отмечено оплаченным: "+money(it.toBigInteger()))}
-}
-
 @Composable private fun BackupCard(modifier: Modifier=Modifier,content: @Composable ColumnScope.()->Unit) {
     Surface(modifier.fillMaxWidth(),shape=androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
         border=androidx.compose.foundation.BorderStroke(1.dp,MaterialTheme.colorScheme.outline),color=MaterialTheme.colorScheme.surface) {

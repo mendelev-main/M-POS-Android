@@ -62,7 +62,7 @@ class NativeBackupTest {
             val report=permit.write {access.export(Uri.fromFile(output).toString())}
             assertEquals(2L,report.products);assertEquals(2,report.photos);assertFalse(report.toString().contains("private-fixture"))
             assertEquals(report,permit.write {access.inspectNative(Uri.fromFile(output).toString())})
-            val extract=File(root,"read").apply {mkdir()};val files=output.inputStream().use {NativeBackupArchive.read(it,extract)}
+            val extract=File(root,"read").apply {mkdir()};val decoded=File(root,"decrypted.zip");ProtectedNativeBackup.open(output,decoded,"fixture-admin".toCharArray());val files=decoded.inputStream().use {NativeBackupArchive.read(it,extract)}
             assertArrayEquals(photos.file(id).readBytes(),files.photos.getValue(id).readBytes())
             restored=Room.databaseBuilder(context,CatalogDatabase::class.java,restoredName).createFromFile(files.database).build()
             val copy=restored!!

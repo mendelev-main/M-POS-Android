@@ -47,11 +47,20 @@ class NativeBackupRepository(context: Context,private val db: CatalogDatabase=Ca
             checkpoint("archived")
             val verify=File(root,"verify").apply {mkdir()}
             val read=archive.inputStream().use {NativeBackupArchive.read(it,verify) {coroutine.ensureActive();p.requireCurrent()}}
-            val report=report(archive,read);checkpoint("verified")
+            val protected=File(root,"protected.mposnative")
+            val password=Administration.session.copyBackupCredential(p)
+            try {
+                ProtectedNativeBackup.seal(archive,protected,password) {coroutine.ensureActive();p.requireCurrent()}
+                val decrypted=File(root,"verified-plain.zip")
+                ProtectedNativeBackup.open(protected,decrypted,password) {coroutine.ensureActive();p.requireCurrent()}
+                if(NativeBackupArchive.sha256(decrypted)!=NativeBackupArchive.sha256(archive)) throw BackupFailure("checksum","Проверка шифрования не пройдена")
+                if(!decrypted.delete() || !archive.delete()) throw BackupFailure("storage","Не удалось очистить временный файл")
+            } finally {password.fill('\u0000')}
+            val report=report(protected,read);checkpoint("verified")
             coroutine.ensureActive();p.requireCurrent()
             // SAF cannot promise atomic publication. Failed/cancelled writes remain explicitly unsuccessful.
             try {
-                context.contentResolver.openOutputStream(Uri.parse(uri),"wt")?.use {out->archive.inputStream().use {input->
+                context.contentResolver.openOutputStream(Uri.parse(uri),"wt")?.use {out->protected.inputStream().use {input->
                     val buffer=ByteArray(32768)
                     while(true) {coroutine.ensureActive();p.requireCurrent();val n=input.read(buffer);if(n<0) break;out.write(buffer,0,n)}
                     out.flush()
@@ -73,14 +82,16 @@ class NativeBackupRepository(context: Context,private val db: CatalogDatabase=Ca
         return staging {root->
             val archive=File(root,"input.mposnative")
             context.contentResolver.openInputStream(Uri.parse(uri))?.use {copyBounded(it,archive,coroutine,p)} ?: throw BackupFailure("read","Не удалось прочитать файл")
+            val plain=File(root,"readable.zip");val password=backupPassword(p)
+            try {ProtectedNativeBackup.open(archive,plain,password) {coroutine.ensureActive();p.requireCurrent()}} finally {password.fill('\u0000')}
             val directory=File(root,"verify").apply {mkdir()}
-            val files=archive.inputStream().use {NativeBackupArchive.read(it,directory) {coroutine.ensureActive();p.requireCurrent()}}
+            val files=plain.inputStream().use {NativeBackupArchive.read(it,directory) {coroutine.ensureActive();p.requireCurrent()}}
             report(archive,files).also {coroutine.ensureActive();p.requireCurrent()}
         }
     }
     private fun copyBounded(input: java.io.InputStream,dest: File,coroutine: kotlin.coroutines.CoroutineContext,p: AdminAuthorization) {
         dest.outputStream().use {out->val buffer=ByteArray(32768);var total=0L
-            while(true) {coroutine.ensureActive();p.requireCurrent();val n=input.read(buffer);if(n<0) break;total+=n;if(total>NativeBackupArchive.MAX_TOTAL+16*1024*1024) throw BackupFailure("size","Файл превышает ограничения");out.write(buffer,0,n)}
+            while(true) {coroutine.ensureActive();p.requireCurrent();val n=input.read(buffer);if(n<0) break;total+=n;if(total>NativeBackupArchive.MAX_TOTAL+17*1024*1024) throw BackupFailure("size","Файл превышает ограничения");out.write(buffer,0,n)}
         }
     }
     private fun report(archive: File,files: NativeBackupFiles): NativeBackupReport {

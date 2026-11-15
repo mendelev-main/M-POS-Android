@@ -588,3 +588,7 @@ AN01–AN09 local verification: 506JVM +26API36 business tests via ADB, lint/bui
 2026-11-13 EV01–EV05 implemented locally: кнопка обновления текущих событий, общая история5/next5, серверные статусы и read-only detail; authoritative refresh/restart/late-SSE protection и source generation guards. [Контракт](EVENTS-DIRECTORY.md). Требуется отдельное обновление backend/migration016, live и visual acceptance pending.
 
 2026-11-15 NF01–NF05 — implemented: [полный native-снимок](NATIVE-FULL-SNAPSHOT.md), включая настройки/secrets и журналы; новый Web import исключён по решению владельца. Локальные проверки и ручная приёмка фиксируются отдельно в harness/build-log.md.
+
+2026-11-15 NF06–NF09 — implemented: [защищённые выгружаемые копии/отправка владельцу](PROTECTED-BACKUP.md), новый verifier администратора, legacy ZIP/отдельный пароль восстановления. Backend не меняем по решению владельца; ручная серверная корректировка лояльности требует отдельной ротации. Локальные проверки — build-log.
+
+2026-11-15 NF10 — implemented: только два блока backup (сохранить файл/восстановить файл), NF07 Telegram backup отменён владельцем и удалён из UI/ViewModel/repository/специального transport. Пароль/проверки/автоматическая защита перед восстановлением сохранены. [Контракт](PROTECTED-BACKUP.md), локальные проверки — build-log.

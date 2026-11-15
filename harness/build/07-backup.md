@@ -138,3 +138,7 @@ B01: malformed отказ без потери данных; B02: roundtrip; B03:
 Текущий объём полного Web-переноса и ограничения: [WEB-RESTORE-FULL-PLAN](../../docs/WEB-RESTORE-FULL-PLAN.md). Старые TODO по settings и истории чеков уточнены этим документом. Native финансовые ledgers не переигрываются; исторические документы индексируются отдельно.
 
 2026-11-15: действующий scope NF01–NF05 — [NATIVE-FULL-SNAPSHOT.md](../../docs/NATIVE-FULL-SNAPSHOT.md). Только native restore; новый Web import исключён. Исторические статусы выше сохранены как история. Установка с нуля должна восстанавливать и настройки/secrets независимо от наличия прежнего Web import.
+
+2026-11-15 NF06–NF09: [парольная копия/Telegram владельцу](../../docs/PROTECTED-BACKUP.md), implemented, локальные проверки в build-log; UI/реальный Telegram pending.
+
+2026-11-15 NF10: NF07 отменён владельцем, сетевой backup удалён. [Текущий контракт](../../docs/PROTECTED-BACKUP.md): два блока сохранения/восстановления защищённого файла.

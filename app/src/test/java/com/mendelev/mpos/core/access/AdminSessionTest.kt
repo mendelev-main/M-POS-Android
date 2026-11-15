@@ -47,6 +47,17 @@ class AdminSessionTest {
         assertFalse(verifier.matches(CharArray(129) {'a'}))
     }
 
+    @Test fun backupCredentialIsACopyAndRequiresTheOriginalCurrentSession()=runBlocking {
+        val s=session();s.login("fixture".toCharArray())
+        val permit=AdminAuthorization(s,s.state.value.generation)
+        val copy=s.copyBackupCredential(permit);assertEquals("fixture",copy.concatToString());copy.fill('0')
+        val next=s.copyBackupCredential(permit);assertEquals("fixture",next.concatToString());next.fill('0')
+        s.logout();s.login("fixture".toCharArray())
+        try {s.copyBackupCredential(permit);fail("stale authority")} catch(_:CatalogFailure) {}
+        val other=session();other.login("fixture".toCharArray())
+        try {s.copyBackupCredential(AdminAuthorization(other,other.state.value.generation));fail("different session")} catch(_:CatalogFailure) {}
+        s.logout();other.logout()
+    }
     @Test fun backendProofIsTransientRevokedAndWipedEvenWhenRequestFails()=runBlocking {
         val s=session();s.login("fixture".toCharArray());val generation=s.state.value.generation
         var exposed: CharArray?=null

@@ -15,6 +15,42 @@ class BackupViewModelTest {
             @Suppress("UNCHECKED_CAST") override fun <T: ViewModel> create(modelClass: Class<T>)=BackupViewModel(access,native,recovery,web) as T
         })[BackupViewModel::class.java].also {it.open()}
     }
+    @Test fun fileExportUsesSelectedUriAndReportsSuccessOnlyAfterWriteCompletes()=runBlocking {
+        val store=ViewModelStore();val entered=CompletableDeferred<Unit>();val release=CompletableDeferred<Unit>();var calls=0
+        val native=object: NativeBackupAccess {
+            override suspend fun export(uri: String): NativeBackupReport {
+                assertEquals("fixture-file-uri",uri);calls++;entered.complete(Unit);release.await()
+                return NativeBackupReport(55_000_000,"a".repeat(64),0,0,0,0)
+            }
+            override suspend fun inspectNative(uri: String)=error("unused")
+        }
+        val model=make(store,BackupInspectionAccess {error("unused")},native=native)
+        try {
+            withContext(Dispatchers.Main) {assertTrue(model.beginExport());model.exportSelected("fixture-file-uri")}
+            entered.await();assertEquals(1,calls);assertNull(model.messages.state.value)
+            withContext(Dispatchers.Main) {assertFalse(model.beginExport())}
+            release.complete(Unit)
+            withTimeout(20000) {while(model.state.value.busy) delay(10)}
+            assertNotNull(model.messages.state.value);assertNull(model.state.value.error);assertNull(model.state.value.native)
+        } finally {release.complete(Unit);withContext(Dispatchers.Main) {store.clear()}}
+    }
+    @Test fun restorePasswordIsOnlyInOperationContextAndIsWipedAfterCompletion()=runBlocking {
+        val store=ViewModelStore();var received: CharArray?=null
+        val native=object: NativeBackupAccess {
+            override suspend fun export(uri: String)=error("unused")
+            override suspend fun inspectNative(uri: String): NativeBackupReport {
+                received=currentCoroutineContext()[BackupPassword]?.value
+                assertEquals("fixture-override",received!!.concatToString())
+                return NativeBackupReport(1,"a".repeat(64),0,0,0,0)
+            }
+        }
+        val model=make(store,BackupInspectionAccess {error("unused")},native=native);val input="fixture-override".toCharArray()
+        try {
+            withContext(Dispatchers.Main) {assertTrue(model.beginNativeInspection());model.nativeSelected("fixture-uri",input)}
+            withTimeout(20000) {while(model.state.value.native==null) delay(10)}
+            withContext(Dispatchers.Main) {assertTrue(input.all {it=='\u0000'});assertTrue(received!!.all {it=='\u0000'})}
+        } finally {withContext(Dispatchers.Main) {store.clear()}}
+    }
     @Test fun productionNativeOnlyModelDoesNotOfferWebSelection()=runBlocking {
         val store=ViewModelStore()
         try {

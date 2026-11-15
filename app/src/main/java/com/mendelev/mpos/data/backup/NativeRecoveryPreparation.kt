@@ -93,9 +93,12 @@ class NativeRecoveryPreparation(context: Context,private val db: CatalogDatabase
                 val coroutine=currentCoroutineContext();val archive=File(dir,"source.mposnative")
                 resolver.openInputStream(Uri.parse(uri))?.use {input->FileOutputStream(archive).use {out->
                     val buffer=ByteArray(32768);var size=0L
-                    while(true) {p.requireCurrent();coroutine.ensureActive();val n=input.read(buffer);if(n<0) break;size+=n;if(size>NativeBackupArchive.MAX_TOTAL+16*1024*1024) throw BackupFailure("size","Файл превышает ограничения");out.write(buffer,0,n)}
+                    while(true) {p.requireCurrent();coroutine.ensureActive();val n=input.read(buffer);if(n<0) break;size+=n;if(size>NativeBackupArchive.MAX_TOTAL+17*1024*1024) throw BackupFailure("size","Файл превышает ограничения");out.write(buffer,0,n)}
                     out.fd.sync()
                 }} ?: throw BackupFailure("read","Не удалось прочитать файл")
+                val decoded=File(dir,"decrypted.zip");val password=backupPassword(p)
+                try {ProtectedNativeBackup.open(archive,decoded,password) {p.requireCurrent();coroutine.ensureActive()}} finally {password.fill('\u0000')}
+                check(archive.delete() && decoded.renameTo(archive)) {"Не удалось подготовить резервную копию"}
                 val source=checkArchive(archive,p);checkpoint("sourceVerified")
                 // Invalid input never creates a target copy. A published protection survives later failures.
                 val protected=protection(p)

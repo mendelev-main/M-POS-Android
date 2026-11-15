@@ -25,8 +25,8 @@ class EmbeddedPasswordVerifier(private val salt: String=SALT,private val expecte
     }
     private fun hex(value: String)=value.chunked(2).map {it.toInt(16).toByte()}.toByteArray()
     private companion object {
-        const val SALT="30e743393673f76e23e843be6302617e"
-        const val EXPECTED="4b783bac918ab75c9a045f11de96a324bf8a5cf69768f3a159c303a4636a6466"
+        const val SALT="83a9fb4a264daaa9a401670968f3405c"
+        const val EXPECTED="24e92300f5b326d61813f48ab3b7c40b57c406672880c8324b2caa4d642b6e4c"
     }
 }
 
@@ -54,6 +54,10 @@ class AdminSession(private val verifier: PasswordVerifier=EmbeddedPasswordVerifi
         } finally {password.fill('\u0000')}
     }
     suspend fun logout()=mutex.withLock {backendCredential?.fill('\u0000');backendCredential=null;mutable.value=AdminState(false,mutable.value.generation+1)}
+    /** Short locked copy; the caller wipes the returned value after encryption. */
+    internal suspend fun copyBackupCredential(expected: AdminAuthorization): CharArray = authorized(expected) {
+        backendCredential?.copyOf() ?: throw CatalogFailure("access","Войдите в администрирование заново")
+    }
     /** Transient successful login only, for the Web backend's administrative adjustment proof. */
     internal suspend fun <T> withBackendCredential(generation: Long,block: suspend (CharArray)->T): T=authorized {
         if(state.value.generation!=generation) throw CatalogFailure("access","Сессия этой формы завершена")
