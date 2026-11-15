@@ -12,16 +12,17 @@ import java.util.UUID
 
 data class InventoryInlineCount(val draftId: String,val product: InventoryProduct,val generation: String,val raw: String)
 data class InventoryCountForm(val draftId: String,val product: InventoryProduct,val generation: String,val raw: String="",val discarding: Boolean=false)
-data class InventoryUi(val snapshot: InventorySnapshot?=null,val form: InventoryConfig?=null,val pending: Boolean=false,val blocked: Boolean=true,val unresolved: InventoryCommand?=null,val message: String?=null,val countForm: InventoryCountForm?=null,val closedId: String?=null,val canEdit: Boolean=false,val inlineInputs: Map<String,InventoryInlineCount> = emptyMap()) {
+data class InventoryUi(val snapshot: InventorySnapshot?=null,val form: InventoryConfig?=null,val pending: Boolean=false,val autosaving: Boolean=false,val blocked: Boolean=true,val unresolved: InventoryCommand?=null,val message: String?=null,val countForm: InventoryCountForm?=null,val closedId: String?=null,val canEdit: Boolean=false,val inlineInputs: Map<String,InventoryInlineCount> = emptyMap()) {
     val dirty get()=(form!=null && form!=snapshot?.document?.config) || countForm!=null
 }
 class InventoryViewModel(private val access: InventoryAccess): ViewModel() {
     private val mutable=MutableStateFlow(InventoryUi());val state=mutable.asStateFlow()
     private val forms=AdminForms(viewModelScope)
-    private fun revoke() {requestedFix=null;afterFlush=null;mutable.update {it.copy(form=null,countForm=null,canEdit=false,inlineInputs=emptyMap())}}
-    private fun update(change: (InventoryUi)->InventoryUi) {mutable.update {old->change(old).let {if(forms.current()) it.copy(canEdit=true) else it.copy(form=null,countForm=null,canEdit=false,inlineInputs=emptyMap())}}}
+    // Configuration is administrative; the active stock count is operational.
+    private fun revoke() {mutable.update {it.copy(form=it.snapshot?.document?.config)}}
+    private fun update(change: (InventoryUi)->InventoryUi) {mutable.update {change(it).copy(canEdit=true)}}
     init {forms.watch(::revoke);refresh()}
-    private fun available()=forms.current() && !state.value.pending && !state.value.blocked && state.value.unresolved==null
+    private fun available()=!state.value.pending && !state.value.blocked && state.value.unresolved==null
     fun refresh() {
         if(state.value.pending || state.value.unresolved!=null || state.value.dirty) return
         forms.reopen(::revoke)
@@ -33,9 +34,9 @@ class InventoryViewModel(private val access: InventoryAccess): ViewModel() {
             finally {update {it.copy(pending=false)}}
         }
     }
-    fun change(edit: (InventoryConfig)->InventoryConfig) {if(available() && state.value.countForm==null) update {it.copy(form=it.form?.let(edit),message=null)}}
+    fun change(edit: (InventoryConfig)->InventoryConfig) {if(forms.current() && available() && state.value.countForm==null) update {it.copy(form=it.form?.let(edit),message=null)}}
     fun discard() {if(!state.value.pending && state.value.unresolved==null) update {it.copy(form=it.snapshot?.document?.config,message=null)}}
-    fun save() {if(state.value.countForm!=null) return;state.value.form?.let {submitAction(InventoryAction.Configure(it.copy(enabled=true)))}}
+    fun save() {if(!forms.current() || state.value.countForm!=null) return;state.value.form?.let {submitAction(InventoryAction.Configure(it.copy(enabled=true)))}}
     fun start(type: String) {
         if(state.value.dirty) {update {it.copy(message="Сначала сохраните настройки")};return}
         submitAction(InventoryAction.Start(UUID.randomUUID().toString(),type))
@@ -110,7 +111,7 @@ class InventoryViewModel(private val access: InventoryAccess): ViewModel() {
     private var afterFlush: (() -> Unit)?=null
     fun inlineRaw(id: String,raw: String) {
         val u=state.value
-        if(!forms.current() || (u.blocked || u.unresolved!=null) && !u.pending) return
+        if((u.blocked || u.unresolved!=null) && !u.pending) return
         val snapshot=u.snapshot ?: return;val draft=snapshot.document.draft ?: return
         if(draft.counts.any {it.product.id==id && it.fixed!=null}) return
         val product=snapshot.products.find {it.id==id} ?: return
@@ -132,7 +133,7 @@ class InventoryViewModel(private val access: InventoryAccess): ViewModel() {
         if(inlineJob?.isActive==true) return
         inlineJob=viewModelScope.launch {
             delay(300)
-            while(forms.current()) {
+            while(true) {
                 if(state.value.pending) {delay(30);continue}
                 if(state.value.blocked || state.value.unresolved!=null) break
                 val entry=state.value.inlineInputs.entries.firstOrNull()
@@ -147,7 +148,7 @@ class InventoryViewModel(private val access: InventoryAccess): ViewModel() {
                 val action=InventoryAction.Count(input.draftId,input.product,input.raw,input.generation)
                 val command=InventoryCommand(UUID.randomUUID().toString(),snapshot.ownerId,snapshot.revision,action)
                 try {command.validate()} catch(e:Exception) {afterFlush=null;requestedFix=null;update {it.copy(message=e.message)};break}
-                submit(command)?.join()
+                submit(command,autosaving=true)?.join()
                 val saved=state.value.snapshot?.document?.draft?.counts?.find {it.product.id==id}
                 if(state.value.blocked || state.value.unresolved!=null || saved?.raw!=input.raw || !InventoryRules.sameStock(saved.product,input.product) || saved.generation!=input.generation) {afterFlush=null;requestedFix=null;break}
                 update {it.copy(inlineInputs=if(it.inlineInputs[id]==input) it.inlineInputs-id else it.inlineInputs)}
@@ -155,11 +156,11 @@ class InventoryViewModel(private val access: InventoryAccess): ViewModel() {
         }
     }
     fun retry() {if(!state.value.pending) state.value.unresolved?.let(::submit)}
-    private fun submit(c: InventoryCommand): Job? {
-        val permit=try {forms.command(c.commandId)} catch(e:CatalogFailure) {update {it.copy(message=e.message)};return null}
-        update {it.copy(pending=true,unresolved=c,message=null)}
+    private fun submit(c: InventoryCommand,autosaving: Boolean=false): Job? {
+        val permit=try {if(c.action is InventoryAction.Configure) forms.command(c.commandId) else null} catch(e:CatalogFailure) {update {it.copy(message=e.message)};return null}
+        update {it.copy(pending=true,autosaving=autosaving,unresolved=c,message=null)}
         return viewModelScope.launch {
-            try {withContext(Dispatchers.IO) {access.outcome(c) ?: permit.write {access.commit(c)}};saved(c)}
+            try {withContext(Dispatchers.IO) {access.outcome(c) ?: if(permit!=null) permit.write {access.commit(c)} else access.commit(c)};saved(c)}
             catch(e:CancellationException) {throw e}
             catch(e:Exception) {
                 try {
@@ -167,13 +168,14 @@ class InventoryViewModel(private val access: InventoryAccess): ViewModel() {
                     else {val s=withContext(Dispatchers.IO) {access.snapshot()};update {it.copy(snapshot=s,unresolved=null,blocked=false,message=if(e is CatalogFailure) e.message else "Изменение не сохранено. Повторите действие")}}
                 } catch(e2:CancellationException) {throw e2}
                 catch(_:Exception) {update {it.copy(blocked=true,unresolved=c,message="Результат неизвестен. Проверьте результат той же команды")}}
-            } finally {update {it.copy(pending=false)}}
+            } finally {update {it.copy(pending=false,autosaving=false)}}
         }
     }
     private suspend fun saved(c: InventoryCommand) {
-        update {it.copy(unresolved=null,blocked=true,form=null,countForm=null,closedId=(c.action as? InventoryAction.Finish)?.draftId,message="Изменение инвентаризации сохранено")}
+        // Keep the current form and rows mounted until the fresh snapshot is ready.
+        update {it.copy(unresolved=null,countForm=null,closedId=(c.action as? InventoryAction.Finish)?.draftId,message=null)}
         try {val s=withContext(Dispatchers.IO) {access.snapshot()};update {it.copy(snapshot=s,form=s.document.config,blocked=false)}}
         catch(e:CancellationException) {throw e}
-        catch(_:Exception) {update {it.copy(message="Изменение сохранено. Повторите чтение")}}
+        catch(_:Exception) {update {it.copy(blocked=true,form=null,message="Изменение сохранено. Повторите чтение")}}
     }
 }

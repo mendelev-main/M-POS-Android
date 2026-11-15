@@ -15,12 +15,14 @@ class InventoryRulesTest {
         assertEquals(date("2026-10-01"),InventoryRules.period(date("2026-12-31"),"quarterly"))
         assertEquals(date("2027-01-01"),InventoryRules.period(date("2027-01-01"),"quarterly"))
     }
-    @Test fun remindersOnlyFirstSevenCalendarDaysAndCompletedPeriodSuppressesThem() {
+    @Test fun remindersPersistUntilCompletedIncludingOverduePeriods() {
         val c=InventoryConfig(true,"monthly",setOf("p"))
-        assertTrue(InventoryRules.due(c,date("2026-03-01")));assertTrue(InventoryRules.due(c,date("2026-03-07")));assertFalse(InventoryRules.due(c,date("2026-03-08")))
+        assertTrue(InventoryRules.due(c,date("2026-03-01")));assertTrue(InventoryRules.due(c,date("2026-03-07")));assertTrue(InventoryRules.due(c,date("2026-03-08")));assertTrue(InventoryRules.due(c,date("2026-03-31")))
         assertFalse(InventoryRules.due(c.copy(lastCompleted="2026-03-02"),date("2026-03-05")))
         assertTrue(InventoryRules.due(c.copy(lastCompleted="2026-02-28"),date("2026-03-05")))
         assertFalse(InventoryRules.due(InventoryConfig(),date("2026-03-01")))
+        assertTrue(InventoryRules.due(c.copy(frequency="quarterly"),date("2026-03-31")))
+        assertFalse(InventoryRules.due(c.copy(lastCompleted="2026-03-10"),date("2026-03-31")))
     }
     @Test fun fingerprintsAreStableForSelectionOrderAndBindStartIdentityAndRevision() {
         val a=InventoryCommand("c","o",2,InventoryAction.Configure(InventoryConfig(true,"weekly",linkedSetOf("a","b"))))

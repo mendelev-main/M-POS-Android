@@ -59,9 +59,9 @@ class AdminViewModel : ViewModel() {
     Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
         if(iconOnly) Surface(onClick={if(session.active) onPanel?.invoke() else opened=true},enabled=!ui.busy,
             modifier=Modifier.size(48.dp).testTag("adminControl").semantics {contentDescription="Панель администратора";selected=session.active},
-            shape=RoundedCornerShape(16.dp),color=if(session.active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+            shape=RoundedCornerShape(14.dp),color=if(session.active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
             contentColor=if(session.active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            border=BorderStroke(if(session.active) 2.dp else 1.dp,if(session.active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)) {
+            border=BorderStroke(1.dp,if(session.active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)) {
             Box(contentAlignment=Alignment.Center) {MposPosIcon("admin",Modifier.size(22.dp))}
         } else
         MposButton("Панель администратора",
@@ -69,12 +69,6 @@ class AdminViewModel : ViewModel() {
             modifier=Modifier.testTag("adminControl"))
     }
     if(opened && !session.active) MposDialog("Панель администратора",{opened=false;password=""},closable=!ui.busy,maxWidth=440.dp,contentPadding=24.dp,spacing=20.dp) {
-        Surface(shape=RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.primaryContainer,
-            modifier=Modifier.size(52.dp)) {
-            Box(contentAlignment=Alignment.Center) {
-                MposPosIcon("admin",Modifier.size(26.dp),tint=MaterialTheme.colorScheme.primary)
-            }
-        }
         MposField(password,{password=com.mendelev.mpos.core.access.RemotePasswordInput.restore(password,it)},"Пароль администратора",Modifier.testTag("adminPassword"),
             enabled=!ui.busy,password=true,error=ui.error)
         MposButton("Войти",{val submitted=password.toCharArray();password="";model.login(submitted)},

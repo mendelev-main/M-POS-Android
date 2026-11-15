@@ -45,8 +45,7 @@ class AdminCapabilityMatrixTest {
                 check("supplier.$i") {SupplierRepository(db).commit(SupplierCommand("denied-supplier-$i",seed.owner,a))}
             check("purchase.order.cancel") {PurchaseOrderRepository(db).commit(PurchaseOrderCommand("denied-order-cancel",seed.owner,seed.order.id,seed.order.revision,PurchaseOrderAction.Cancel))}
             // Purchase save/place/edit and receiving save/post are operational (OperatorReceivingAccessTest).
-            for((i,a) in listOf(InventoryAction.Configure(InventoryConfig()),InventoryAction.Start("count","adhoc"),InventoryAction.Count("count",product,"9","generation"),InventoryAction.Fix("count",p.id,"generation"),InventoryAction.Finish("count",false),InventoryAction.Finish("count",true)).withIndex())
-                check("inventory.$i") {inventory.commit(InventoryCommand("denied-inventory-$i",seed.owner,inv.revision,a))}
+            check("inventory.configure") {inventory.commit(InventoryCommand("denied-inventory-config",seed.owner,inv.revision,InventoryAction.Configure(InventoryConfig())))}
             val before=tables(db)
             Administration.session.logout()
             for((name,call) in calls) {

@@ -28,6 +28,26 @@ class InventoryViewModelTest {
         @Suppress("UNCHECKED_CAST") override fun <T: ViewModel> create(modelClass: Class<T>): T=com.mendelev.mpos.feature.inventory.InventoryViewModel(f) as T
     })[com.mendelev.mpos.feature.inventory.InventoryViewModel::class.java]
     private suspend fun ready(vm: com.mendelev.mpos.feature.inventory.InventoryViewModel)=withTimeout(20_000) {vm.state.first {!it.pending}}
+    @Test fun inlineSaveKeepsFormAndLatestInputWhileSnapshotIsDelayed(): Unit=runBlocking {
+        val store=ViewModelStore();val f=Fake()
+        try {
+            f.s=f.s.copy(document=InventoryDocument(config=InventoryConfig(true,"monthly",setOf("p")),
+                draft=InventoryDraft("draft","scheduled",1,f.s.today,listOf(f.p))))
+            com.mendelev.mpos.core.access.Administration.session.logout()
+            val vm=withContext(Dispatchers.Main) {model(store,f)};ready(vm)
+            f.readGate=CompletableDeferred()
+            withContext(Dispatchers.Main) {vm.inlineRaw("p","1")}
+            val saving=withTimeout(20_000) {vm.state.first {it.pending && it.autosaving && it.unresolved==null}}
+            assertNotNull(saving.form);assertFalse(saving.blocked)
+            withContext(Dispatchers.Main) {vm.inlineRaw("p","1.25")}
+            assertEquals("1.25",vm.state.value.inlineInputs["p"]!!.raw)
+            f.readGate!!.complete(Unit)
+            val saved=withTimeout(20_000) {vm.state.first {!it.pending && it.inlineInputs.isEmpty()}}
+            assertEquals("1.25",saved.snapshot!!.document.draft!!.counts.single().raw)
+            assertNotNull(saved.form);assertFalse(saved.autosaving);assertFalse(saved.blocked)
+            assertEquals(2,f.calls)
+        } finally {f.readGate?.complete(Unit);withContext(Dispatchers.Main) {store.clear()}}
+    }
     @Test fun delayedRefreshBlocksStartUntilSavedConfigurationIsRead(): Unit=runBlocking {
         val store=ViewModelStore();val f=Fake()
         try {

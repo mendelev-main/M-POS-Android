@@ -18,39 +18,40 @@ internal object RestoredDeviceSettings {
         file.parentFile?.mkdirs();val a=AtomicFile(file);val out=a.startWrite()
         try {out.write(bytes);a.finishWrite(out)} catch(e:Exception) {a.failWrite(out);throw e}
     }
-    suspend fun apply(context: Context) {
+    suspend fun apply(context: Context,db: CatalogDatabase=CatalogDatabase.get(context)) {
         if(marker(context).exists()) return
-        val db=CatalogDatabase.get(context)
         val raw=db.workspace().document(WebSettingsMapping.DEVICE)?.payload ?: return
         WebSettingsMapping.validate(raw)
         val j=WebSettingsMapping.decode(raw)
         val backend=WebSettingsMapping.backend(j,AppDataset.paths(context).id)
-        val telegram=WebSettingsMapping.telegram(j)
+        val telegram=WebSettingsMapping.telegram(j).let {it.copy(receivingDataset=if(it.receivingTtn) AppDataset.paths(context).id else "")}
         val printers=WebSettingsMapping.printers(j)
         write(File(context.noBackupFilesDir,"backend-settings-v1.enc"),TelegramKeystoreCipher("mpos.backend.settings.v1").encrypt(BackendSettingsCodec.encode(backend).toByteArray()))
         write(File(context.noBackupFilesDir,"telegram-settings-v1.enc"),TelegramKeystoreCipher().encrypt(TelegramSettingsCodec.encode(telegram).toByteArray()))
-        if(backend.url.isNotBlank() && backend.deviceKey.isNotBlank()) BackendPublication(context).storeDemand(backend,j.optBoolean("demandOverload"))
+        val runtime=db.workspace().documentsByPrefix(NativeRuntimeSnapshot.PREFIX)
+        if(runtime.isNotEmpty()) NativeRuntimeSnapshot.restore(context,runtime.associate {it.id to it.payload})
+        else if(backend.url.isNotBlank() && backend.deviceKey.isNotBlank()) {
+            val state=JSONObject().put("version",1).put("availabilityRevision",0).put("overload",j.optBoolean("demandOverload"))
+            write(File(context.noBackupFilesDir,"backend-publication-${backend.target()}-${backend.datasetId}.enc"),TelegramKeystoreCipher("mpos.backend.publication.v1").encrypt(state.toString().toByteArray()))
+        }
         PrinterSettingsStore(File(context.filesDir,"printer-configurations-v1.json")) {false}.restore(printers)
         check(context.getSharedPreferences("mpos-appearance",Context.MODE_PRIVATE).edit().putString("theme",j.getString("theme")).commit())
-        // Restoration is not a new shift/month event. Do not send a historical monthly report on login.
-        val recipient=java.security.MessageDigest.getInstance("SHA-256").digest("${telegram.botToken}:${telegram.chatId}:${telegram.threadId}".toByteArray()).joinToString("") {"%02x".format(it)}
-        FileTelegramJournal(File(context.noBackupFilesDir,"telegram-delivery-v1")).put("month:${TelegramMessages.previousMonth(java.time.LocalDate.now())}:$recipient","restored")
         write(marker(context),byteArrayOf(1))
     }
     /** Capture current edited settings in native backups, without mutating the active DB. */
-    fun capture(context: Context,base: String): String {
-        val j=WebSettingsMapping.decode(base)
+    fun capture(context: Context,base: String?=null): String {
+        val j=base?.let(WebSettingsMapping::decode) ?: JSONObject().put("version",1).put("source","native")
+            .put("company",JSONObject()).put("telegram",JSONObject()).put("network",JSONObject())
+            .put("printerSettings",JSONObject()).put("printer",JSONObject())
         j.put("theme",context.getSharedPreferences("mpos-appearance",Context.MODE_PRIVATE).getString("theme","light"))
-        val b=File(context.noBackupFilesDir,"backend-settings-v1.enc")
-        if(b.exists()) {
-            val backend=BackendSettingsStore(b,TelegramKeystoreCipher("mpos.backend.settings.v1")) {false}.read()
-            j.put("backendNative",JSONObject(BackendSettingsCodec.encode(backend)))
-            if(backend.url.isNotBlank() && backend.deviceKey.isNotBlank()) j.put("demandOverload",BackendPublication(context).demand(backend))
-        }
-        val t=File(context.noBackupFilesDir,"telegram-settings-v1.enc")
-        if(t.exists()) j.put("telegramNative",JSONObject(TelegramSettingsCodec.encode(TelegramSettingsStore(t,TelegramKeystoreCipher()) {false}.read())))
-        val p=File(context.filesDir,"printer-configurations-v1.json")
-        if(p.exists()) j.put("printersNative",JSONArray(p.readText()))
+        val backend=BackendSettingsStore(File(context.noBackupFilesDir,"backend-settings-v1.enc"),TelegramKeystoreCipher("mpos.backend.settings.v1")) {false}.read()
+        j.put("backendNative",JSONObject(BackendSettingsCodec.encode(backend)))
+        j.put("demandOverload",if(backend.url.isNotBlank() && backend.deviceKey.isNotBlank()) BackendPublication(context).demand(backend) else false)
+        val telegram=TelegramSettingsStore(File(context.noBackupFilesDir,"telegram-settings-v1.enc"),TelegramKeystoreCipher()) {false}.read()
+        j.put("telegramNative",JSONObject(TelegramSettingsCodec.encode(telegram)))
+        // openRead recovers AtomicFile .bak; absent settings must clear stale imported values.
+        val printers=PrinterSettingsStore(File(context.filesDir,"printer-configurations-v1.json")) {false}.portableSnapshot()
+        j.put("printersNative",JSONArray(printers))
         return WebSettingsMapping.envelope(j).also(WebSettingsMapping::validate)
     }
 }

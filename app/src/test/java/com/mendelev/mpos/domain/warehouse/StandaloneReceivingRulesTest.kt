@@ -6,11 +6,11 @@ import org.junit.Test
 class StandaloneReceivingRulesTest {
     private val p=ReceivingProduct("p","Молоко","l",1,1,"10","2",false)
     private fun draft()=ReceivingDraft("invoice",null,lines=listOf(ReceivingLine(p,"10","l","","l","40")))
-    @Test fun noSyntheticOrderAndExactStockWeightedCostHaveNoDiscrepancy() {
+    @Test fun noSyntheticOrderAndLatestUnitCostHaveNoDiscrepancy() {
         val d=draft();ReceivingRules.validate(d)
         assertNull(d.order);assertEquals(ReceivingRules.STANDALONE,d.key);assertEquals("Без поставщика",d.supplierName)
         val result=ReceivingPostingRules.preview(d,null,listOf(p))
-        assertEquals(4000L,result.totalMinor);assertEquals("20",result.lines.single().newStock);assertEquals("3",result.lines.single().newCost)
+        assertEquals(4000L,result.totalMinor);assertEquals("20",result.lines.single().newStock);assertEquals("4",result.lines.single().newCost)
         assertNull(result.lines.single().expected);assertNull(result.lines.single().shortage);assertNull(result.lines.single().overage);assertFalse(result.hasOverage)
     }
     @Test fun incompleteEmptyDraftIsSaveableButCannotBePostedAndSupplierIsSnapshot() {

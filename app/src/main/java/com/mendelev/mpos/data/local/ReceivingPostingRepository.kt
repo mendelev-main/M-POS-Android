@@ -22,7 +22,7 @@ class ReceivingPostingRepository(private val db: CatalogDatabase,private val clo
             if(db.catalog().config()?.ownerId!=c.actorId) throw CatalogFailure("owner","Команда относится к другой установке")
             outcome(c)?.let {return@withTransaction it}
             val shift=db.shifts().active().singleOrNull() ?: throw CatalogFailure("shift","Откройте смену перед приёмкой поставки")
-            if(c.costPolicy!=2) throw CatalogFailure("policy","Для нового прихода требуется актуальное правило себестоимости")
+            if(c.costPolicy!=4) throw CatalogFailure("policy","Для нового прихода требуется актуальное правило себестоимости")
             val d=c.draft;val draftDoc=db.workspace().document(ReceivingCodec.KEY) ?: throw CatalogFailure("conflict","Сначала сохраните черновик")
             val drafts=ReceivingCodec.decode(draftDoc.payload);val saved=drafts.find {it.orderId==d.key}
             if(saved?.revision!=c.revision || saved.draft!=d) throw CatalogFailure("conflict","Черновик изменился. Сохраните и проверьте его заново")

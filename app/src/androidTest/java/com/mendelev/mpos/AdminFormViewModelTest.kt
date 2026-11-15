@@ -61,17 +61,17 @@ class AdminFormViewModelTest {
             waitFor {!purchase.state.value.saving && !purchase.state.value.dirty && !receiving.state.value.saving && !receiving.state.value.dirty}
             val documents=db.workspace().documents();val savedProduct=db.catalog().draft();val balance=db.catalog().balance("p")
             relogin()
-            waitFor {products.state.value.draft==null && staff.state.value.form==null && counts.state.value.countForm==null && !counts.state.value.canEdit}
+            waitFor {products.state.value.draft==null && staff.state.value.form==null && counts.state.value.canEdit}
             assertEquals(documents,db.workspace().documents());assertEquals(savedProduct,db.catalog().draft());assertEquals(balance,db.catalog().balance("p"))
             assertNotNull(receiving.state.value.snapshot);assertNotNull(counts.state.value.snapshot);assertNotNull(purchase.state.value.snapshot)
-            withContext(Dispatchers.Main) {products.save();staff.save();counts.saveCount()}
+            withContext(Dispatchers.Main) {products.save();staff.save()}
             assertEquals(documents,db.workspace().documents());assertEquals(balance,db.catalog().balance("p"))
             assertEquals("Несохранённый поставщик",suppliers.state.value.form!!.name)
-            // Explicit fresh reentry can recover durable business drafts, never the transient invoice/count/name edits.
+            // Administrative forms reopen explicitly; operational receiving/count input survives relogin.
             withContext(Dispatchers.Main) {products.edit();receiving.refresh();counts.refresh()}
             waitFor {!products.state.value.busy && products.state.value.draft!=null && !receiving.state.value.pending && !counts.state.value.pending}
             assertEquals("Сохранённый ввод товара",products.state.value.draft!!.name)
-            assertNotNull(purchase.state.value.form);assertEquals("Не сохраняли",receiving.state.value.form!!.invoiceNumber);assertNull(counts.state.value.countForm)
+            assertNotNull(purchase.state.value.form);assertEquals("Не сохраняли",receiving.state.value.form!!.invoiceNumber);assertEquals("3",counts.state.value.countForm!!.raw)
             withContext(Dispatchers.Main) {receiving.standalone()};waitFor {!receiving.state.value.pending}
             assertEquals("Не сохраняли",receiving.state.value.form!!.invoiceNumber)
         } finally {withContext(Dispatchers.Main) {store.clear()};db.close()}

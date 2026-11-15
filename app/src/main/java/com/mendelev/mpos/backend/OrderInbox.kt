@@ -15,6 +15,7 @@ class OrderInbox(file: File,private val cipher: TelegramSecretCipher) {
         val raw=cipher.decrypt(atomic.openRead().use {it.readBytes()});require(raw.size<=16_000_000)
         return InboxSnapshot.decode(raw.toString(Charsets.UTF_8))
     }
+    internal fun portableSnapshot(): String = synchronized(lock) {snapshot().encode()}
     fun isRemoved(id: String): Boolean = synchronized(lock) {id in snapshot().removed}
     fun read(): List<JSONObject> = synchronized(lock) {snapshot().orders}
     fun merge(incoming: List<JSONObject>,accepted: Set<String>): List<JSONObject> = synchronized(lock) {

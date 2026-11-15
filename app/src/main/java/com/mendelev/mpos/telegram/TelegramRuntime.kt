@@ -12,10 +12,10 @@ import kotlinx.coroutines.flow.update
 import java.io.File
 import java.security.MessageDigest
 
-internal class FileTelegramJournal(private val directory: File): TelegramDeliveryJournal {
-    private fun file(key: String)=AtomicFile(File(directory,MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString("") {"%02x".format(it)}))
-    @Synchronized override fun state(key: String): String? {val f=file(key);return if(!f.baseFile.exists() && !File(f.baseFile.path+".bak").exists()) null else f.openRead().bufferedReader().use {it.readText()}}
-    @Synchronized override fun put(key: String,state: String) {
+internal class FileTelegramJournal(private val directory: File,private val normalize: (String)->String={it}): TelegramDeliveryJournal {
+    private fun file(key: String)=AtomicFile(File(directory,MessageDigest.getInstance("SHA-256").digest(normalize(key).toByteArray()).joinToString("") {"%02x".format(it)}))
+    @Synchronized override fun state(key: String): String? = synchronized(com.mendelev.mpos.data.backup.NativeRuntimeSnapshot.journalLock) {val f=file(key);return@synchronized if(!f.baseFile.exists() && !File(f.baseFile.path+".bak").exists()) null else f.openRead().bufferedReader().use {it.readText()}}
+    @Synchronized override fun put(key: String,state: String): Unit = synchronized(com.mendelev.mpos.data.backup.NativeRuntimeSnapshot.journalLock) {
         check(directory.isDirectory || directory.mkdirs())
         val file=file(key);val out=file.startWrite()
         try {out.write(state.toByteArray());file.finishWrite(out)} catch(e:Exception) {file.failWrite(out);throw e}
@@ -27,7 +27,7 @@ class TelegramRuntime private constructor(private val context: Context) {
         fun get(context: Context): TelegramRuntime=instance ?: synchronized(this) {instance ?: TelegramRuntime(context.applicationContext).also {instance=it}}
     }
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
-    private val journal=FileTelegramJournal(File(context.noBackupFilesDir,"telegram-delivery-v1"))
+    private val journal=FileTelegramJournal(File(context.noBackupFilesDir,"telegram-delivery-v1")) {com.mendelev.mpos.data.backup.NativeRuntimeSnapshot.journalKey(context,it)}
     private val transport: TelegramTransport=TelegramHttpTransport()
     private val delivery=TelegramDelivery(journal,transport)
     private val mutable=MutableStateFlow<String?>(null);val status=mutable.asStateFlow()
@@ -38,10 +38,46 @@ class TelegramRuntime private constructor(private val context: Context) {
     private var receivingCacheKey=""
     private var receivingCache=emptyList<com.mendelev.mpos.domain.warehouse.PostedReceiving>()
     private val receivingLock=kotlinx.coroutines.sync.Mutex()
+    private var inventoryCacheKey=""
+    private var inventoryCache=emptyList<com.mendelev.mpos.domain.warehouse.InventoryRecord>()
     init { scope.launch {while(isActive) {
+        try {sendInventoryReports()} catch(e:CancellationException) {throw e} catch(_:Exception) { /* Retry reading durable completed inventories next pass. */ }
         try {sendReceivingTtn()} catch(e:CancellationException) {throw e} catch(_:Exception) { /* Persisted receipts remain eligible on the next pass. */ }
         delay(30_000)
     }}}
+    private suspend fun sendInventoryReports() {
+        val dataset=com.mendelev.mpos.data.recovery.AppDataset.paths(context).id
+        if(com.mendelev.mpos.data.recovery.AppDataset.runtime.blocking.value!=null) return
+        val preferences=context.getSharedPreferences("inventory-telegram",Context.MODE_PRIVATE)
+        val sinceKey="since:$dataset"
+        if(!preferences.contains(sinceKey)) {
+            check(preferences.edit().putLong(sinceKey,System.currentTimeMillis()).commit())
+        }
+        val since=preferences.getLong(sinceKey,Long.MAX_VALUE)
+        val s=settingsStore().read()
+        if(!s.enabled || s.botToken.isBlank() || s.chatId.isBlank()) return
+        val network=context.getSystemService(android.net.ConnectivityManager::class.java)
+        if(network.getNetworkCapabilities(network.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)!=true) return
+        fun guard() {check(com.mendelev.mpos.data.recovery.AppDataset.paths(context).id==dataset && com.mendelev.mpos.data.recovery.AppDataset.runtime.blocking.value==null && settingsStore().read()==s)}
+        val db=CatalogDatabase.get(context)
+        val key="$dataset:${db.workspace().documentRevision(InventoryCodec.KEY)}"
+        if(inventoryCacheKey!=key) {
+            inventoryCache=db.workspace().document(InventoryCodec.KEY)?.let {InventoryCodec.decode(it.payload).history}.orEmpty()
+            inventoryCacheKey=key
+        }
+        for(record in inventoryCache.filter {!it.cancelled && it.at>=since}) {
+            val reportKey="inventory:v1:$dataset:${record.id}"
+            if(journal.state(reportKey)=="sent") continue
+            val pages=InventoryTelegramReport.pages(record)
+            var complete=true
+            for((index,text) in pages.withIndex()) {
+                guard()
+                val result=delivery.send("$reportKey:$index",s) {guard();TelegramMessage(text)}
+                if(!result.sent) {complete=false;break}
+            }
+            if(complete) journal.put(reportKey,"sent")
+        }
+    }
     fun receivingCommitted() {scope.launch {try {sendReceivingTtn()} catch(e:CancellationException) {throw e} catch(_:Exception) {mutable.value="ТТН ожидает отправки в рабочую группу"}}}
     private suspend fun sendReceivingTtn() {
         receivingLock.lock()

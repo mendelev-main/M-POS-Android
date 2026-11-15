@@ -22,13 +22,13 @@ class InventoryPresentationTest {
         assertEquals(200L,InventoryClosingRules.summary(draft).lossMinor)
         assertTrue(runCatching {InventoryRules.validate(edited.copy(corrections=edited.corrections.map {it.copy(stockAfter="99")}))}.isFailure)
     }
-    @Test fun calendarMatchesWebWindowAndNextPeriod() {
+    @Test fun calendarKeepsOverdueInventoryAndAdvancesAfterCompletion() {
         fun next(frequency: String,today: String,last: String?=null)=InventorySchedule.describe(InventoryConfig(true,frequency,setOf("p"),last),LocalDate.parse(today)).next.toString()
         assertEquals("2026-11-01",next("monthly","2026-11-07"))
-        assertEquals("2026-12-01",next("monthly","2026-11-08"))
+        assertEquals("2026-11-01",next("monthly","2026-11-08"))
         assertEquals("2026-12-01",next("monthly","2026-11-02","2026-11-01"))
         assertEquals("2026-11-09",next("weekly","2026-11-10"))
-        assertEquals("2027-01-01",next("quarterly","2026-12-01"))
+        assertEquals("2026-10-01",next("quarterly","2026-12-01"))
         assertNull(InventorySchedule.describe(InventoryConfig(),LocalDate.parse("2026-11-10")).next)
     }
 }

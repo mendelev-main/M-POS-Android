@@ -113,6 +113,6 @@ object InventoryRules {
     fun due(c: InventoryConfig,today: LocalDate): Boolean {
         validate(c);if(!c.enabled || c.productIds.isEmpty()) return false
         val start=period(today,c.frequency)
-        return !today.isAfter(start.plusDays(6)) && c.lastCompleted?.let {period(LocalDate.parse(it),c.frequency)==start}!=true
+        return c.lastCompleted?.let {period(LocalDate.parse(it),c.frequency)==start}!=true
     }
 }

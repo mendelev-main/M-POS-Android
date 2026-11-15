@@ -58,6 +58,25 @@ class NativeActivationTest {
     }
     private suspend fun login(scope: CoroutineScope): AdminAuthorization {Administration.session.login("fixture-admin".toCharArray());return AdminForms(scope).permit()}
     private suspend fun reject(kind: String,block: suspend ()->Unit) {try {block();fail()} catch(e:BackupFailure) {assertEquals(kind,e.kind)}}
+    @Test fun emptyTargetCanActivateNativeSnapshotAndReopenActivePartialPayment(): Unit=runBlocking {
+        val p=AdminForms(this).permit()
+        Fixture().use {f->
+            seed(f.source,f.sourcePhotos,4000,"clean-source",true)
+            assertNull(f.target.catalog().config())
+            p.write {NativeBackupRepository(context,f.source,f.sourcePhotos).export(Uri.fromFile(f.input).toString())}
+            val prepared=p.write {f.repo().prepare(Uri.fromFile(f.input).toString())}
+            assertEquals(0L,prepared.protection.report.products)
+            p.write {f.repo().apply(prepared.id,true,true)}
+            assertTrue(NativeActivationStartup(context,f.store,RecoveryRuntime()).open().ready)
+            val selected=f.store.selected()
+            val reopened=Room.databaseBuilder(context,CatalogDatabase::class.java,selected.database.path).build()
+            try {
+                assertNotNull(reopened.catalog().product("p"))
+                assertEquals(4000L,SplitPaymentRepository(reopened).load()!!.paidAmount)
+                assertNotNull(reopened.workspace().document(com.mendelev.mpos.domain.backup.WebSettingsMapping.DEVICE))
+            } finally {reopened.close()}
+        }
+    }
     @Test fun generationSwitchFreezesEveryOldWriterAndFreshStartupKeepsPaidPartsExactlyOnce(): Unit=runBlocking {
         val p=AdminForms(this).permit();fixture(p).use {f->
             val prepared=p.write {f.repo().prepare(Uri.fromFile(f.input).toString())};val sourceDocs=f.source.workspace().documents();val targetDocs=f.target.workspace().documents()
@@ -74,7 +93,7 @@ class NativeActivationTest {
             f.releaseOwners() // A real new process starts with a fresh process-wide installation mutex.
             val paths=f.store.selected();val restored=Room.databaseBuilder(context,CatalogDatabase::class.java,paths.database.absolutePath).build()
             try {
-                assertEquals(sourceDocs,restored.workspace().documents());val progress=SplitPaymentRepository(restored).load()!!;assertEquals(4000L,progress.paidAmount)
+                assertEquals(sourceDocs,restored.workspace().documents().filterNot {it.id==com.mendelev.mpos.domain.backup.WebSettingsMapping.DEVICE || it.id.startsWith(com.mendelev.mpos.data.backup.NativeRuntimeSnapshot.PREFIX)});val progress=SplitPaymentRepository(restored).load()!!;assertEquals(4000L,progress.paidAmount)
                 val photo=f.source.catalog().product("p")!!.photoId!!;assertArrayEquals(f.sourcePhotos.file(photo).readBytes(),ProductPhotoStore(paths.mediaRoot).file(photo).readBytes())
                 val before=restored.workspace().documents();SplitPaymentRepository(restored).confirm(progress.checkout,0,0);assertEquals(before,restored.workspace().documents())
                 SplitPaymentRepository(restored).confirm(progress.checkout,1,progress.revision);val id=SaleRepository(restored).commit(progress.checkout);assertEquals(id,SaleRepository(restored).commit(progress.checkout))

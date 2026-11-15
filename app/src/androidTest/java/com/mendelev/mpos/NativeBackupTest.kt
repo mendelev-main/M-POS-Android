@@ -45,7 +45,7 @@ class NativeBackupTest {
     private fun rows(db: CatalogDatabase): Map<String,List<List<String?>>> {
         val raw=db.openHelper.readableDatabase;val names=mutableListOf<String>()
         raw.query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").use {c->while(c.moveToNext()) names+=c.getString(0)}
-        return names.associateWith {name->raw.query("SELECT * FROM "+name).use {c->
+        return names.associateWith {name->raw.query("SELECT * FROM "+name+if(name=="workspace_documents") " WHERE id != 'restored-device-settings' AND id NOT LIKE 'native-runtime-snapshot:%'" else "").use {c->
             val rows=mutableListOf<List<String?>>()
             while(c.moveToNext()) rows+=(0 until c.columnCount).map {i->if(c.isNull(i)) null else c.getType(i).toString()+":"+c.getString(i)}
             rows.sortedBy {it.toString()}
@@ -66,14 +66,16 @@ class NativeBackupTest {
             assertArrayEquals(photos.file(id).readBytes(),files.photos.getValue(id).readBytes())
             restored=Room.databaseBuilder(context,CatalogDatabase::class.java,restoredName).createFromFile(files.database).build()
             val copy=restored!!
-            assertEquals(rows,rows(copy));assertEquals(work,copy.workspace().documents());assertEquals(shift,ShiftRepository(copy).snapshot());assertEquals(balance,copy.catalog().balance("p"));assertEquals(paid,SplitPaymentRepository(copy).load())
+            assertNotNull(copy.workspace().document(WebSettingsMapping.DEVICE))
+            assertNotNull(NativeRuntimeSnapshot.decode(copy.workspace().documentsByPrefix(NativeRuntimeSnapshot.PREFIX).associate {it.id to it.payload}))
+            assertEquals(rows,rows(copy));assertEquals(work,copy.workspace().documents().filterNot {it.id==WebSettingsMapping.DEVICE || it.id.startsWith(NativeRuntimeSnapshot.PREFIX)});assertEquals(shift,ShiftRepository(copy).snapshot());assertEquals(balance,copy.catalog().balance("p"));assertEquals(paid,SplitPaymentRepository(copy).load())
             assertEquals(4000L,SplitPaymentRepository(copy).load()!!.paidAmount);assertEquals(1000L,SplitPaymentRepository(copy).load()!!.checkout.draft.parts.first().let {it.given!!-it.amount})
             assertEquals(db.catalog().draft(),copy.catalog().draft())
             val draftPhoto=com.mendelev.mpos.feature.products.ProductDraft.parse(copy.catalog().draft()!!.payload).photoId!!
             assertArrayEquals(photos.file(draftPhoto).readBytes(),files.photos.getValue(draftPhoto).readBytes())
             // Original command identity/result survives: no second accepted part or stock/cash mutation.
             val checkout=paid!!.checkout;val replay=SplitPaymentRepository(copy).confirm(checkout,0,0)
-            assertEquals(replay,SplitPaymentRepository(db).confirm(checkout,0,0));assertEquals(work,copy.workspace().documents())
+            assertEquals(replay,SplitPaymentRepository(db).confirm(checkout,0,0));assertEquals(work,copy.workspace().documents().filterNot {it.id==WebSettingsMapping.DEVICE || it.id.startsWith(NativeRuntimeSnapshot.PREFIX)})
             assertEquals(work,db.workspace().documents());assertEquals(shift,ShiftRepository(db).snapshot());assertEquals(balance,db.catalog().balance("p"))
             assertTrue(File(context.cacheDir,"native-backup-staging").listFiles().orEmpty().isEmpty())
         } finally {restored?.close();db.close();context.deleteDatabase(name);context.deleteDatabase(restoredName);root.deleteRecursively()}

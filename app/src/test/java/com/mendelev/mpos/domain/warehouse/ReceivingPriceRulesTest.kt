@@ -13,7 +13,7 @@ class ReceivingPriceRulesTest {
         val l=line();assertEquals(353L,ReceivingRules.lineTotal(l))
         val d=draft(l).copy(lines=listOf(l,l.copy(product=p.copy(id="p2"))))
         val result=ReceivingPostingRules.preview(d,null,d.lines.map {it.product})
-        assertEquals(706L,result.totalMinor);assertEquals("11.5",result.lines.first().newStock);assertEquals("2.05",result.lines.first().newCost)
+        assertEquals(706L,result.totalMinor);assertEquals("11.5",result.lines.first().newStock);assertEquals("2.353333333333",result.lines.first().newCost)
         assertEquals(1L,ReceivingRules.lineTotal(line("0.5","0.01")))
     }
     @Test fun boxPriceAppliesToInvoiceQuantityAndNeedsExplicitPackContent() {

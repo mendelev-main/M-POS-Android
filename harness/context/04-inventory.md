@@ -112,3 +112,11 @@ Policy2 итог: [CI40519616659](https://github.com/mendelev-main/M-POS-Android
 12.11.2026 SF15: новое прямое уточнение заменяет прежнее «focus не снимает жёлтый». Касание/фокус подтверждает сумму, Next/preview блокируются при любой жёлтой строке. Проверка всех полей, при повторном автопересчёте суммы жёлтый возвращается. Склад/проведение прежние. UI-state регрессии в ReceivingAutosaveTest, без Compose tests.
 
 13.11.2026 RV09: явное снятие товара при изменении поставки отменяет его ожидание в незавершённой приёмке, даже если в её черновике были значения. Остальные факты сохраняются. Склад изменяется только проведением приёмки. Проведённая история неизменна. Дата ТТН: встроенная иконка календаря вместо отдельной кнопки.
+
+15.11.2026 IV09–IV11: см. docs/INVENTORY-UI-PARITY.md. Устранён промежуточный form=null при успешной записи, временная recovery-кнопка скрыта до реальной ошибки, autosave не блокирует topbar визуально. Напоминание до завершения, без7дневного cutoff; явная отмена retained. Telegram использует завершённую durable history с первым since/dataset и delivery journal; сеть после commit. Без production send/push.
+
+15.11.2026 IV12: проведение открыто всем; конфигурация графика/состава остаётся admin-only. Operational transaction сохраняет InstallationGate/CAS/stale/outcome/ledger. AdminCapabilityMatrix теперь проверяет запрет Configure, положительный сценарий OperatorInventoryAccessTest проверяет Start→Count→Fix→Correct→Finish/replay и запрет неполного Finish без admin. AdminFormViewModelTest сохраняет оперативный count через relogin. InventoryControl retainingAppearance=true против мигания текста; обе row actions112×44/r22.
+
+15.11.2026 Receiving policy3 по явному изменению владельца: новая цена последнего прихода на весь текущий остаток. Прежнее подтверждение weighted заменено; правила округления2 HALF_UP сохранены. Legacy1/2 replay/history остаются, новые записи codec3; DATA.md/RECEIVING-POST-04A.md.
+
+15.11.2026 Receiving precision fix policy4: источник27→30 — policy3 округляла0.027BYN/g до0.03. Теперь12HALF_EVEN как складской precision contract; monetary line sum не меняется. Legacy1–3/history/replay retained, registrycodec4. Новые regression cases g/kg,ml/l,piece и Room receive→manual edit→receive.

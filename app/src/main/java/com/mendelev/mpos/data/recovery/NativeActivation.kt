@@ -82,7 +82,8 @@ internal class NativeActivation(private val context: Context,private val db: Cat
                     // After admission the durable protocol must finish or leave a journal for a fresh process.
                     withContext(NonCancellable) {
                         journalStarted=true
-                        store.begin(ActivationJournal(store.selected().id,next.id,runtime.processId,prepared.protection.fingerprint,sourceFingerprint))
+                        val active=NativeSnapshotDatabase.activeFiles(File(storage.path!!),store.selected().mediaRoot)
+                        store.begin(ActivationJournal(store.selected().id,next.id,runtime.processId,NativeSnapshotDatabase.fingerprint(active),sourceFingerprint))
                         runtime.applying();checkpoint("journalWritten")
                         NativeWriteSeal.install(db.openHelper.writableDatabase);checkpoint("sealInstalled")
                     }

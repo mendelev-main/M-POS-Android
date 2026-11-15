@@ -1,5 +1,9 @@
 # Единый дизайн M-POS
 
+15.11.2026 NAV05 supersedes NAV04 geometry: menu controls48dp/r14/1dp outline, padding16, min112/132/112 для M POS/Поставки/Чеки с icons21. Единый14sp/600 retained; цветная семантика и count unchanged. TOP-NAVIGATION.md.
+
+15.11.2026 NAV04: утверждён вариант верхнего меню Отдельные капсулы. Все надписи14sp/Manrope600/line20, controls44dp/radius16, icons21dp, правыеcapsules1dp outline/gap8. Зелёная admin/красная update/нейтральные смена и gear, жёлтая inventory; общий событийный count справа от подписи. Контракт TOP-NAVIGATION.md; UI приёмка pending.
+
 12.11.2026: MposCountBadge — единый счётчик по Web .park-badge: radius100dp, padding1×8dp, font12.5sp/700, line18sp, white ink, ширина по цифрам без фиксированного круга. Parked light#0E8F6F/dark#31B98D, Events light#E0483E/dark#FF6B61. Цвета не берутся из feature-local MaterialTheme: событийный индикатор одинаков во всех экранах, включая MposSupplyTheme. При count<=0 скрыт.
 
 12.11.2026 SF11–SF12: поля приёмки одинаковой ширины в общей5-колоночной сетке, все44dp, подписи16sp line-height. Авто-сумма теперь из текущей себестоимости карточки; жёлтый цвет снимается при изменении суммы, не от фокуса. В новом заказе касание поля включает строку с qty1, положительное количество сохраняется; включённые поля зелёные, qty0/очистка снимают выбор. Numeric focus выделяет значение для замены.

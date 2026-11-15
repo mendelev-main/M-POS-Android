@@ -37,6 +37,11 @@ import com.mendelev.mpos.domain.warehouse.*
     val administration by com.mendelev.mpos.core.access.Administration.session.state.collectAsStateWithLifecycle()
     val ui by model.state.collectAsStateWithLifecycle();val form=ui.form;val snapshot=ui.snapshot
     val locked=ui.pending || ui.unresolved!=null || ui.orderUnresolved!=null
+    var showProgress by remember {mutableStateOf(false)}
+    LaunchedEffect(ui.pending) {
+        showProgress=false
+        if(ui.pending) {kotlinx.coroutines.delay(600);showProgress=true}
+    }
     val editable=!locked && !ui.blocked && ui.canEdit
     var expanded by rememberSaveable {mutableStateOf(false)}
     var history by rememberSaveable {mutableStateOf(false)}
@@ -60,7 +65,7 @@ import com.mendelev.mpos.domain.warehouse.*
                 if(ui.blocked) PurchaseAction("Перечитать",model::refresh,Modifier.testTag("purchaseReload"),!locked,ActionStyle.Secondary)
                 ui.message?.let {Text(it,fontSize=13.sp,color=if(ui.blocked || ui.unresolved!=null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)}
                 ui.autoError?.let {Text(it,fontSize=13.sp,color=MaterialTheme.colorScheme.error);PurchaseAction("Повторить сохранение",model::retryAutosave,enabled=!locked,style=ActionStyle.Secondary,modifier=Modifier.testTag("purchaseAutosaveRetry"))}
-                if(ui.pending) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if(ui.pending && showProgress) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(ui.orderUnresolved!=null && ui.editing==null) PurchaseAction("Проверить результат",model::retryOrder,enabled=!ui.pending,modifier=Modifier.testTag("purchaseOrderRetry"))
                 if(ui.unresolved!=null) PurchaseAction("Проверить результат",model::retry,enabled=!ui.pending,modifier=Modifier.testTag("purchaseRetry"))
             }) {

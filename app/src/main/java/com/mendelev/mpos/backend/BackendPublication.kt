@@ -26,16 +26,18 @@ data class MenuPublication(val payload: String,val photos: Map<String,String>,va
 
 /** Menu publication is explicit. An ordinary local catalog edit never writes to the website. */
 class BackendPublication(private val context: Context,private val http: BackendHttp=BackendHttp(),private val database: CatalogDatabase?=null,private val verify: ((BackendSettings)->Unit)?=null) {
+    companion object {private val snapshotLock=Any()}
+    internal fun portableState(s: BackendSettings): String = synchronized(snapshotLock) {state(s).toString()}
     private val db get()=database ?: CatalogDatabase.get(context)
     private fun journal(s: BackendSettings)=AtomicFile(File(context.noBackupFilesDir,"backend-publication-${s.target()}-${s.datasetId}.enc"))
     private val cipher=TelegramKeystoreCipher("mpos.backend.publication.v1")
     private var importedCache: Pair<String?,Map<String,String>>?=null
-    private fun state(s: BackendSettings): JSONObject {
+    private fun state(s: BackendSettings): JSONObject = synchronized(snapshotLock) {
         val a=journal(s)
-        return if(!a.baseFile.exists() && !File(a.baseFile.path+".bak").exists()) JSONObject().put("version",1).put("availabilityRevision",0)
+        return@synchronized if(!a.baseFile.exists() && !File(a.baseFile.path+".bak").exists()) JSONObject().put("version",1).put("availabilityRevision",0)
         else JSONObject(cipher.decrypt(a.openRead().use {it.readBytes()}).toString(Charsets.UTF_8)).also {require(it.getInt("version")==1)}
     }
-    private fun save(s: BackendSettings,j: JSONObject) {
+    private fun save(s: BackendSettings,j: JSONObject): Unit = synchronized(snapshotLock) {
         val encrypted=cipher.encrypt(j.toString().toByteArray());val a=journal(s);val stream=a.startWrite()
         try {stream.write(encrypted);a.finishWrite(stream)} catch(e:Exception) {a.failWrite(stream);throw e}
     }

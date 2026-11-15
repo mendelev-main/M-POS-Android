@@ -26,7 +26,7 @@ class StandaloneReceivingRepositoryTest {
             assertNull(db.workspace().document(PurchaseOrderCodec.KEY));assertNull(db.workspace().document(PurchaseDraftCodec.KEY))
             db.close();db=open();assertEquals(d,ReceivingRepository(db).snapshot().records.single().draft)
             val post=ReceivingPostCommand("post",c.actorId,1,d);val repo=ReceivingPostingRepository(db);val id=repo.commit(post)
-            assertEquals(id,repo.commit(post));assertEquals("20",db.catalog().balance(p)!!.quantity);assertEquals("3",db.catalog().product(p)!!.cost)
+            assertEquals(id,repo.commit(post));assertEquals("20",db.catalog().balance(p)!!.quantity);assertEquals("4",db.catalog().product(p)!!.cost)
             assertNull(repo.history().single().draft.order);assertNull(ReceivingRepository(db).snapshot().records.single().draft)
             assertEquals(d.id,ReceivingRepository(db).commit(c));assertNull(ReceivingRepository(db).snapshot().records.single().draft)
             val s=ReceivingRepository(db).snapshot();val next=ReceivingRules.rebase(d.copy(id="invoice2",invoiceNumber="TTN2"),null,s.products)
@@ -110,7 +110,7 @@ class StandaloneReceivingRepositoryTest {
             val product=db.catalog().product(p)!!;db.catalog().updateProduct(product.copy(noStockTracking=true));db.catalog().updateBalance(db.catalog().balance(p)!!.copy(quantity="-2"))
             val s=ReceivingRepository(db).snapshot();val fresh=ReceivingRules.rebase(d,null,s.products).let {it.copy(lines=it.lines.map {l->l.copy(quantity="3",total="10")})}
             val c=save(db,fresh);ReceivingPostingRepository(db).commit(ReceivingPostCommand("post",c.actorId,1,fresh))
-            assertEquals("3.33",db.catalog().product(p)!!.cost);assertEquals("-2",db.catalog().balance(p)!!.quantity);assertEquals(1L,db.catalog().balance(p)!!.revision);assertEquals(1,db.catalog().movementCount(p))
+            assertEquals("3.333333333333",db.catalog().product(p)!!.cost);assertEquals("-2",db.catalog().balance(p)!!.quantity);assertEquals(1L,db.catalog().balance(p)!!.revision);assertEquals(1,db.catalog().movementCount(p))
         } finally {db.close()}
     }
     @Test fun priceDraftReopensAndPostingRollbackReplayPreserveRawPrice(): Unit=runBlocking {
@@ -130,7 +130,7 @@ class StandaloneReceivingRepositoryTest {
                 assertEquals(docs,db.workspace().documents());assertEquals("10",db.catalog().balance(p)!!.quantity);assertEquals("2",db.catalog().product(p)!!.cost)
             }
             val repo=ReceivingPostingRepository(db);val id=repo.commit(post);assertEquals(id,repo.commit(post))
-            assertEquals("11.5",db.catalog().balance(p)!!.quantity);assertEquals("2.05",db.catalog().product(p)!!.cost);assertEquals(2,db.catalog().movementCount(p))
+            assertEquals("11.5",db.catalog().balance(p)!!.quantity);assertEquals("2.353333333333",db.catalog().product(p)!!.cost);assertEquals(2,db.catalog().movementCount(p))
             assertEquals(d,repo.history().single().draft);assertEquals(353L,repo.history().single().result.totalMinor)
         } finally {db.close();context.deleteDatabase(name)}
     }

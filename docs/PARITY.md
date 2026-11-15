@@ -1,5 +1,21 @@
 # Карта функционального переноса
 
+15.11.2026 SET06/PURCHASE-LOAD implemented locally: чистое окно пароля без внутреннего icon, компактные backup actions/результаты с сохранением recovery confirmations; индикатор Поставок только после600ms. Manual visual acceptance pending.
+
+15.11.2026 SET05 implemented locally: выбранные Свободные колонки/Товары по центру/backup icon/широкая тема/outlined modules. SETTINGS-VISUAL.md; manual acceptance pending.
+
+15.11.2026 NAV05 implemented locally: outlines всех верхних кнопок,48/r14 и иконки M POS/Поставки/Чеки. TOP-NAVIGATION.md; ручная visual acceptance pending.
+
+15.11.2026 NAV04 implemented locally: утверждённый первый макет Отдельные капсулы, единая типографика14/600 и geometry44/r16, единый правый cluster. TOP-NAVIGATION.md, ручная визуальная приёмка pending.
+
+15.11.2026 Receiving policy4 precision fix implemented locally: стоимость базовой единицы до12знаков без денежного округления0.027→0.03. Регрессии g/kg/ml/l/piece и ручной корректировки; legacy1–3 сохранены.
+
+15.11.2026 Receiving policy3 implemented/tested locally: стоимость последнего поступления на весь текущий остаток; сохранены historical policy1/2 и replay. DATA.md/RECEIVING-POST-04A.md, результаты в build-log.
+
+15.11.2026 IV12 implemented locally: проведение инвентаризации без admin-сессии (Configure остаётся административным), одинаковые кнопки112×44/r22, стабильный цвет надписей во время записи. Inventory-UI-PARITY.md; ручная visual acceptance pending.
+
+15.11.2026 IV09–IV11 implemented locally: стабильный inline Count, напоминание до завершения, отчёт завершённой инвентаризации в рабочую группу. См. INVENTORY-UI-PARITY.md; ручная UI/Telegram приёмка pending.
+
 15.11.2026 ADMIN-ENTRY/UPDATE-TOP implemented locally: компактное окно входа с общим крестиком, ошибкой под полем и широкой кнопкой; красная иконка обновлений рядом с активной административной сессией при доступной версии. Верхнее меню и настройки используют один UpdateViewModel; проверка доступности начинается при запуске. Ручная визуальная приёмка pending.
 
 14.11.2026 TG-TTN visual: утверждён «Паспорт накладной» с итогом сверху справа, тёмной палитрой согласованного макета, Manrope, таблицей из макета и маленьким «от» в заголовке. Native PNG implemented locally, ручная Telegram acceptance pending; TELEGRAM-TTN.md.
@@ -570,3 +586,5 @@ AN01–AN09 local verification: 506JVM +26API36 business tests via ADB, lint/bui
 2026-11-13 SF14/SHC11 implemented locally: уменьшены цветные кнопки поставок внутри прежнего контура; касса одной высоты с правой колонкой, закрытие шире/в одной линии с заголовком, второстепенные подписи убраны. Контракты SUPPLIES-FOLDER-UI.md/SHIFT-CASH-LAYOUT.md; visual acceptance владельцем pending.
 
 2026-11-13 EV01–EV05 implemented locally: кнопка обновления текущих событий, общая история5/next5, серверные статусы и read-only detail; authoritative refresh/restart/late-SSE protection и source generation guards. [Контракт](EVENTS-DIRECTORY.md). Требуется отдельное обновление backend/migration016, live и visual acceptance pending.
+
+2026-11-15 NF01–NF05 — implemented: [полный native-снимок](NATIVE-FULL-SNAPSHOT.md), включая настройки/secrets и журналы; новый Web import исключён по решению владельца. Локальные проверки и ручная приёмка фиксируются отдельно в harness/build-log.md.

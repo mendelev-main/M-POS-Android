@@ -94,3 +94,7 @@ Rounding follow-up acceptance: [CI40519616659](https://github.com/mendelev-main/
 10.11 — RV03/RV04 implemented locally: topbar/жёлтый receiving-resume/без overflow, автоматический рабочий черновик и fresh preview. Кодек4 с чтением1–3; строгая валидация проведения сохранена. Подробности docs/RECEIVING-UI-PARITY.md, результаты harness/build-log.md; device acceptance pending.
 
 10.11.2026 IV01–07 implemented locally, BG01 badge follow-up: [INVENTORY-UI-PARITY](../../docs/INVENTORY-UI-PARITY.md). UI перенос по Web05db, inline autosave/fix/summary/correction. InventoryCodec4, SQL schema прежняя; old records читаются. Проверки и ручная приёмка отдельно.
+
+15.11.2026 receiving cost follow-up: policy3 по новому решению владельца заменяет weighted для новых приёмок ценой последнего поступления на весь текущий остаток. Legacy1/2 read/replay retained, codec3. См. docs/DATA.md/RECEIVING-POST-04A.md/build-log.
+
+15.11.2026 precision correction: policy4 supersedes3 for new receipts; base cost12HALF_EVEN instead of cents, codec4/legacy1–3 read/replay. DATA.md; compile/tests evidence build-log.

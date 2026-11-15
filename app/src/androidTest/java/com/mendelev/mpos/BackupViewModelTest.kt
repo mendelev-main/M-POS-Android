@@ -15,6 +15,18 @@ class BackupViewModelTest {
             @Suppress("UNCHECKED_CAST") override fun <T: ViewModel> create(modelClass: Class<T>)=BackupViewModel(access,native,recovery,web) as T
         })[BackupViewModel::class.java].also {it.open()}
     }
+    @Test fun productionNativeOnlyModelDoesNotOfferWebSelection()=runBlocking {
+        val store=ViewModelStore()
+        try {
+            withContext(Dispatchers.Main) {
+                val model=ViewModelProvider(store,object: ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST") override fun <T: ViewModel> create(modelClass: Class<T>)=BackupViewModel() as T
+                })[BackupViewModel::class.java]
+                model.open();assertFalse(model.beginSelection());assertFalse(model.webRestoreEnabled)
+                assertFalse(model.state.value.picking)
+            }
+        } finally {withContext(Dispatchers.Main) {store.clear()}}
+    }
     @Test fun stalePickerCannotBorrowNewLoginAndErrorsNeverExposeSourceContent()=runBlocking {
         var calls=0;val store=ViewModelStore()
         val model=make(store,BackupInspectionAccess {calls++;error("SENTINEL SOURCE CONTENT")})

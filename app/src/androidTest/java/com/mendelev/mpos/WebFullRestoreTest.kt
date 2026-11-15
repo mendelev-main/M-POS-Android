@@ -62,7 +62,7 @@ class WebFullRestoreTest {
             assertEquals(1,dashboard.history.single().count);assertEquals(1000.toBigInteger(),dashboard.history.single().sales)
             assertEquals(1000.toBigInteger(),dashboard.history.single().refunds)
             assertTrue(db.sales().history().isEmpty());assertTrue(db.refunds().history().isEmpty());assertTrue(db.catalog().movements().isEmpty())
-            val captured=NativeSnapshotDatabase.capture(db,ProductPhotoStore(photos.mediaRoot),File(dir,"snapshot").apply {mkdir()})
+            val captured=NativeSnapshotDatabase.capture(db,ProductPhotoStore(photos.mediaRoot),File(dir,"snapshot").apply {mkdir()},context)
             NativeRestoreValidator.validate(context,captured,File(dir,"validation").apply {mkdir()})
             val zip=File(dir,"roundtrip.mposnative");NativeBackupArchive.write(zip,captured)
             val reopened=NativeBackupArchive.read(zip.inputStream(),File(dir,"reopen").apply {mkdir()})

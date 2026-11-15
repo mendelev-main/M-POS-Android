@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.*
 
 data class NativeBackupUi(val report: NativeBackupReport,val exported: Boolean)
 data class BackupUi(val preview: WebBackupPreview?=null,val epoch: Long?=null,val picking: Boolean=false,val busy: Boolean=false,val error: String?=null,val native: NativeBackupUi?=null,val prepared: PreparedNativeRestore?=null,val recovery: NativeRecoveryInventory?=null,val confirmation: PreparedNativeRestore?=null,val activated: Boolean=false,val web: WebRestorePreview?=null)
-class BackupViewModel(private val access: BackupInspectionAccess,private val nativeAccess: NativeBackupAccess?=null,private val recoveryAccess: NativeRecoveryAccess?=null,private val webRestore: WebRestoreAccess?=null): ViewModel() {
+class BackupViewModel(private val access: BackupInspectionAccess?=null,private val nativeAccess: NativeBackupAccess?=null,private val recoveryAccess: NativeRecoveryAccess?=null,private val webRestore: WebRestoreAccess?=null): ViewModel() {
     private val forms=AdminForms(viewModelScope)
     private val mutable=MutableStateFlow(BackupUi());val state=mutable.asStateFlow()
     val webRestoreEnabled get()=webRestore!=null
@@ -26,7 +26,7 @@ class BackupViewModel(private val access: BackupInspectionAccess,private val nat
     private fun revoke() {serial++;job?.cancel();job=null;selection=null;applyPermit=null;mutable.update {BackupUi(picking=it.picking)}}
     fun open() {forms.reopen {revoke()}}
     private fun begin(kind: Choice): Boolean {
-        if(!forms.current() || state.value.busy || state.value.picking || (kind==Choice.PREPARE && recoveryAccess==null) || (kind in setOf(Choice.NATIVE,Choice.EXPORT) && nativeAccess==null)) return false
+        if(!forms.current() || state.value.busy || state.value.picking || (kind==Choice.WEB && access==null && webRestore==null) || (kind==Choice.PREPARE && recoveryAccess==null) || (kind in setOf(Choice.NATIVE,Choice.EXPORT) && nativeAccess==null)) return false
         choice=kind;selection=forms.permit();mutable.update {it.copy(picking=true,error=null)};return true
     }
     fun beginPreparation()=begin(Choice.PREPARE)
@@ -47,7 +47,7 @@ class BackupViewModel(private val access: BackupInspectionAccess,private val nat
                 val result=withContext(Dispatchers.IO) {permit.write {
                     when(kind) {
                         Choice.PREPARE->BackupUi(epoch=permit.generation,prepared=checkNotNull(recoveryAccess).prepare(uri))
-                        Choice.WEB->if(webRestore==null) BackupUi(preview=access.inspect(uri),epoch=permit.generation) else webRestore.inspect(uri).let {BackupUi(preview=it.source,web=it,epoch=permit.generation)}
+                        Choice.WEB->if(webRestore==null) BackupUi(preview=checkNotNull(access).inspect(uri),epoch=permit.generation) else webRestore.inspect(uri).let {BackupUi(preview=it.source,web=it,epoch=permit.generation)}
                         Choice.NATIVE->BackupUi(epoch=permit.generation,native=NativeBackupUi(checkNotNull(nativeAccess).inspectNative(uri),false))
                         Choice.EXPORT->BackupUi(epoch=permit.generation,native=NativeBackupUi(checkNotNull(nativeAccess).export(uri),true))
                     }

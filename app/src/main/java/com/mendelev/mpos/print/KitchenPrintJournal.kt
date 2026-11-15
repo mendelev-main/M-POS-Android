@@ -15,8 +15,8 @@ object KitchenPrintDelta {
 /** Claim quantities before dispatch. Ambiguous failures require explicit manual reprint. */
 internal class KitchenPrintJournal(private val directory: File) {
     private fun file(session: String,printer: String)=AtomicFile(File(directory,MessageDigest.getInstance("SHA-256").digest("$session:$printer".toByteArray()).joinToString("") {"%02x".format(it)}))
-    @Synchronized fun has(session: String,printer: String): Boolean {val f=file(session,printer);return f.baseFile.exists() || File(f.baseFile.path+".bak").exists()}
-    @Synchronized fun claim(document: PrintDocument,printer: String): List<PrintItem> {
+    @Synchronized fun has(session: String,printer: String): Boolean = synchronized(com.mendelev.mpos.data.backup.NativeRuntimeSnapshot.journalLock) {val f=file(session,printer);return@synchronized f.baseFile.exists() || File(f.baseFile.path+".bak").exists()}
+    @Synchronized fun claim(document: PrintDocument,printer: String): List<PrintItem> = synchronized(com.mendelev.mpos.data.backup.NativeRuntimeSnapshot.journalLock) {
         val file=file(document.session,printer)
         val previous=if(has(document.session,printer)) JSONObject(file.openRead().bufferedReader().use {it.readText()}).let {p->p.keys().asSequence().associateWith {p.getString(it)}} else emptyMap()
         val delta=KitchenPrintDelta.items(document.items,previous)
@@ -24,6 +24,6 @@ internal class KitchenPrintJournal(private val directory: File) {
         val next=JSONObject();document.items.forEach {next.put(it.id,it.quantity)}
         val out=file.startWrite()
         try {out.write(next.toString().toByteArray());file.finishWrite(out)} catch(e:Exception) {file.failWrite(out);throw e}
-        return delta
+        return@synchronized delta
     }
 }

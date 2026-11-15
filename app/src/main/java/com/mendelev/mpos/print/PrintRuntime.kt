@@ -17,12 +17,12 @@ import java.util.UUID
 
 internal class FilePrintClaims(private val directory: File): PrintClaims {
     private fun file(key: String)=AtomicFile(File(directory,MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString("") {"%02x".format(it)}))
-    @Synchronized override fun claim(key: String): Boolean {
+    @Synchronized override fun claim(key: String): Boolean = synchronized(com.mendelev.mpos.data.backup.NativeRuntimeSnapshot.journalLock) {
         val file=file(key)
-        if(file.baseFile.exists() || File(file.baseFile.path+".bak").exists()) return false
-        write(file,"sending");return true
+        if(file.baseFile.exists() || File(file.baseFile.path+".bak").exists()) return@synchronized false
+        write(file,"sending");return@synchronized true
     }
-    @Synchronized override fun finish(key: String,status: String) {write(file(key),status)}
+    @Synchronized override fun finish(key: String,status: String): Unit = synchronized(com.mendelev.mpos.data.backup.NativeRuntimeSnapshot.journalLock) {write(file(key),status)}
     private fun write(file: AtomicFile,status: String) {
         check(directory.isDirectory || directory.mkdirs()) {"Не удалось создать журнал печати"}
         val out=file.startWrite()

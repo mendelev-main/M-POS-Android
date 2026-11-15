@@ -54,9 +54,9 @@ internal object NativeSnapshotDatabase {
                     }
                 }
                 if(deviceContext!=null) {
-                    target.rawQuery("SELECT payload FROM workspace_documents WHERE id=?",arrayOf(WebSettingsMapping.DEVICE)).use {c->
-                        if(c.moveToFirst()) target.execSQL("UPDATE workspace_documents SET payload=? WHERE id=?",arrayOf(RestoredDeviceSettings.capture(deviceContext,c.getString(0)),WebSettingsMapping.DEVICE))
-                    }
+                    val base=target.rawQuery("SELECT payload FROM workspace_documents WHERE id=?",arrayOf(WebSettingsMapping.DEVICE)).use {c->if(c.moveToFirst()) c.getString(0) else null}
+                    target.execSQL("INSERT OR REPLACE INTO workspace_documents(id,revision,payload) VALUES(?,1,?)",arrayOf(WebSettingsMapping.DEVICE,RestoredDeviceSettings.capture(deviceContext,base)))
+                    NativeRuntimeSnapshot.capture(deviceContext,target)
                 }
                 schema.filter {it.first=="index"}.forEach {target.execSQL(it.third)}
                 target.version=NativeBackupArchive.SCHEMA_VERSION;target.setTransactionSuccessful()
@@ -103,6 +103,10 @@ internal object NativeSnapshotDatabase {
             }}
             if(actual-tables-setOf("android_metadata")!=emptySet<String>() || !actual.containsAll(tables)) throw BackupFailure("schema","Структура базы не поддерживается")
             db.rawQuery("SELECT identity_hash FROM room_master_table WHERE id=42",null).use {if(!it.moveToFirst() || it.getString(0)!=IDENTITY || it.moveToNext()) throw BackupFailure("schema","Структура базы не поддерживается")}
+            db.rawQuery("SELECT payload FROM workspace_documents WHERE id=?",arrayOf(WebSettingsMapping.DEVICE)).use {c->if(c.moveToFirst()) WebSettingsMapping.validate(c.getString(0))}
+            val runtime=linkedMapOf<String,String>()
+            db.rawQuery("SELECT id,payload FROM workspace_documents WHERE id LIKE ?",arrayOf(NativeRuntimeSnapshot.PREFIX+"%")).use {c->while(c.moveToNext()) runtime[c.getString(0)]=c.getString(1)}
+            NativeRuntimeSnapshot.decode(runtime)
             val legacy=linkedMapOf<String,String>()
             db.rawQuery("SELECT id,revision,payload FROM workspace_documents WHERE id=? OR id LIKE ?",arrayOf(WebLegacyHistoryDocuments.KEY,WebLegacyHistoryDocuments.PREFIX+"%")).use {c->
                 while(c.moveToNext()) {if(c.getLong(1)!=1L) throw BackupFailure("legacyHistoryRevision","Версия архива повреждена");legacy[c.getString(0)]=c.getString(2)}

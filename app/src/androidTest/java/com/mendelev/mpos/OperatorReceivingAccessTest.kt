@@ -47,7 +47,7 @@ class OperatorReceivingAccessTest {
             assertEquals(before,db.catalog().balance(seed.productId));assertEquals("pending",PurchaseOrderStore(db).all().single().status)
             val repo=ReceivingPostingRepository(db);val id=repo.commit(command)
             assertEquals(id,repo.commit(command));assertEquals("20",db.catalog().balance(seed.productId)!!.quantity)
-            assertEquals("3",db.catalog().product(seed.productId)!!.cost);assertEquals(2,db.catalog().movementCount(seed.productId))
+            assertEquals("4",db.catalog().product(seed.productId)!!.cost);assertEquals(2,db.catalog().movementCount(seed.productId))
             assertEquals("received",PurchaseOrderStore(db).all().single().status)
             assertFalse(Administration.session.state.value.active)
         } finally {db.close()}

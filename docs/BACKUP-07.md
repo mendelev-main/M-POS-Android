@@ -1,5 +1,7 @@
 # 07 — native backup и совместимый Web-перенос
 
+> Актуализация 15.11.2026: новый импорт Web исключён по решению владельца. Действующий контракт — [полная native-копия](NATIVE-FULL-SNAPSHOT.md). Ниже сохранена история прежних этапов.
+
 Статус на2026-11-03: native export/проверка/защитная копия/замена с restart recovery реализованы07.2–07.3b. Web structural preview07.1, pure data mappings и isolated photo assets07.4a–b.2 проверены. Полная Web materialization/activation ещё не подключена. Текущая часть07.4b.3 — metadata contract; оставшиеся семь частей и критерии готовности: [BACKUP-REMAINING-PLAN.md](BACKUP-REMAINING-PLAN.md). Отдельные успешные parser/asset tests не закрывают весь B02/B04 для Web.
 
 ## Решения владельца2026-11-01

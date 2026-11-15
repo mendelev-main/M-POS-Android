@@ -37,7 +37,7 @@ class PrinterSettingsStore(file: File,private val authorized: ()->Boolean) {
     private val atomic=AtomicFile(file)
     companion object {private val lock=Any()}
     fun read(): List<PrinterConfiguration> = synchronized(lock) {
-        val text=try {atomic.openRead().bufferedReader().use {it.readText()}} catch(e:java.io.FileNotFoundException) {if(atomic.baseFile.exists()) throw e else "[]"}
+        val text=portableSnapshot()
         val array=JSONArray(text)
         (0 until array.length()).map {i->
             val p=array.getJSONObject(i)
@@ -46,6 +46,9 @@ class PrinterSettingsStore(file: File,private val authorized: ()->Boolean) {
                 p.getString("phrases"),p.getString("categories"),p.getBoolean("drawer"),p.getBoolean("autoReceipt"),p.getBoolean("autoKitchen"),p.getString("copies"),
                 p.getString("printMode"),p.getString("printWidth"),p.getString("dpi"),p.getString("initCommand"),p.getString("cutCommand"),p.getString("drawerCommand"),p.optBoolean("enabled",true))
         }.also {rows->check(rows.map {it.id}.distinct().size==rows.size) {"Повреждён список принтеров"}}
+    }
+    internal fun portableSnapshot(): String = synchronized(lock) {
+        try {atomic.openRead().bufferedReader().use {it.readText()}} catch(e:java.io.FileNotFoundException) {if(atomic.baseFile.exists()) throw e else "[]"}
     }
     fun save(input: PrinterConfiguration): List<PrinterConfiguration> = synchronized(lock) {
         check(authorized()) {"Войдите в администрирование"}

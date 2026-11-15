@@ -26,7 +26,7 @@ import androidx.compose.ui.unit.sp
 /** Explicit pinned Web POS variants; do not change generic editor/dialog controls. */
 enum class PosControl { Surface, Outline, Cash, Card, Delete, Close, Secondary, Receiving, Warning }
 @Composable fun MposPosControl(label: String,onClick: ()->Unit,modifier: Modifier=Modifier,enabled: Boolean=true,
-    kind: PosControl=PosControl.Surface,height: Dp=46.dp,radius: Dp=12.dp,fontSize: Float=14f,icon: String?=null,horizontalPadding: Dp=14.dp,retainingAppearance: Boolean=false) {
+    kind: PosControl=PosControl.Surface,height: Dp=46.dp,radius: Dp=12.dp,fontSize: Float=14f,icon: String?=null,horizontalPadding: Dp=14.dp,retainingAppearance: Boolean=false,singleLine: Boolean=false) {
     val c=MaterialTheme.colorScheme
     val background=when(kind) {
         PosControl.Warning->if(isMposDarkTheme()) Color(0xFF3A3022) else Color(0xFFFFF4E9)
@@ -44,7 +44,7 @@ enum class PosControl { Surface, Outline, Cash, Card, Delete, Close, Secondary, 
         border=if(kind in listOf(PosControl.Cash,PosControl.Card,PosControl.Secondary)) null else BorderStroke(1.dp,if(kind==PosControl.Warning) {if(isMposDarkTheme()) Color(0xFF5A4A30) else Color(0xFFF5DCB8)} else if(kind==PosControl.Receiving) {if(isMposDarkTheme()) Color(0xFFAA8434) else Color(0xFFE4BE45)} else if(kind==PosControl.Delete) c.error else c.outline)) {
         Row(Modifier.padding(horizontal=if(label.isEmpty()) 0.dp else horizontalPadding),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center) {
             if(icon!=null) {MposPosIcon(icon,Modifier.size(if(kind==PosControl.Close) 22.dp else if(kind==PosControl.Delete) 18.dp else 20.dp));if(label.isNotEmpty()) Spacer(Modifier.width(8.dp))}
-            if(label.isNotEmpty()) Text(label,fontSize=fontSize.sp,fontWeight=if(kind==PosControl.Cash || kind==PosControl.Card || kind==PosControl.Secondary || label=="Разделить") FontWeight.Bold else FontWeight.ExtraBold)
+            if(label.isNotEmpty()) Text(label,maxLines=if(singleLine) 1 else Int.MAX_VALUE,softWrap=!singleLine,fontSize=fontSize.sp,fontWeight=if(kind==PosControl.Cash || kind==PosControl.Card || kind==PosControl.Secondary || label=="Разделить") FontWeight.Bold else FontWeight.ExtraBold)
         }
     }
     }
@@ -54,6 +54,12 @@ enum class PosControl { Surface, Outline, Cash, Card, Delete, Close, Secondary, 
 @Composable fun MposPosIcon(name: String,modifier: Modifier=Modifier,tint: Color?=null) {
     val ink=tint ?: when(name) {"close","delete"->MaterialTheme.colorScheme.error;"add"->MaterialTheme.colorScheme.primary;else->LocalContentColor.current}
     val path=when(name) {
+        "package"->"M3 7L12 2L21 7V17L12 22L3 17ZM3 7L12 12L21 7M12 12V22M7.5 4.5L16.5 9.5"
+        "backup"->"M3 4H21V9H3ZM5 9V21H19V9M9 13H15M12 12V18M9 15L12 18L15 15"
+        "discount"->"M4 4H20V20H4ZM8 16L16 8M8 8H8.01M16 16H16.01"
+        "receipt-label"->"M3 3H12L22 13L13 22L3 12ZM7 7H7.01"
+
+        "workspace-grid"->"M3 3H10V10H3ZM14 3H21V10H14ZM3 14H10V21H3ZM14 14H21V21H14Z"
         "phone"->"M22 16.92V20A2 2 0 0 1 19.82 22A19.79 19.79 0 0 1 11.19 18.93A19.5 19.5 0 0 1 5.19 12.93A19.79 19.79 0 0 1 2.1 4.18A2 2 0 0 1 4.09 2H7.09A2 2 0 0 1 9.09 3.72C9.22 4.68 9.45 5.62 9.78 6.52A2 2 0 0 1 9.33 8.63L8.06 9.9A16 16 0 0 0 14.06 15.9L15.33 14.63A2 2 0 0 1 17.44 14.18C18.34 14.51 19.28 14.74 20.24 14.87A2 2 0 0 1 22 16.92Z"
         "location"->"M21 10C21 17 12 22 12 22C12 22 3 17 3 10A9 9 0 1 1 21 10ZM15 10A3 3 0 1 1 9 10A3 3 0 1 1 15 10"
         "comment"->"M21 11.5A8.38 8.38 0 0 1 20.1 15.3A8.5 8.5 0 0 1 12.5 20A8.38 8.38 0 0 1 8.7 19.1L3 21L4.9 15.3A8.38 8.38 0 0 1 4 11.5A8.5 8.5 0 0 1 8.7 3.9A8.38 8.38 0 0 1 12.5 3H13A8.48 8.48 0 0 1 21 11V11.5Z"

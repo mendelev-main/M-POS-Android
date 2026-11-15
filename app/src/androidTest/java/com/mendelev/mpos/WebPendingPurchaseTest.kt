@@ -61,7 +61,7 @@ class WebPendingPurchaseTest {
             assertEquals(posted,permit.write {ReceivingPostingRepository(db).commit(command)})
             assertEquals("received",PurchaseOrderStore(db).all().single().status)
             val product=WebIdentity.mapped("product","p")
-            assertEquals("3",db.catalog().balance(product)!!.quantity);assertEquals("3.33",db.catalog().product(product)!!.cost)
+            assertEquals("3",db.catalog().balance(product)!!.quantity);assertEquals("3.333333333333",db.catalog().product(product)!!.cost)
             assertEquals(1,db.catalog().movements().size);validate("received")
         } finally {db.close();root.deleteRecursively()}
     }

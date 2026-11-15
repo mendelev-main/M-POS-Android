@@ -178,7 +178,7 @@ internal fun shiftDate(value: Long,zone: String)=DateTimeFormatter.ofPattern("dd
     Surface(onClick=onClick,enabled=enabled,modifier=modifier.heightIn(min=44.dp),shape=RoundedCornerShape(14.dp),
         color=if(deposit) softGreen else if(danger) c.errorContainer else if(outline) c.surface else c.background,
         contentColor=if(deposit) green else if(danger || outline) c.error else c.onSurface,
-        border=if(outline) BorderStroke(1.dp,c.error.copy(alpha=.45f)) else if(!deposit && !danger) BorderStroke(1.dp,c.outline) else null) {
+        border=if(outline) BorderStroke(1.dp,c.error.copy(alpha=.45f)) else BorderStroke(1.dp,c.outline)) {
         Row(Modifier.padding(horizontal=14.dp,vertical=11.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center) {
             if(icon!=null) {MposPosIcon(icon,Modifier.size(18.dp));Spacer(Modifier.width(8.dp))}
             Text(label,fontSize=14.sp,lineHeight=20.sp,fontWeight=FontWeight.SemiBold)

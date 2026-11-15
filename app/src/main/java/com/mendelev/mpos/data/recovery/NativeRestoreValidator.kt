@@ -89,8 +89,11 @@ internal object NativeRestoreValidator {
     }
     private suspend fun domain(db: CatalogDatabase, knownSource: WebBackupDocument?) {
         val c=db.catalog();val products=c.allProducts();val ids=products.map {it.id}.toSet();val balances=c.allBalances().associateBy {it.productId}
-        val config=c.config();require(config!=null || products.isEmpty() && db.workspace().documents().isEmpty() && db.shifts().history().isEmpty())
-        if(config==null) {for(t in NativeSnapshotDatabase.tables.filter {it!="room_master_table"}) db.openHelper.readableDatabase.query("SELECT COUNT(*) FROM "+t).use {require(it.moveToFirst() && it.getLong(0)==0L)};return}
+        val config=c.config();require(config!=null || products.isEmpty() && db.workspace().documents().all {it.id==WebSettingsMapping.DEVICE || it.id.startsWith(com.mendelev.mpos.data.backup.NativeRuntimeSnapshot.PREFIX)} && db.shifts().history().isEmpty())
+        if(config==null) {
+            db.workspace().document(WebSettingsMapping.DEVICE)?.let {WebSettingsMapping.validate(it.payload)}
+            com.mendelev.mpos.data.backup.NativeRuntimeSnapshot.decode(db.workspace().documents().filter {it.id.startsWith(com.mendelev.mpos.data.backup.NativeRuntimeSnapshot.PREFIX)}.associate {it.id to it.payload})
+            for(t in NativeSnapshotDatabase.tables.filter {it!="room_master_table" && it!="workspace_documents"}) db.openHelper.readableDatabase.query("SELECT COUNT(*) FROM "+t).use {require(it.moveToFirst() && it.getLong(0)==0L)};return}
         config?.let {require(it.currency=="BYN" && it.registerId.isNotBlank() && it.ownerId.isNotBlank())}
         for(cat in c.categorySnapshot()) {require(cat.revision>=1 && CatalogRules.name(cat.name)==cat.name && CatalogRules.key(cat.name)==cat.normalizedKey);CategoryAppearance.color(cat.color);CategoryAppearance.symbol(cat.symbol)}
         val components=c.allComponents();val groups=c.allModifierGroups();val options=c.allModifierOptions()
@@ -114,7 +117,7 @@ internal object NativeRestoreValidator {
         WebCandidateValidation.validate(db,validationSource)
         for(d in docs.values) {
             currentCoroutineContext().ensureActive()
-            require(d.revision>=0 && (d.id in known || d.id.startsWith(WebReceiptIndex.PREFIX) || d.id.startsWith(WebShiftSummary.PREFIX) || LoyaltyEffectCodec.owns(d.id) || OnlineOrderCodec.owns(d.id) || ProductDetailsCodec.owns(d.id) || CategoryChannelsCodec.owns(d.id) || d.id.startsWith("parked:") || WebLegacyHistoryDocuments.owns(d.id) || WebImportedPaymentDocuments.owns(d.id) || WebSourceDocuments.owns(d.id) || WebProductMetadataDocuments.owns(d.id) || d.id in setOf(WebCandidateDatabase.BASELINE,WebCandidateDatabase.BASIS,WebOrderDefaults.KEY)))
+            require(d.revision>=0 && (d.id in known || d.id.startsWith(com.mendelev.mpos.data.backup.NativeRuntimeSnapshot.PREFIX) || d.id.startsWith(WebReceiptIndex.PREFIX) || d.id.startsWith(WebShiftSummary.PREFIX) || LoyaltyEffectCodec.owns(d.id) || OnlineOrderCodec.owns(d.id) || ProductDetailsCodec.owns(d.id) || CategoryChannelsCodec.owns(d.id) || d.id.startsWith("parked:") || WebLegacyHistoryDocuments.owns(d.id) || WebImportedPaymentDocuments.owns(d.id) || WebSourceDocuments.owns(d.id) || WebProductMetadataDocuments.owns(d.id) || d.id in setOf(WebCandidateDatabase.BASELINE,WebCandidateDatabase.BASIS,WebOrderDefaults.KEY)))
             if(WebLegacyHistoryDocuments.owns(d.id) || WebImportedPaymentDocuments.owns(d.id) || WebProductMetadataDocuments.owns(d.id))require(d.revision==1L)
             // Part envelopes contain only integer version + escaped text. Fractional source facts are validated by the dedicated codec above.
             strict(d.payload)
@@ -137,6 +140,7 @@ internal object NativeRestoreValidator {
             details.purchaseContentUnit?.let {quantityUnit(it).convert(BigDecimal.ONE,quantityUnit(p.unit))}
         }
         docs.values.filter {it.id.startsWith(WebReceiptIndex.PREFIX)}.forEach(WebReceiptIndex::validate)
+        com.mendelev.mpos.data.backup.NativeRuntimeSnapshot.decode(docs.filterKeys {it.startsWith(com.mendelev.mpos.data.backup.NativeRuntimeSnapshot.PREFIX)}.mapValues {it.value.payload})
         docs[WebSettingsMapping.DEVICE]?.let {WebSettingsMapping.validate(it.payload)}
         docs[WebSettingsMapping.COMPANY]?.let {require(org.json.JSONObject(it.payload).toString().length<=50000)}
         docs[ManagementContactsCodec.KEY]?.let {ManagementContactsCodec.decode(it.payload,it.revision)}

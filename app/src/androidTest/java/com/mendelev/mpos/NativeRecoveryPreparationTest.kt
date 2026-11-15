@@ -58,9 +58,9 @@ class NativeRecoveryPreparationTest {
             val files=archive.inputStream().use {NativeBackupArchive.read(it,dir)}
             val cloneName="recovery-clone-${UUID.randomUUID()}.db";val clone=Room.databaseBuilder(context,CatalogDatabase::class.java,cloneName).createFromFile(files.database).build()
             try {
-                assertEquals(before,clone.workspace().documents());assertEquals(3000L,SplitPaymentRepository(clone).load()!!.paidAmount)
+                assertEquals(before,clone.workspace().documents().filterNot {it.id==com.mendelev.mpos.domain.backup.WebSettingsMapping.DEVICE || it.id.startsWith(com.mendelev.mpos.data.backup.NativeRuntimeSnapshot.PREFIX)});assertEquals(3000L,SplitPaymentRepository(clone).load()!!.paidAmount)
                 val old=SplitPaymentRepository(clone).load()!!.checkout
-                assertEquals(SplitPaymentRepository(f.target).confirm(old,0,0),SplitPaymentRepository(clone).confirm(old,0,0));assertEquals(before,clone.workspace().documents())
+                assertEquals(SplitPaymentRepository(f.target).confirm(old,0,0),SplitPaymentRepository(clone).confirm(old,0,0));assertEquals(before,clone.workspace().documents().filterNot {it.id==com.mendelev.mpos.domain.backup.WebSettingsMapping.DEVICE || it.id.startsWith(com.mendelev.mpos.data.backup.NativeRuntimeSnapshot.PREFIX)})
             } finally {clone.close();context.deleteDatabase(cloneName)}
             // An uncommitted directory is not a completed protection and never activates itself.
             File(f.vault,".stage-${UUID.randomUUID()}").apply {mkdir();archive.copyTo(File(this,"backup.mposnative"))}

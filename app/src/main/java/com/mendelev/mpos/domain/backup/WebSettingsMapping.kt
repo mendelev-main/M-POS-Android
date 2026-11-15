@@ -64,7 +64,7 @@ internal object WebSettingsMapping {
         }
         return List(a.length()) {i->val p=a.getJSONObject(i)
             fun lines(key: String)=p.optJSONArray(key)?.let {x->List(x.length()) {x.getString(it)}.joinToString("\n")} ?: p.optString(key)
-            PrinterConfiguration(id=if(j.has("printersNative")) p.getString("id") else WebIdentity.mapped("printer",p.optString("id").ifBlank {i.toString()}),revision=1,
+            PrinterConfiguration(id=if(j.has("printersNative")) p.getString("id") else WebIdentity.mapped("printer",p.optString("id").ifBlank {i.toString()}),revision=if(j.has("printersNative")) p.getLong("revision") else 1,
                 name=p.optString("name").ifBlank {"Чековый принтер"},ip=p.optString("ip"),paperWidth=p.opt("paperWidth")?.toString() ?: "80",
                 printReceipts=p.optBoolean("printReceipts",true),printOrders=p.optBoolean("printOrders"),
                 paymentComments=p.optBoolean("paymentComments",p.optBoolean("printPaymentComments",true)),receiptTitle=p.optString("receiptTitle",p.optString("paymentReceiptTitle")).ifBlank {"M POS"},
