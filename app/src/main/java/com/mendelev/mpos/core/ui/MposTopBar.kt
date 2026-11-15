@@ -39,6 +39,7 @@ data class MposTopNavigation(
     val inventoryReminder: Boolean=false,
     val adminActive: Boolean=false,
     val eventsCount: Int=0,
+    val updateAvailable: Boolean=false,
     val navigate: (String) -> Unit,
 )
 val LocalMposTopNavigation = staticCompositionLocalOf<MposTopNavigation?> { null }
@@ -85,6 +86,14 @@ fun MposTopBar(navigation: MposTopNavigation, enabled: Boolean = true) {
                     .semantics {contentDescription="Панель администратора";stateDescription="Сессия администратора активна"}
                     .testTag("topNav-adminActive"),contentAlignment=Alignment.Center) {
                 MposPosIcon("admin",Modifier.size(22.dp),tint=MaterialTheme.colorScheme.primary)
+            }
+            if(navigation.updateAvailable) Box(
+                Modifier.size(44.dp).clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.errorContainer)
+                    .clickable(enabled=allowed,role=Role.Button) {navigation.navigate("settingsUpdates")}
+                    .semantics {contentDescription="Обновления";stateDescription="Доступна новая версия"}
+                    .testTag("topNav-updates"),contentAlignment=Alignment.Center) {
+                MposPosIcon("refresh",Modifier.size(22.dp),tint=MaterialTheme.colorScheme.error)
             }
             Box(Modifier.size(44.dp).clip(CircleShape)
                 .background(if(navigation.route=="settings") Color.White.copy(alpha=.14f) else Color.Transparent)

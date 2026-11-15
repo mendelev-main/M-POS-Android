@@ -54,7 +54,7 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun UpdatesScreen(model: UpdateViewModel, onCatalog: (() -> Unit)? = null, onGallery: (() -> Unit)? = null, onSuppliers: (() -> Unit)? = null, onInventory: (() -> Unit)? = null, onStock: (() -> Unit)? = null, onEmployees: (() -> Unit)? = null, onBackup: (() -> Unit)? = null, initialAdminPanel: Boolean=false,onBack: () -> Unit) {
+fun UpdatesScreen(model: UpdateViewModel, onCatalog: (() -> Unit)? = null, onGallery: (() -> Unit)? = null, onSuppliers: (() -> Unit)? = null, onInventory: (() -> Unit)? = null, onStock: (() -> Unit)? = null, onEmployees: (() -> Unit)? = null, onBackup: (() -> Unit)? = null, initialAdminPanel: Boolean=false,initialUpdateWindow: Boolean=false,onBack: () -> Unit) {
     val state by model.state.collectAsStateWithLifecycle()
     BackHandler(enabled = state.stage == UpdateStage.VERIFYING) { }
     val context = LocalContext.current
@@ -67,10 +67,12 @@ fun UpdatesScreen(model: UpdateViewModel, onCatalog: (() -> Unit)? = null, onGal
     val installer = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         model.installerClosed()
     }
-    var updatesOpen by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    var updatesOpen by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(initialUpdateWindow) }
     val administration by com.mendelev.mpos.core.access.Administration.session.state.collectAsStateWithLifecycle()
     val locked=state.stage in setOf(UpdateStage.VERIFYING,UpdateStage.INSTALLER)
-    LaunchedEffect(model) { model.openSettings() }
+    LaunchedEffect(model,initialUpdateWindow) {
+        if(initialUpdateWindow) model.openUpdateWindow() else model.openSettings()
+    }
     val directory by produceState<com.mendelev.mpos.feature.settings.SettingsDirectory?>(null,context) {
         value=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             try {

@@ -68,11 +68,16 @@ class AdminViewModel : ViewModel() {
             {if(session.active) onPanel?.invoke() else opened=true},enabled=!ui.busy,style=ActionStyle.Secondary,
             modifier=Modifier.testTag("adminControl"))
     }
-    if(opened && !session.active) MposDialog("Администрирование",{opened=false;password=""},closable=!ui.busy) {
+    if(opened && !session.active) MposDialog("Панель администратора",{opened=false;password=""},closable=!ui.busy,maxWidth=440.dp,contentPadding=24.dp,spacing=20.dp) {
+        Surface(shape=RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.primaryContainer,
+            modifier=Modifier.size(52.dp)) {
+            Box(contentAlignment=Alignment.Center) {
+                MposPosIcon("admin",Modifier.size(26.dp),tint=MaterialTheme.colorScheme.primary)
+            }
+        }
         MposField(password,{password=com.mendelev.mpos.core.access.RemotePasswordInput.restore(password,it)},"Пароль администратора",Modifier.testTag("adminPassword"),
-            enabled=!ui.busy,password=true)
-        ui.error?.let {MposNotice(it,true)}
+            enabled=!ui.busy,password=true,error=ui.error)
         MposButton("Войти",{val submitted=password.toCharArray();password="";model.login(submitted)},
-            enabled=password.isNotEmpty() && !ui.busy,busy=ui.busy,modifier=Modifier.testTag("adminLogin"))
+            enabled=password.isNotEmpty() && !ui.busy,busy=ui.busy,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("adminLogin"))
     }
 }

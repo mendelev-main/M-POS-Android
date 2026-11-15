@@ -1989,3 +1989,7 @@ Fix только androidTest: общие fixtures не открывают сме
 Первый полный локальный прогон после изоляции общих fixtures:326/327passed. InventoryCountRepositoryTest.realReceivingAfterSavedCountRefusesStaleFix действительно проводит приход, поэтому ему добавлено явное ensureReceivingShift перед commit. TestAPK пересобран BUILD SUCCESSFUL21s; выполняется финальный полный прогон327тестов. Нет suppress/ignore/удаления проверок, production code/workflow не менялись.
 
 Финальный ADB am instrument -w -r без фильтра классов: OK327tests19.153s на Android16 emulator-5554,0failures. Полный лог локально /private/tmp/mpos-room-full-final.log. Harness preflight/git diff --check passed. Исправление только androidTest + evidence; отправляется в main в продолжение исправления опубликованного пакета085009e. CI43562906825: https://github.com/mendelev-main/M-POS-Android/actions/runs/43562906825 .
+
+## 15.11.2026 — окно входа и обновления в верхнем меню
+
+ADMIN-ENTRY/UPDATE-TOP: общий компактный Dialog440dp, masked password/RemotePasswordInput сохранены, ошибка под полем, широкая кнопка входа. Один UpdateViewModel для всего приложения; красная refresh рядом с admin indicator при доступном candidate, переход в существующее окно обновлений. compileDebugKotlin offline BUILD SUCCESSFUL58s; harness preflight/git diff --check passed. Новые UI-тесты не добавлялись по действующему правилу; ручная визуальная приёмка владельцем pending. Без push/release.

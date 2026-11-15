@@ -98,25 +98,27 @@ fun FoundationScreen(fixtureUrl: String? = null) {
     val shiftUi by shiftModel.state.collectAsStateWithLifecycle()
     val admin by com.mendelev.mpos.core.access.Administration.session.state.collectAsStateWithLifecycle()
     var navigationRequest by rememberSaveable {mutableStateOf(0L)}
+    // One update state for the top bar and settings, independent of the active route.
+    val updateModel: UpdateViewModel = viewModel(factory = object : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T =
+            UpdateViewModel(UpdateRepository(context.applicationContext, fixture)) as T
+    })
+    val updateUi by updateModel.state.collectAsStateWithLifecycle()
     val navigation = MposTopNavigation(route, shiftUi.snapshot?.active != null,
         shiftUi.loading, shiftUi.fatal, shiftUi.pending || shiftUi.cashForm!=null || shiftUi.cashUnresolved!=null, shiftUi.snapshot?.active?.actorName ?: "Кассир не выбран",
-        adminActive=admin.active,eventsCount=onlineOrders.size,
+        adminActive=admin.active,eventsCount=onlineOrders.size,updateAvailable=updateUi.candidate!=null,
         inventoryReminder=!inventoryUi.blocked && inventoryUi.snapshot?.document?.let {it.draft!=null || com.mendelev.mpos.domain.warehouse.InventoryRules.due(it.config,calendarDay)}==true) {
-            if(it in setOf("workspace","settings","settingsAdmin")) navigationRequest++
+            if(it in setOf("workspace","settings","settingsAdmin","settingsUpdates")) navigationRequest++
             route=if(it=="inventory" && inventoryUi.snapshot?.document?.draft!=null) "inventoryWork" else it
         }
     com.mendelev.mpos.core.ui.MposTheme {
         CompositionLocalProvider(LocalMposTopNavigation provides navigation) {
             Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                 when (route) {
-                    "settings","settingsAdmin" -> {
-                        val model: UpdateViewModel = viewModel(factory = object : ViewModelProvider.Factory {
-                            @Suppress("UNCHECKED_CAST")
-                            override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                                UpdateViewModel(UpdateRepository(context.applicationContext, fixture)) as T
-                        })
+                    "settings","settingsAdmin","settingsUpdates" -> {
                         androidx.compose.runtime.key(route,navigationRequest) {
-                        UpdatesScreen(model, initialAdminPanel=route=="settingsAdmin", onCatalog={route="catalog"}, onGallery={route="gallery"},onSuppliers={route="suppliers"},onInventory={route="inventory"},onStock={route="stock"},onEmployees={route="employees"},onBackup={route="backup"}) { route = "catalog" }
+                        UpdatesScreen(updateModel, initialUpdateWindow=route=="settingsUpdates", initialAdminPanel=route=="settingsAdmin", onCatalog={route="catalog"}, onGallery={route="gallery"},onSuppliers={route="suppliers"},onInventory={route="inventory"},onStock={route="stock"},onEmployees={route="employees"},onBackup={route="backup"}) { route = "catalog" }
                         }
                     }
                     "backup" -> {
