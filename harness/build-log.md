@@ -2081,3 +2081,15 @@ BackupOwnerDeliveryTest заменён на BackupPasswordRestoreTest с сох�
 - preflight и git diff --check passed. Поиск sendToOwner/sendOwner/BackupOwnerTransport/специального sendDocument в app/src пуст.
 
 Без commit/push/release. Все предыдущие локальные правки пароля/шифрования сохранены; backend не менялся.
+
+## 2026-11-15 — CI337: актуализация двух регрессий прав/себестоимости
+
+Падение run43722595689/756f367 (https://github.com/mendelev-main/M-POS-Android/actions/runs/43722595689): этап Android16,2ошибки из334тестов. AdminAccessTest.warehouseDeniedWhileCashierCanContinueCashOperations ожидал access для InventoryAction.Start, но проведение разрешено сотрудникам по решению владельца; при пустом наборе получена корректная inventory-валидация. ReceivingViewModelTest.knownSaveReadFailureAndDirtyRefreshDoNotLoseInput ожидал средневзвешенную3 вместо актуальной цены последней приёмки40/10=4. Эти ожидания оставались и в c7b0e00; его JVM/lint/debug job уже success при проверке.
+
+Исправление только тестовое: AdminAccessTest проверяет запрет Configure (настройка остаётся административной), сохраняет Supplier.Delete denied/no-writes и разрешённое внесение наличных кассиром; положительные Start/Count/Fix/Correct/Finish/replay без admin покрыты OperatorInventoryAccessTest. ReceivingViewModelTest ожидает4 и дополнительно проверяет сохранённую сумму40; проверки ошибки повторного чтения/dirty refresh/непотери ввода сохранены. Production/workflow/gates не изменялись.
+
+Локальные проверки:
+- assembleDebugAndroidTest offline/in-process/max-workers2 — BUILD SUCCESSFUL56s; /private/tmp/mpos-ci-regression-build.log.
+- connectedDebugAndroidTest в локальной Gradle-обвязке остановился до запуска тестов с ExecutionException/IOException: No such file or directory; /private/tmp/mpos-ci-full-android.log. Это не результат тестов. Для полного прогона обе APK установлены adb -r -t и запущен тот же MposTestRunner без фильтра классов напрямую через am instrument.
+- Полный Android16/API36 instrumentation: OK(337tests),108.824s,0failures; /private/tmp/mpos-ci-full-instrumentation.log. Включая оба прежних падения, все доступы/приёмки/инвентаризации/backup/password/partials/migrations. UI-тесты не добавлялись.
+- preflight и git diff --check passed. Повторно полный JVM/lint локально не запускался: production не менялся, текущий remote job c7b0e00 уже прошёл этот gate. Исправление продолжает согласованную публикацию текущего пакета в main.

@@ -26,7 +26,7 @@ class AdminAccessTest {
             assertEquals("Новое",db.catalog().category("one")!!.name)
         } finally {db.close()}
     }
-    @Test fun warehouseDeniedWhileCashierCanContinueCashOperations()=runBlocking {
+    @Test fun administrativeWarehouseConfigurationDeniedWhileCashierCanContinueCashOperations()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(InstrumentationRegistry.getInstrumentation().targetContext,CatalogDatabase::class.java).build()
         try {
             val workspace=WorkspaceRepository(db);workspace.initialize()
@@ -43,7 +43,7 @@ class AdminAccessTest {
             denied {suppliers.commit(com.mendelev.mpos.domain.warehouse.SupplierCommand("denied-supplier",owner,
                 com.mendelev.mpos.domain.warehouse.SupplierAction.Delete("supplier",1)))}
             denied {inventory.commit(com.mendelev.mpos.domain.warehouse.InventoryCommand("denied-inventory",owner,stock.revision,
-                com.mendelev.mpos.domain.warehouse.InventoryAction.Start("draft","adhoc")))}
+                com.mendelev.mpos.domain.warehouse.InventoryAction.Configure(stock.document.config)))}
             assertEquals(documents,db.workspace().documents())
             val before=shifts.snapshot();shifts.open("cashier-open",before.revision,null,owner)
             val opened=shifts.snapshot()

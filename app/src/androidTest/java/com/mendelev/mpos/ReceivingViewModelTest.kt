@@ -98,7 +98,9 @@ class ReceivingViewModelTest {
             withContext(Dispatchers.Main) {vm.line("p") {it.copy(total="40")};vm.save()};val saved=ready(vm)
             assertNull(saved.unresolved);assertTrue(saved.blocked);assertFalse(saved.dirty);assertTrue(saved.message!!.startsWith("Изменение сохранено"))
             f.failRead=false;withContext(Dispatchers.Main) {vm.refresh()};assertFalse(ready(vm).blocked)
-            withContext(Dispatchers.Main) {vm.preview()};assertEquals("3",ready(vm).preview!!.lines.single().newCost)
+            withContext(Dispatchers.Main) {vm.preview()};val preview=ready(vm).preview!!.lines.single()
+            // Latest receipt: 40 BYN / 10 l replaces the saved 2 BYN/l, without averaging old stock.
+            assertEquals("4",preview.newCost);assertEquals("40",vm.state.value.form!!.lines.single().total)
             withContext(Dispatchers.Main) {vm.line("p") {it.copy(quantity="9")};vm.refresh()}
             assertNull(vm.state.value.preview);assertEquals("9",vm.state.value.form!!.lines.single().quantity);assertEquals(2,f.calls)
         } finally {withContext(Dispatchers.Main) {store.clear()}}
