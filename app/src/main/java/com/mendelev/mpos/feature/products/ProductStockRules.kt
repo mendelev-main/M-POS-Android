@@ -6,6 +6,12 @@ import java.math.BigDecimal
 
 /** Editor quantities stay physical; a composite ingredient is not a count of its recipes. */
 internal object ProductStockRules {
+    /** One complete mass-based recipe becomes one piece; ingredient quantities stay physical. */
+    fun changeYieldUnit(d: ProductDraft,next: String): ProductDraft {
+        val onePiece=d.type=="composite" && quantityUnit(d.unit).dimension=="mass" && next=="piece"
+        return d.copy(unit=next,displayUnit=next,recipeYield=if(onePiece) "1" else d.recipeYield,
+            details=(d.details ?: ProductDetails()).copy(recipeYieldManual=true))
+    }
     fun inferYield(d: ProductDraft): ProductDraft {
         if(d.type!="composite" || d.details?.recipeYieldManual==true || d.expectedRevision!=null && d.details?.recipeYieldManual==null || d.components.isEmpty()) return d
         return runCatching {

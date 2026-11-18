@@ -26,7 +26,7 @@ class ManagementContactsRepositoryTest {
             assertEquals(durable,repo.read())
             Administration.session.logout()
             assertTrue(runCatching {repo.save(changed,generation)}.isFailure)
-            assertEquals(durable,repo.read())
+            assertTrue(runCatching {repo.read()}.isFailure)
             assertTrue(Administration.session.login("fixture-admin".toCharArray()))
             assertTrue(runCatching {repo.save(changed,generation)}.isFailure)
             assertEquals(durable,repo.read())

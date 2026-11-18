@@ -75,7 +75,7 @@ fun FoundationScreen(fixtureUrl: String? = null) {
     val backend=androidx.compose.runtime.remember {com.mendelev.mpos.backend.BackendRuntime.get(context)}
     val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     androidx.compose.runtime.LaunchedEffect(lifecycle) {
-        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {backend.foreground()}
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {com.mendelev.mpos.core.access.Administration.session.refreshExpiration();backend.foreground()}
     }
     val onlineOrders by backend.orders.collectAsStateWithLifecycle()
     val preferences = context.getSharedPreferences("debugUpdateFixture", MODE_PRIVATE)
@@ -123,22 +123,26 @@ fun FoundationScreen(fixtureUrl: String? = null) {
                         }
                     }
                     "backup" -> {
+                        com.mendelev.mpos.feature.access.AdminCapabilityContent(com.mendelev.mpos.core.access.AdminCapability.BACKUP,{route="settings"}) {
                         val model: com.mendelev.mpos.feature.backup.BackupViewModel = viewModel(factory=object: ViewModelProvider.Factory {
                             @Suppress("UNCHECKED_CAST") override fun <T: ViewModel> create(modelClass: Class<T>): T =
                                 com.mendelev.mpos.data.backup.NativeRecoveryPreparation(context.applicationContext).let {recovery -> com.mendelev.mpos.feature.backup.BackupViewModel(nativeAccess=com.mendelev.mpos.data.backup.NativeBackupRepository(context.applicationContext),recoveryAccess=recovery) } as T
                         })
                         com.mendelev.mpos.feature.backup.BackupScreen(model,{route="settings"},{route="settings"})
+                        }
                     }
                     "inventory", "inventoryWork", "inventoryHistory" -> {
                         com.mendelev.mpos.feature.inventory.InventoryScreen(inventoryModel,
                             onBack={route=when { !admin.active || route=="inventoryWork" -> "workspace";route=="inventoryHistory" -> "inventory";else -> "settingsAdmin" }},onWork={route="inventoryWork"},work=route=="inventoryWork",onPause={route="workspace"},history=route=="inventoryHistory",onHistory={route="inventoryHistory"})
                     }
                     "stock" -> {
+                        com.mendelev.mpos.feature.access.AdminCapabilityContent(com.mendelev.mpos.core.access.AdminCapability.ANALYTICS,{route="settings"}) {
                         val model: com.mendelev.mpos.feature.stock.StockViewModel = viewModel(factory=object: ViewModelProvider.Factory {
                             @Suppress("UNCHECKED_CAST") override fun <T: ViewModel> create(modelClass: Class<T>): T = com.mendelev.mpos.feature.stock.StockViewModel(
                                 com.mendelev.mpos.data.local.StockReadRepository(com.mendelev.mpos.data.local.CatalogDatabase.get(context.applicationContext))) as T
                         })
                         com.mendelev.mpos.feature.stock.StockScreen(model) {route="analytics"}
+                        }
                     }
                     "employees" -> {
                         val model: com.mendelev.mpos.feature.staff.EmployeeViewModel = viewModel(factory=object: ViewModelProvider.Factory {
@@ -205,12 +209,14 @@ fun FoundationScreen(fixtureUrl: String? = null) {
                         com.mendelev.mpos.feature.receiving.ReceivingScreen(model,posting,receivingOrder,{receivingOrder=null},onSection={supplySection=it;route="purchaseOrders"}) {supplySection=com.mendelev.mpos.core.ui.MposFolderTab.Supplies;route="purchaseOrders"}
                     }
                     "analytics" -> {
+                        com.mendelev.mpos.feature.access.AdminCapabilityContent(com.mendelev.mpos.core.access.AdminCapability.ANALYTICS,{route="settings"}) {
                         val model: com.mendelev.mpos.feature.report.ReportViewModel = viewModel(factory=object: ViewModelProvider.Factory {
                             @Suppress("UNCHECKED_CAST") override fun <T: ViewModel> create(modelClass: Class<T>,extras: androidx.lifecycle.viewmodel.CreationExtras): T =
                                 com.mendelev.mpos.feature.report.ReportViewModel(com.mendelev.mpos.data.local.SalesReportRepository(
                                     com.mendelev.mpos.data.local.CatalogDatabase.get(context.applicationContext)),extras.createSavedStateHandle()) as T
                         })
                         com.mendelev.mpos.feature.report.ReportScreen(model,{route="settingsAdmin"},{route="settingsAdmin"},onStock={route="stock"})
+                        }
                     }
                     else -> {
                         val model: com.mendelev.mpos.feature.products.CatalogViewModel = viewModel(factory = object : ViewModelProvider.Factory {

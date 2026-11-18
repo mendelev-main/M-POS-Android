@@ -15,7 +15,7 @@ class NativeStorageDiagnostics(context: Context) {
     private val data = context.applicationContext.dataDir.canonicalFile.toPath()
 
     suspend fun inspect(expected: AdminAuthorization? = null): ManagedStorageReport =
-        Administration.session.readAuthorized(expected) {
+        Administration.session.readAuthorized(expected,com.mendelev.mpos.core.access.AdminCapability.BACKUP) {
             withContext(Dispatchers.IO) {
                 val coroutine = currentCoroutineContext()
                 val permit = checkNotNull(coroutine[AdminAuthorization])

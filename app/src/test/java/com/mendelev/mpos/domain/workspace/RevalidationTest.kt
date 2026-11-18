@@ -6,6 +6,48 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RevalidationTest {
+    private fun batchFixture(unit:String="g",output:String="300"):Pair<List<WorkspaceProduct>,List<RecipeProduct>> {
+        val ps=listOf(WorkspaceProduct("meal","Блюдо","","12",1,unit,sellingBasis="recipe-batch"),WorkspaceProduct("milk","Молоко","","1",1,"kg"))
+        val gs=listOf(RecipeProduct.Composite("meal",quantityUnit(unit),output.toBigDecimal(),listOf(RecipeComponent("milk",BigDecimal("0.3"),QuantityUnit.KG))),RecipeProduct.Simple("milk",QuantityUnit.KG,BigDecimal.ONE))
+        return ps to gs
+    }
+    @Test fun fullRecipeMassToPieceKeepsTwoPortionsExtrasPriceAndPhysicalReservations() {
+        for((unit,output) in listOf("g" to "300","kg" to "0.3")) {
+            val (ps,gs)=batchFixture(unit,output)
+            val groups=listOf(ModifierGroupInput("options","Молоко","0","1",listOf(ModifierOptionInput("extra","milk",quantity="0.05",priceDelta="1"))))
+            val products=ps.map {if(it.id=="meal") it.copy(groups=groups) else it}
+            val initial=CartEngine.apply(CurrentCart(sessionId="session",details=OrderDetails("Стол 2")),CartAction.Add("meal",1,setOf("extra"),null,"meal-line"),products,gs,mapOf("milk" to BigDecimal.TEN))
+            val old=initial.copy(lines=initial.lines.map {it.copy(quantity="2",comment="Без сахара",discountId="discount",discount=com.mendelev.mpos.domain.sale.SaleDiscount("percent","10"),discountEdited=true)})
+            val nextProducts=products.map {if(it.id=="meal") it.copy(unit="piece",revision=2) else it}
+            val nextGraph=gs.map {if(it is RecipeProduct.Composite) it.copy(unit=QuantityUnit.PIECE,yield=BigDecimal.ONE) else it}
+            val next=CartRevalidator.refresh(old,nextProducts,nextGraph)
+            val line=next.lines.single();val before=old.lines.single()
+            assertEquals("2",line.quantity);assertEquals("piece",line.unit);assertEquals(before.id,line.id)
+            assertEquals(before.comment,line.comment);assertEquals(before.discount,line.discount);assertEquals(before.options,line.options)
+            assertEquals(before.unitPrice,line.unitPrice);assertEquals(old.details,next.details);assertEquals(old.sessionId,next.sessionId)
+            assertEquals(0,CartEngine.total(old).compareTo(CartEngine.total(next)))
+            assertEquals(0,CartEngine.reserved(old).getValue("milk").compareTo(CartEngine.reserved(next).getValue("milk")))
+            assertEquals(next,CartRevalidator.refresh(next,nextProducts,nextGraph))
+        }
+    }
+    @Test fun recipeUnitRefreshKeepsWebsiteQuotedPrice() {
+        val (products,gs)=batchFixture()
+        val old=CurrentCart(lines=listOf(CartEngine.quoted("meal","9.50","quoted",products,gs).copy(quantity="3")),graph=gs)
+        val nextProducts=products.map {if(it.id=="meal") it.copy(unit="piece",revision=2,price="20") else it}
+        val nextGraph=gs.map {if(it is RecipeProduct.Composite) it.copy(unit=QuantityUnit.PIECE,yield=BigDecimal.ONE) else it}
+        val next=CartRevalidator.refresh(old,nextProducts,nextGraph).lines.single()
+        assertEquals("3",next.quantity);assertEquals("9.5",next.quotedPrice);assertEquals("9.5",next.unitPrice);assertEquals("piece",next.unit)
+    }
+    @Test fun unitExceptionDoesNotAllowWeightedSalesOtherBasesOrNonUnitPieceOutput() {
+        val (ps,gs)=batchFixture()
+        val line=CartEngine.apply(CurrentCart(),CartAction.Add("meal",1,emptySet(),null,"line"),ps,gs,mapOf("milk" to BigDecimal.TEN))
+        val nextProducts=ps.map {if(it.id=="meal") it.copy(unit="piece",revision=2) else it}
+        val nextGraph=gs.map {if(it is RecipeProduct.Composite) it.copy(unit=QuantityUnit.PIECE,yield=BigDecimal.ONE) else it}
+        reject {CartRevalidator.refresh(line,nextProducts.map {if(it.id=="meal") it.copy(sellingBasis="stock-unit") else it},nextGraph)}
+        reject {CartRevalidator.refresh(line.copy(lines=line.lines.map {it.copy(sellingBasis="stock-unit")}),nextProducts,nextGraph)}
+        reject {CartRevalidator.refresh(line,nextProducts,nextGraph.map {if(it is RecipeProduct.Composite) it.copy(yield=BigDecimal("2")) else it})}
+        reject {CartRevalidator.refresh(line.copy(lines=line.lines.map {it.copy(requests=it.requests.map {r->r.copy(quantity=BigDecimal.ONE)})}),nextProducts,nextGraph)}
+    }
     private val products=listOf(WorkspaceProduct("p","Чай","","2",1,"piece"))
     private val graph=listOf(RecipeProduct.Simple("p",QuantityUnit.PIECE,BigDecimal.ONE))
     private val balances=mapOf("p" to BigDecimal.TEN)

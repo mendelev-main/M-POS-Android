@@ -26,7 +26,7 @@ class NativeBackupRepository(context: Context,private val db: CatalogDatabase=Ca
     private suspend fun permit(): AdminAuthorization {
         val p=currentCoroutineContext()[AdminAuthorization] ?: throw CatalogFailure("access","Требуется административная сессия")
         if(p.session!==Administration.session) throw CatalogFailure("access","Сессия завершена")
-        p.requireCurrent();currentCoroutineContext().ensureActive();return p
+        p.requireCurrent();p.session.requireCapability(AdminCapability.BACKUP);currentCoroutineContext().ensureActive();return p
     }
     private suspend fun <T> staging(block: suspend (File)->T): T {
         val parent=File(context.cacheDir,"native-backup-staging");if(!parent.isDirectory && !parent.mkdirs()) throw BackupFailure("storage","Не удалось подготовить копию")

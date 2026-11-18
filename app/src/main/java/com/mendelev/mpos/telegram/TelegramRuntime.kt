@@ -34,7 +34,7 @@ class TelegramRuntime private constructor(private val context: Context) {
     private val mutable=MutableStateFlow<String?>(null);val status=mutable.asStateFlow()
     private val working=MutableStateFlow(0);val pending=working.asStateFlow()
     fun settingsStore(generation: Long?=null)=TelegramSettingsStore(File(context.noBackupFilesDir,"telegram-settings-v1.enc"),TelegramKeystoreCipher(),dataset={com.mendelev.mpos.data.recovery.AppDataset.paths(context).id}) {
-        Administration.session.state.value.let {it.active && (generation==null || it.generation==generation)}
+        Administration.session.state.value.let {Administration.session.allows(com.mendelev.mpos.core.access.AdminCapability.NETWORK) && (generation==null || it.generation==generation)}
     }
     private var receivingCacheKey=""
     private var receivingCache=emptyList<com.mendelev.mpos.domain.warehouse.PostedReceiving>()

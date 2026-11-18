@@ -19,10 +19,14 @@ import com.mendelev.mpos.core.ui.*
 import com.mendelev.mpos.data.local.PrinterConfiguration
 import com.mendelev.mpos.data.local.PrinterSettingsStore
 import com.mendelev.mpos.core.access.Administration
+import com.mendelev.mpos.core.access.permits
 import kotlinx.coroutines.*
 
 /** Presentation of pinned renderNetworkScreen. Integration commands remain TODO09/D01–D05. */
 @Composable internal fun NetworkSettingsScreen(onBack: ()->Unit) {
+    val access by Administration.session.state.collectAsState()
+    if(!access.permits(com.mendelev.mpos.core.access.AdminCapability.NETWORK) || !Administration.session.allows(com.mendelev.mpos.core.access.AdminCapability.NETWORK)) {com.mendelev.mpos.feature.access.AdminAccessDenied(onBack);return}
+
     var dialog by rememberSaveable {mutableStateOf<String?>(null)}
     var syncDialog by remember {mutableStateOf(false)}
     val backendRuntime=com.mendelev.mpos.backend.BackendRuntime.get(androidx.compose.ui.platform.LocalContext.current)
@@ -38,7 +42,7 @@ import kotlinx.coroutines.*
     var telegramSettings by remember {mutableStateOf<com.mendelev.mpos.telegram.TelegramSettings?>(null)}
     var telegramReadError by remember {mutableStateOf(false)}
     LaunchedEffect(generation) {try {telegramSettings=withContext(Dispatchers.IO) {telegramRuntime.settingsStore(generation).read()}} catch(_:Exception) {telegramReadError=true}}
-    val store=remember(context,generation) {PrinterSettingsStore(java.io.File(context.filesDir,"printer-configurations-v1.json")) {Administration.session.state.value.let {it.active && it.generation==generation}}}
+    val store=remember(context,generation) {PrinterSettingsStore(java.io.File(context.filesDir,"printer-configurations-v1.json")) {Administration.session.state.value.let {Administration.session.allows(com.mendelev.mpos.core.access.AdminCapability.NETWORK) && it.generation==generation}}}
     var configured by remember {mutableStateOf<List<PrinterConfiguration>>(emptyList())}
     var editing by remember {mutableStateOf<PrinterConfiguration?>(null)}
     var busy by remember {mutableStateOf(true)}

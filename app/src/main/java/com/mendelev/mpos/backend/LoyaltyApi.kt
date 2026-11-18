@@ -90,16 +90,21 @@ internal class LoyaltyApi(private val settings: ()->BackendSettings,private val 
         require(targetProgress.toBigDecimal().compareTo(program.progress.toBigDecimal())!=0 || program.rewards>0) {"Накопления не изменены"}
         require(program.rewards==0 || targetProgress==0) {"Сначала снимите доступный подарок"}
         require(Regex("[-\\w]{8,100}").matches(requestId)) {"Некорректный идентификатор корректировки"}
-        Administration.session.withBackendCredential(generation) {password->
+        suspend fun execute(password:CharArray) {
+
             call({it.customersPath+"/${id(profile.customer.id)}/loyalty-adjustment"},"POST",JSONObject()
                 .put("programId",program.id).put("requestId",requestId).put("reason",reason.trim())
                 .put("consentVersion",profile.customer.consentVersion)
                 .put("expectedBalance",JSONObject().put("progress",program.progress.toBigDecimal()).put("rewards",program.rewards))
                 .put("targetBalance",JSONObject().put("progress",if(targetProgress==program.required) 0 else targetProgress).put("rewards",if(targetProgress==program.required) 1 else 0))
                 .put("adminEmployeeId","native-administrator").put("adminEmployeeName","Администратор M-POS")
-                .put("adminCredentialVersion","android-admin-2026-11").put("adminPassword",(webPassword ?: password).concatToString()),profile.target)
+                .put("adminCredentialVersion","android-admin-2026-11").put("adminPassword",password.concatToString()),profile.target)
             Unit
         }
+        if(webPassword!=null) Administration.session.remoteAuthorized(generation) {execute(webPassword)}
+        else if(Administration.session.state.value.access==com.mendelev.mpos.core.access.AdminAccess.TEMPORARY)
+            throw BackendFailure("Для изменения накоплений нужен пароль сервера",code="ADMIN_AUTH_REQUIRED")
+        else Administration.session.withBackendCredential(generation) {execute(it)}
     }
     private suspend fun <T> admin(generation: Long,block: suspend ()->T): T=Administration.session.remoteAuthorized(generation,block)
     companion object {

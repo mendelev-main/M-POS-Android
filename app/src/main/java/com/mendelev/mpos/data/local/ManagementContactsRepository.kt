@@ -33,13 +33,14 @@ object ManagementContactsCodec {
 }
 
 class ManagementContactsRepository(private val db: CatalogDatabase,private val afterWrite: (() -> Unit)?=null) {
-    suspend fun read(): ManagementContacts = db.workspace().document(ManagementContactsCodec.KEY)?.let {ManagementContactsCodec.decode(it.payload,it.revision)} ?: ManagementContacts()
-    fun observe()=db.workspace().observeDocument(ManagementContactsCodec.KEY).map {it?.let {row->ManagementContactsCodec.decode(row.payload,row.revision)} ?: ManagementContacts()}
+    private suspend fun readUnchecked(): ManagementContacts = db.workspace().document(ManagementContactsCodec.KEY)?.let {ManagementContactsCodec.decode(it.payload,it.revision)} ?: ManagementContacts()
+    suspend fun read():ManagementContacts=Administration.session.readAuthorized(capability=com.mendelev.mpos.core.access.AdminCapability.MANAGEMENT) {readUnchecked()}
+    fun observe()=db.workspace().observeDocument(ManagementContactsCodec.KEY).map {row->Administration.session.readAuthorized(capability=com.mendelev.mpos.core.access.AdminCapability.MANAGEMENT) {row?.let {ManagementContactsCodec.decode(it.payload,it.revision)} ?: ManagementContacts()}}
     suspend fun save(value: ManagementContacts,generation: Long) {
         val payload=ManagementContactsCodec.encode(value)
-        InstallationGate.write {db.adminTransaction {
+        InstallationGate.write {db.adminTransaction(com.mendelev.mpos.core.access.AdminCapability.MANAGEMENT) {
             check(Administration.session.state.value.generation==generation) {"Сессия администратора завершена"}
-            check(read().revision==value.revision) {"Контакты изменились. Откройте окно заново"}
+            check(readUnchecked().revision==value.revision) {"Контакты изменились. Откройте окно заново"}
             db.workspace().put(WorkspaceDocument(ManagementContactsCodec.KEY,Math.addExact(value.revision,1),payload))
             afterWrite?.invoke()
         }}

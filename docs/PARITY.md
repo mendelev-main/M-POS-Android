@@ -632,3 +632,7 @@ AN01–AN09 local verification: 506JVM +26API36 business tests via ADB, lint/bui
 18.11.2026 IV14–IV16 implemented locally: [administrative inventory redesign/autosave/yearly](INVENTORY-UI-PARITY.md), явное новое требование владельца вместо weekly/manual Save. Стиль кассовой смены, lazy checkbox каталог, serialized latest config/admin CAS и rollback/unknown retry. Периодический reminder/active draft/история/completion semantics сохранены, yearly добавлен без миграции; source weekly читабелен. Evidence — build-log, ручная visual acceptance pending. Без push.
 
 18.11.2026 CPW01/02+PCW01/02 implemented locally: [UI клиента/принтера](CUSTOMER-PRINTER-WINDOWS.md), current checkout/admin profile +grouped printer editor. Все действия/поля/HTTP/печать preserved;20адресных JVM+assemble passed, UI manual pending. Без push.
+
+18.11.2026 RYU01/RYU02 implemented locally: [новое правило выхода рецепта](PRODUCT-STOCK-WEB.md) по явному уточнению владельца. Весь выход г/кг →1шт.; количество recipe-batch порций/состав/цена в неоплаченных заказах сохранены, snapshot обновляется без unit banner.16JVM+4Android data/assemble verified locally; UI manual pending. Остальные unit/basis/partial/history guards retained, без push.
+
+18.11.2026 TA01–TA05 implemented locally: [временный доступ владельца](TEMPORARY-ADMIN-ACCESS.md). Новое правило владельца, не перенос Web: одноразовый код5минут, ограниченная сессия30минут, capability guards на командах. Результаты адресных тестов — harness/build-log.md; реальный Telegram/UI pending owner verification.

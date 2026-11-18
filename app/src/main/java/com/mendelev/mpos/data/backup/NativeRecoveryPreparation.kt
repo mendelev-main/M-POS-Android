@@ -48,7 +48,7 @@ class NativeRecoveryPreparation(context: Context,private val db: CatalogDatabase
     private suspend fun permit(): AdminAuthorization {
         val p=currentCoroutineContext()[AdminAuthorization] ?: throw CatalogFailure("access","Требуется административная сессия")
         if(p.session!==Administration.session) throw CatalogFailure("access","Сессия завершена")
-        p.requireCurrent();currentCoroutineContext().ensureActive();return p
+        p.requireCurrent();p.session.requireCapability(AdminCapability.BACKUP);currentCoroutineContext().ensureActive();return p
     }
     private fun sync(dir: File) {val fd=Os.open(dir.absolutePath,OsConstants.O_RDONLY,0);try {Os.fsync(fd)} finally {Os.close(fd)}}
     private fun folders() {

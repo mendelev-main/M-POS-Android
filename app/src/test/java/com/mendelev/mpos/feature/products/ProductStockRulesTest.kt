@@ -7,6 +7,22 @@ import org.junit.Test
 import java.math.BigDecimal
 
 class ProductStockRulesTest {
+    @Test fun massRecipeOutputBecomesOnePieceWithoutChangingCompositionOrPrice() {
+        for(unit in listOf("g","kg")) for(output in listOf("0.125","300","2500")) {
+            val before=draft().copy(unit=unit,displayUnit=unit,recipeYield=output,price="12.50",components=listOf(IngredientInput("flour","0.2","kg"),IngredientInput("sugar","50","g")))
+            val after=ProductStockRules.changeYieldUnit(before,"piece")
+            assertEquals("piece",after.unit);assertEquals("piece",after.displayUnit);assertEquals("1",after.recipeYield)
+            assertEquals(before.components,after.components);assertEquals(before.price,after.price)
+            assertEquals(before.details!!.sellingBasis,after.details!!.sellingBasis);assertTrue(after.details!!.recipeYieldManual==true)
+            assertEquals(after,ProductStockRules.inferYield(after))
+            assertEquals(0,ProductStockRules.totalCost(before,state).compareTo(ProductStockRules.totalCost(after,state)))
+        }
+    }
+    @Test fun otherOutputUnitChangesKeepExistingBehavior() {
+        val before=draft().copy(unit="piece",recipeYield="3")
+        assertEquals("3",ProductStockRules.changeYieldUnit(before,"g").recipeYield)
+        assertEquals("300",ProductStockRules.changeYieldUnit(before.copy(unit="g",recipeYield="300"),"kg").recipeYield)
+    }
     private val flour=ProductRow(ProductEntity("flour",null,"Мука","мука","5","2",1,unit="kg",displayUnit="g"),"10",1,"Сырьё")
     private val sugar=ProductRow(ProductEntity("sugar",null,"Сахар","сахар","5","0.003",1,unit="g"),"1000",1,"Сырьё")
     private val state=CatalogUi(products=listOf(flour,sugar))

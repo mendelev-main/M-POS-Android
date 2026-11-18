@@ -9,7 +9,7 @@ import kotlin.coroutines.CoroutineContext
 /** Runtime-only authority. Never put this in a command fingerprint, draft, SavedState or database. */
 class AdminAuthorization internal constructor(internal val session: AdminSession,internal val generation: Long): AbstractCoroutineContextElement(Key) {
     companion object Key: CoroutineContext.Key<AdminAuthorization>
-    fun current(): Boolean=session.state.value.let {it.active && it.generation==generation}
+    fun current(): Boolean=session.current(generation)
     fun requireCurrent() {if(!current()) throw CatalogFailure("access","Форма закрыта вместе с сессией администрирования. Откройте её заново")}
     suspend fun <T> write(block: suspend ()->T): T {
         requireCurrent()
@@ -21,7 +21,7 @@ class AdminAuthorization internal constructor(internal val session: AdminSession
 class AdminForms(private val scope: CoroutineScope,private val session: AdminSession=Administration.session) {
     private var generation=session.state.value.generation
     private val commands=mutableMapOf<String,AdminAuthorization>()
-    fun current(): Boolean=session.state.value.let {it.active && it.generation==generation}
+    fun current(): Boolean=session.current(generation)
     fun watch(revoke: ()->Unit) {scope.launch(start=CoroutineStart.UNDISPATCHED) {session.state.collect {if(!current()) revoke()}}}
     fun reopen(revoke: ()->Unit): Boolean {
         if(!current()) revoke()

@@ -29,3 +29,14 @@ Workspace, список товаров и editor используют local basi
 ## Проверки
 
 ProductStockRulesTest — авто/ручной выход, вложенность, цикл, повторное добавление, единицы, упаковка, старые fingerprints/drafts. ProductStockStoreTest — read-only cost, продажа целого рецепта, rollback при смене единицы открытого заказа, сохранение и native snapshot validation. ProductStockPanelTest — поиск/добавление/+ещё/стоимость/единица/удаление в отдельной in-memory базе, без проведения продажи или изменения сохранённых товаров. Старые CatalogConfigurationUiTest и тесты шапки адаптированы; наличие кода не означает pixel-verified.
+
+
+## 18.11.2026 — RYU01/RYU02: готовый выход г/кг →1шт.
+
+По новому правилу владельца вся прежняя граммовка готового состава при выборе «шт.» становится1шт. `ProductStockRules.changeYieldUnit` для composite mass→piece выставляет unit/displayUnit=piece, recipeYield=1 и recipeYieldManual=true. Компоненты, их физические количества/единицы, sellingBasis, цена/модификаторы остаются прежними; автоматический inferYield не возвращает граммы. Поле выхода в шт. подписано «Количество». Другие переключения единиц сохраняют прежнее поведение.
+
+Для продаж целым рецептом (`recipe-batch`) обновление current/parked допускает этот переход без удаления строк. Сохраняются количество проданных порций (2порции по300г →2шт.), line/session/order IDs, цена, quoted website price, комментарии, скидки/модификаторы. Пересоздаются только актуальные запросы/refs/graph:1шт. потребляет прежний состав одного полного выхода. Цена и физический расход не меняются при одном лишь переключении единицы.
+
+Исключение проверяет оба basis=recipe-batch, Composite old/new, старый mass unit и full-yield root request, новый PIECE/yield1. Это не общий конвертер весовых продаж: stock-unit/сырьё, другие размерности/выходы и несовместимые ссылки родительских рецептов остаются под прежними guards. Защита частичных оплат и frozen оплаченные чеки/возвраты не изменены. Catalog transaction/revision/replay/rollback сохраняются; склад не перепроводится при изменении карточки.
+
+RYU01/RYU02 implemented locally:16JVM +4API36 data tests passed, assembleDebug/assembleDebugAndroidTest/preflight/diff-check passed; exact commands в harness/build-log.md. Ручной UI тест владельцем pending, без push.

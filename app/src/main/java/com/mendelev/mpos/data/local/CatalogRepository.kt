@@ -78,6 +78,10 @@ class CatalogRepository(private val db: CatalogDatabase, val photos: ProductPhot
             }
             val baseCost = CatalogRules.canonical(input.cost.toBigDecimal().divide(display.convert(java.math.BigDecimal.ONE, base)))
             if (baseCost.toBigDecimal().scale() > 12) throw CatalogFailure("precision", "Себестоимость вне допустимой точности")
+            if(input.type=="simple" &&
+                (baseCost.toBigDecimal().compareTo((old?.cost ?: "0").toBigDecimal())!=0 ||
+                    (old==null || input.stockEdited) && baseQuantity(input.stock).toBigDecimal().compareTo((balance?.quantity ?: "0").toBigDecimal())!=0))
+                com.mendelev.mpos.core.access.Administration.session.requireCapability(com.mendelev.mpos.core.access.AdminCapability.PRODUCT_VALUES)
             val product = ProductEntity(input.id, input.categoryId, input.name, CatalogRules.key(input.name), input.price, baseCost,
                 (old?.revision ?: 0) + 1, unit=input.unit, type=input.type, displayUnit=input.displayUnit,
                 noStockTracking=input.noStockTracking, allowNegativeStock=input.allowNegativeStock,

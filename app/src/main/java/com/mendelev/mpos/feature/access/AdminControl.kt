@@ -26,16 +26,31 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 class AdminViewModel : ViewModel() {
-    data class Ui(val busy: Boolean=false,val error: String?=null)
+    data class Ui(val busy: Boolean=false,val error: String?=null,val temporaryAvailable:Boolean=false,val codeSent:Boolean=false)
     private val mutable=MutableStateFlow(Ui())
     val state=mutable.asStateFlow()
+    fun availability(context: android.content.Context) {viewModelScope.launch {val available=TemporaryAdminAccess(context.applicationContext).available();mutable.value=state.value.copy(temporaryAvailable=available)}}
+    fun temporary(context:android.content.Context,code:CharArray?=null) {
+        if(state.value.busy) {code?.fill('\u0000');return}
+        mutable.value=state.value.copy(busy=true,error=null)
+        viewModelScope.launch {
+            try {
+                val access=TemporaryAdminAccess(context.applicationContext)
+                if(code==null) {access.request();mutable.value=state.value.copy(busy=false,codeSent=true)}
+                else {val ok=access.login(code);mutable.value=state.value.copy(busy=false,error=if(ok) null else "Неверный или истёкший код")}
+            } catch(e:CancellationException) {throw e}
+            catch(e:com.mendelev.mpos.domain.catalog.CatalogFailure) {mutable.value=state.value.copy(busy=false,error=e.message)}
+            catch(_:Exception) {mutable.value=state.value.copy(busy=false,error="Не удалось выполнить вход. Проверьте Telegram владельца или повторите позже")}
+            finally {code?.fill('\u0000')}
+        }
+    }
     fun login(password: CharArray) {
         if(state.value.busy) {password.fill('\u0000');return}
-        mutable.value=Ui(true)
+        mutable.value=state.value.copy(busy=true,error=null)
         viewModelScope.launch {
-            try {val ok=Administration.session.login(password);mutable.value=Ui(error=if(ok) null else "Неверный пароль")}
+            try {val ok=Administration.session.login(password);mutable.value=state.value.copy(busy=false,error=if(ok) null else "Неверный пароль")}
             catch(e: CancellationException) {throw e}
-            catch(_: Exception) {mutable.value=Ui(error="Вход недоступен. При нескольких неверных попытках подождите 30 секунд")}
+            catch(_: Exception) {mutable.value=state.value.copy(busy=false,error="Вход недоступен. При нескольких неверных попытках подождите 30 секунд")}
             finally {password.fill('\u0000')}
         }
     }
@@ -47,6 +62,8 @@ class AdminViewModel : ViewModel() {
 }
 
 @Composable fun AdminControl(model: AdminViewModel=viewModel(),compact: Boolean=false,onPanel: (() -> Unit)?=null,iconOnly: Boolean=false) {
+    val context=androidx.compose.ui.platform.LocalContext.current
+    var temporary by remember {mutableStateOf(false)}
     val session by Administration.session.state.collectAsStateWithLifecycle()
     val ui by model.state.collectAsStateWithLifecycle()
     var opened by remember {mutableStateOf(false)}
@@ -68,10 +85,24 @@ class AdminViewModel : ViewModel() {
             {if(session.active) onPanel?.invoke() else opened=true},enabled=!ui.busy,style=ActionStyle.Secondary,
             modifier=Modifier.testTag("adminControl"))
     }
+    LaunchedEffect(opened) {if(opened) {temporary=false;model.availability(context)}}
     if(opened && !session.active) MposDialog("Панель администратора",{opened=false;password=""},closable=!ui.busy,maxWidth=440.dp,contentPadding=24.dp,spacing=20.dp) {
-        MposField(password,{password=com.mendelev.mpos.core.access.RemotePasswordInput.restore(password,it)},"Пароль администратора",Modifier.testTag("adminPassword"),
-            enabled=!ui.busy,password=true,error=ui.error)
-        MposButton("Войти",{val submitted=password.toCharArray();password="";model.login(submitted)},
+        MposField(password,{password=com.mendelev.mpos.core.access.RemotePasswordInput.restore(password,it)},if(temporary) "Код из Telegram" else "Пароль администратора",Modifier.testTag("adminPassword"),
+            enabled=!ui.busy,password=true,numeric=temporary,error=ui.error)
+        MposButton("Войти",{val submitted=password.toCharArray();password="";if(temporary) model.temporary(context,submitted) else model.login(submitted)},
             enabled=password.isNotEmpty() && !ui.busy,busy=ui.busy,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("adminLogin"))
+        if(ui.temporaryAvailable) MposButton(if(temporary) "Отправить новый код" else "Временный доступ",{temporary=true;password="";model.temporary(context)},style=ActionStyle.Secondary,enabled=!ui.busy,modifier=Modifier.fillMaxWidth())
+        if(temporary && ui.codeSent) Text("Код отправлен владельцу. Действует 5 минут.",style=MaterialTheme.typography.bodySmall)
     }
+}
+
+@Composable fun AdminAccessDenied(onBack:()->Unit) {
+    Column(Modifier.fillMaxSize().padding(24.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+        Text("Раздел недоступен для этой сессии",style=MaterialTheme.typography.titleLarge)
+        MposButton("Назад",onBack,style=ActionStyle.Secondary)
+    }
+}
+@Composable fun AdminCapabilityContent(capability:com.mendelev.mpos.core.access.AdminCapability,onBack:()->Unit,content:@Composable ()->Unit) {
+    val session by Administration.session.state.collectAsStateWithLifecycle()
+    if(session.active && Administration.session.allows(capability)) content() else AdminAccessDenied(onBack)
 }

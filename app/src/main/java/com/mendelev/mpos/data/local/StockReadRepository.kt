@@ -14,8 +14,8 @@ fun interface StockReadAccess {
 }
 /** Read-only: a single transaction binds current balances and the selected movement history. */
 class StockReadRepository(private val db: CatalogDatabase,private val clock: Clock=Clock.systemDefaultZone()): StockReadAccess {
-    override suspend fun document(movementId: String): StockDocument = StockDocumentReader(db).read(movementId)
-    override suspend fun snapshot(productId: String?): StockSnapshot=db.withTransaction {
+    override suspend fun document(movementId: String): StockDocument = com.mendelev.mpos.core.access.Administration.session.readAuthorized(capability=com.mendelev.mpos.core.access.AdminCapability.ANALYTICS) {StockDocumentReader(db).read(movementId)}
+    override suspend fun snapshot(productId: String?): StockSnapshot=com.mendelev.mpos.core.access.Administration.session.readAuthorized(capability=com.mendelev.mpos.core.access.AdminCapability.ANALYTICS) {db.withTransaction {
         val categories=db.catalog().categorySnapshot().associate {it.id to it.name}
         val balances=db.catalog().allBalances().associateBy {it.productId}
         val rows=db.catalog().allProducts().filter {it.type=="simple"}.map {p->
@@ -27,5 +27,5 @@ class StockReadRepository(private val db: CatalogDatabase,private val clock: Clo
         }.sortedWith(compareBy({com.mendelev.mpos.domain.catalog.CatalogRules.key(it.name)},{it.id}))
         require(productId==null || rows.any {it.id==productId}) {"Товар больше недоступен. Вернитесь к списку"}
         StockSnapshot(rows,productId,productId?.let {db.catalog().stockHistory(it)} ?: emptyList(),clock.millis(),clock.zone.id)
-    }
+    }}
 }

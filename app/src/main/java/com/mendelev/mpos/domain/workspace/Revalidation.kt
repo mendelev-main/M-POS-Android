@@ -8,11 +8,19 @@ data class CartRevalidation(val before: CurrentCart, val after: CurrentCart,
 
 /** Preview is pure. Confirmation recomputes it inside the same transaction as the write. */
 object CartRevalidator {
+    private fun wholeRecipeBecomesOnePiece(old: CartLine,p: WorkspaceProduct,before: List<RecipeProduct>,after: List<RecipeProduct>): Boolean {
+        if(old.sellingBasis!="recipe-batch" || p.sellingBasis!="recipe-batch" || p.unit!="piece") return false
+        val previous=before.find {it.id==old.productId} as? RecipeProduct.Composite ?: return false
+        val next=after.find {it.id==p.id} as? RecipeProduct.Composite ?: return false
+        val request=old.requests.firstOrNull() ?: return false
+        return previous.unit.dimension=="mass" && previous.unit==quantityUnit(old.unit) && next.unit==QuantityUnit.PIECE &&
+            next.yield.compareTo(BigDecimal.ONE)==0 && request.productId==old.productId && request.unit==previous.unit && request.quantity.compareTo(previous.yield)==0
+    }
     /** Refresh unpaid snapshots without posting stock or payment movements. */
     fun refresh(cart: CurrentCart, products: List<WorkspaceProduct>, graph: List<RecipeProduct>): CurrentCart {
         val lines=cart.lines.map { old ->
             val p=products.find {it.id==old.productId} ?: throw CatalogFailure("reference","Товар ${old.name} больше не существует")
-            if(p.unit!=old.unit || p.sellingBasis!=old.sellingBasis) throw CatalogFailure("unit","Изменилась единица товара ${old.name}. Удалите позицию и добавьте заново")
+            if((p.unit!=old.unit || p.sellingBasis!=old.sellingBasis) && !wholeRecipeBecomesOnePiece(old,p,cart.graph,graph)) throw CatalogFailure("unit","Изменилась единица товара ${old.name}. Удалите позицию и добавьте заново")
             if(old.quotedPrice!=null) return@map CartEngine.quoted(p.id,old.quotedPrice,old.id,products,graph)
                 .copy(name=old.name,quantity=old.quantity,comment=old.comment,discountId=old.discountId,discount=old.discount,discountEdited=old.discountEdited)
             val manual=if(p.price.toBigDecimal().signum()==0) {

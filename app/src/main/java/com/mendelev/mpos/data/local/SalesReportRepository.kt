@@ -15,7 +15,7 @@ interface SalesReportAccess { suspend fun snapshot(period: ReportPeriod): SalesR
 /** Authorized read transaction, no initialization/result/audit writes or remote calls.
  * Sales use historical snapshots; warehouse valuation intentionally uses the current catalogue cost. */
 class SalesReportRepository(private val db: CatalogDatabase,private val clock: Clock=Clock.systemUTC()): SalesReportAccess {
-    override suspend fun snapshot(period: ReportPeriod): SalesReport = Administration.session.readAuthorized(currentCoroutineContext()[AdminAuthorization]) {
+    override suspend fun snapshot(period: ReportPeriod): SalesReport = Administration.session.readAuthorized(currentCoroutineContext()[AdminAuthorization],AdminCapability.ANALYTICS) {
         fun guard() {check(com.mendelev.mpos.data.recovery.AppDataset.runtime.blocking.value==null) {"Рабочие данные изменились"}}
         guard()
         val captured=db.withTransaction {db.captureSalesReport(period,clock)}

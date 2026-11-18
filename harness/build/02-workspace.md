@@ -76,3 +76,5 @@ Visual checkpoint CI-verified: [run40461096340](https://github.com/mendelev-main
 2026-11-10: W04/W06/W08/W10 implemented locally; ../../docs/FOLDERS-HISTORY-UI.md.8 JVM passed/main+androidTest compile successful; Room/UI compiled only.
 
 2026-11-16 A07/WC01–WC06 implemented locally: [dependency matrix и bounded observation cache](../../docs/A07-WORKSPACE-OBSERVATION.md). Каталог переиспользуется для cart/balances/layout, recipe/modifier tables включены явно; metadata payload equality/cancellation/dataset scope. Финансовые команды используют свежий snapshot(), schema10/backup прежние. Evidence — harness/build-log.md; без UI/remote CI acceptance.
+
+18.11.2026 RYU02 implemented locally: guarded recipe-batch mass→one-piece snapshot refresh, current/parked atomically and idempotently; servings/price/physical reservations retained. Контракт ../../docs/PRODUCT-STOCK-WEB.md,16JVM/4Android data passed; без push.

@@ -11,6 +11,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RevalidationRepositoryTest {
+    @Test fun recipeMassToOnePieceRefreshesCurrentAndParkedAtomicallyWithoutChangingQuantitiesOrStock()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(),CatalogDatabase::class.java).build()
+        try {
+            val catalog=CatalogRepository(db);val workspace=WorkspaceRepository(db);workspace.initialize()
+            catalog.saveProduct(ProductInput("milk",null,"Молоко",null,"1","0.01","2000",null,true,"ingredient",unit="g",displayUnit="g"))
+            val original=ProductInput("meal",null,"Блюдо",null,"12","0","0",null,false,"recipe",type="composite",unit="g",displayUnit="g",recipeYield="300",
+                components=listOf(IngredientInput("milk","300","g")),details=ProductDetails(sellingBasis="recipe-batch",recipeYieldManual=true))
+            catalog.saveProduct(original)
+            var state=workspace.snapshot()
+            workspace.cart(CartAction.Add("meal",1,emptySet(),null,"parked-line"),"parked-add",state.cart.sessionId)
+            state=workspace.snapshot();workspace.cart(CartAction.Step("parked-line",1),"two-portions",state.cart.sessionId)
+            state=workspace.snapshot();workspace.park(state.cartRevision,state.cart.sessionId,"Две порции","park")
+            state=workspace.snapshot();workspace.cart(CartAction.Add("meal",1,emptySet(),null,"current-line"),"current-add",state.cart.sessionId)
+            val before=workspace.snapshot();val balance=db.catalog().balance("milk");val movements=db.catalog().movementCount("milk")
+            val change=original.copy(expectedRevision=1,unit="piece",displayUnit="piece",recipeYield="1",commandId="to-piece")
+            try {CatalogRepository(db,afterProductWrite={error("fixture disk failure")}).saveProduct(change);fail()} catch(_:IllegalStateException) { }
+            assertEquals(before,workspace.snapshot());assertEquals("g",db.catalog().product("meal")!!.unit)
+            catalog.saveProduct(change)
+            val after=workspace.snapshot()
+            assertEquals("piece",after.cart.lines.single().unit);assertEquals("1",after.cart.lines.single().quantity)
+            assertEquals("piece",after.parked.single().cart.lines.single().unit);assertEquals("2",after.parked.single().cart.lines.single().quantity)
+            assertEquals("12",after.cart.lines.single().unitPrice);assertEquals("12",after.parked.single().cart.lines.single().unitPrice)
+            assertEquals(before.cart.sessionId,after.cart.sessionId);assertEquals(before.parked.single().id,after.parked.single().id)
+            assertEquals(0,CartEngine.reserved(before.cart).getValue("milk").compareTo(CartEngine.reserved(after.cart).getValue("milk")))
+            assertEquals(0,CartEngine.reserved(before.parked.single().cart).getValue("milk").compareTo(CartEngine.reserved(after.parked.single().cart).getValue("milk")))
+            assertEquals(balance,db.catalog().balance("milk"));assertEquals(movements,db.catalog().movementCount("milk"))
+            assertEquals("1",db.catalog().product("meal")!!.recipeYield)
+            catalog.saveProduct(change);assertEquals(after,workspace.snapshot())
+        } finally {db.close()}
+    }
     private fun preview(s: WorkspaceSnapshot)=CartRevalidator.preview(s.cart,s.products,s.graph,s.balances,OrderReservations.total(s.parked.map {it.cart}))
     @Test fun catalogueSaveRefreshesCurrentAndParkedAtomicallyAndRepeatDoesNotRefreshTwice() = runBlocking {
         val db=Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(),CatalogDatabase::class.java).build()

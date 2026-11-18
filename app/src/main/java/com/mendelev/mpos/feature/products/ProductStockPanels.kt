@@ -18,6 +18,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mendelev.mpos.core.access.*
 import com.mendelev.mpos.core.ui.*
 import com.mendelev.mpos.domain.catalog.*
 import java.math.BigDecimal
@@ -38,6 +40,8 @@ private fun costLabel(value: BigDecimal?)=value?.setScale(2,RoundingMode.HALF_UP
 }
 @Composable internal fun ProductStockPanels(model: CatalogViewModel,state: CatalogUi,d: ProductDraft,showTypeSelector: Boolean) {
     val enabled=!state.busy
+    val administration by Administration.session.state.collectAsStateWithLifecycle()
+    val valuesEditable=enabled && administration.permits(AdminCapability.PRODUCT_VALUES) && Administration.session.allows(AdminCapability.PRODUCT_VALUES)
     fun change(block: (ProductDraft)->ProductDraft) {
         try {model.change(block)} catch(e:CatalogFailure) {model.configurationProblem(e.message ?: "Проверьте состав")} catch(_:Exception) {model.invalidNumber()}
     }
@@ -51,8 +55,8 @@ private fun costLabel(value: BigDecimal?)=value?.setScale(2,RoundingMode.HALF_UP
             else model.changeDisplayUnit(next)
         },enabled,Modifier.testTag("displayUnit"))
         ProductEditorNote("При смене кг ↔ г или л ↔ мл значения карточки пересчитываются. Приёмки и продажи используют базовую единицу: ${unitLabel(d.unit)}. Цена продажи не пересчитывается.")
-        StockPair({modifier->Box(modifier) {ProductEditorField(d.cost,{v->change {it.copy(cost=v)}},"Себестоимость за 1 ${unitLabel(d.displayUnit)}",Modifier.testTag("productCost"),enabled,true)}},
-            {modifier->Box(modifier) {ProductEditorField(d.stock,{v->change {it.copy(stock=v,stockEdited=true)}},"${if(d.expectedRevision==null) "Начальный остаток" else "Текущий остаток"}, ${unitLabel(d.displayUnit)}",Modifier.testTag("productStock"),enabled && !d.noStockTracking,true)}})
+        StockPair({modifier->Box(modifier) {ProductEditorField(d.cost,{v->change {it.copy(cost=v)}},"Себестоимость за 1 ${unitLabel(d.displayUnit)}",Modifier.testTag("productCost"),valuesEditable,true)}},
+            {modifier->Box(modifier) {ProductEditorField(d.stock,{v->change {it.copy(stock=v,stockEdited=true)}},"${if(d.expectedRevision==null) "Начальный остаток" else "Текущий остаток"}, ${unitLabel(d.displayUnit)}",Modifier.testTag("productStock"),valuesEditable && !d.noStockTracking,true)}})
         StockCard("Как обычно закупаем") {
             ProductEditorNote("Эти значения автоматически подставятся в следующий заказ, но их всегда можно изменить.")
             val contentUnit=d.details?.purchaseContentUnit ?: d.displayUnit
@@ -64,8 +68,8 @@ private fun costLabel(value: BigDecimal?)=value?.setScale(2,RoundingMode.HALF_UP
         ProductEditorNote("Подсказка в карточке; не блокирует продажи и не создаёт заказ поставщику.")
     } else {
         StockCard("Выход готового состава") {
-            StockPair({modifier->Box(modifier) {ProductEditorField(d.recipeYield,{v->change {it.copy(recipeYield=v,details=(it.details ?: ProductDetails()).copy(recipeYieldManual=true))}},"Вес / объём",Modifier.testTag("recipeYield"),enabled,true)}},
-                {modifier->Box(modifier) {ProductEditorSelect("Единица",d.unit,stockUnits(),{v->change {it.copy(unit=v,displayUnit=v,details=(it.details ?: ProductDetails()).copy(recipeYieldManual=true))}},enabled,Modifier.testTag("recipeUnit"))}})
+            StockPair({modifier->Box(modifier) {ProductEditorField(d.recipeYield,{v->change {it.copy(recipeYield=v,details=(it.details ?: ProductDetails()).copy(recipeYieldManual=true))}},if(d.unit=="piece") "Количество" else "Вес / объём",Modifier.testTag("recipeYield"),enabled,true)}},
+                {modifier->Box(modifier) {ProductEditorSelect("Единица",d.unit,stockUnits(),{v->change {ProductStockRules.changeYieldUnit(it,v)}},enabled,Modifier.testTag("recipeUnit"))}})
         }
         ProductSectionHeading("Состав товара")
         val batch=d.details?.sellingBasis=="recipe-batch" || d.details?.sellingBasis==null && d.id in state.recipeBatchIds

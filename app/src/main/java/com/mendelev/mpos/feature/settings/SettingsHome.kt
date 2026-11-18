@@ -26,7 +26,7 @@ import com.mendelev.mpos.domain.settings.*
 import com.mendelev.mpos.domain.staff.Employee
 import com.mendelev.mpos.domain.warehouse.Supplier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.mendelev.mpos.core.access.Administration
+import com.mendelev.mpos.core.access.*
 import com.mendelev.mpos.core.ui.*
 import com.mendelev.mpos.feature.access.AdminControl
 
@@ -83,15 +83,15 @@ internal data class SettingsDirectory(val employees: List<Employee> = emptyList(
     LaunchedEffect(admin.active) {if(!admin.active) {panel=false;network=false;loyalty=false}}
     if(company && admin.active) CompanySettingsWindow(admin.generation) {company=false}
     if(loyalty && admin.active) {com.mendelev.mpos.feature.loyalty.LoyaltyAdminScreen({loyalty=false;panel=true});return}
-    if(network && admin.active) {NetworkSettingsScreen {network=false};return}
-    if(management && admin.active) {ManagementContactsScreen(admin.generation) {management=false};return}
+    if(network && admin.permits(AdminCapability.NETWORK)) {NetworkSettingsScreen {network=false};return}
+    if(management && admin.permits(AdminCapability.MANAGEMENT)) {ManagementContactsScreen(admin.generation) {management=false};return}
     if(!(panel && admin.active)) Column(Modifier.fillMaxSize().safeDrawingPadding().semantics {testTagsAsResourceId=true}) {
         if(LocalMposTopNavigation.current!=null) MposAppBar {}
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(24.dp)) {
             FlowRow(Modifier.fillMaxWidth().padding(bottom=22.dp).testTag("settingsHeader"),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 Text("Настройки",Modifier.weight(1f).widthIn(min=160.dp).heightIn(min=48.dp).wrapContentHeight().testTag("settingsTitle"),fontSize=24.sp,fontWeight=FontWeight.Bold,maxLines=1)
                 FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                    SettingsHeaderIcon("backup","Резервная копия",{onBackup?.invoke() ?: run {planned="Резервная копия"}},Modifier.testTag("settingsBackup"))
+                    if(admin.access!=AdminAccess.TEMPORARY) SettingsHeaderIcon("backup","Резервная копия",{onBackup?.invoke() ?: run {planned="Резервная копия"}},Modifier.testTag("settingsBackup"))
                     AdminControl(model=accessModel,compact=true,onPanel={panel=true},iconOnly=true)
                     SettingsHeaderIcon("refresh","Проверить обновления приложения",onUpdates,Modifier.testTag("settingsUpdatesInfo"),alert=updateAvailable)
                     Surface(modifier=Modifier.width(152.dp).height(48.dp).testTag("settingsThemeControl"),shape=RoundedCornerShape(14.dp),border=BorderStroke(1.dp,MaterialTheme.colorScheme.outline),color=MaterialTheme.colorScheme.surface) {
@@ -166,10 +166,12 @@ internal data class SettingsDirectory(val employees: List<Employee> = emptyList(
                     AdminModule("analytics","Учёт и аналитика","Продажи, возвраты, прибыль, расход продукции и складские движения.","settingsAnalytics") {panel=false;navigation?.navigate?.invoke("analytics")},
                     AdminModule("admin","Управление","Контакты руководителя и администраторов.","settingsManagement") {management=true}
                 )
+                val allowedModules=modules.filter {module->admin.access!=AdminAccess.TEMPORARY || module.tag !in setOf("settingsNetwork","settingsAnalytics","settingsManagement")}
+                if(admin.access==AdminAccess.TEMPORARY) Text("Временный доступ · осталось ${admin.remainingMinutes ?: 0} мин.")
                 BoxWithConstraints(Modifier.fillMaxWidth().widthIn(max=1080.dp)) {
                     val columns=if(maxWidth>760.dp) 2 else 1
                     Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                        modules.chunked(columns).forEach {row->Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {row.forEach {module->AdminModuleCard(module,Modifier.weight(1f))};repeat(columns-row.size) {Spacer(Modifier.weight(1f))}}}
+                        allowedModules.chunked(columns).forEach {row->Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {row.forEach {module->AdminModuleCard(module,Modifier.weight(1f))};repeat(columns-row.size) {Spacer(Modifier.weight(1f))}}}
                     }
                 }
                 MposButton("Закрыть сессию администрирования",{panel=false;accessModel.logout()},Modifier.fillMaxWidth().heightIn(min=64.dp).testTag("adminLogout"),style=ActionStyle.Danger)
