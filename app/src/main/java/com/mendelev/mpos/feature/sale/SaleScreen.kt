@@ -93,7 +93,7 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || refu
                 ui.shift?.active!=null && !refund.blocked && ui.split?.paid.isNullOrEmpty(),
                 {id->picked=id;model.select(id)},
                 {ui.selected?.takeIf {it.first.id==chosen}?.let {refundModel.prepare(it.first.id,ui.shift!!.active!!.actorId)}},
-                {printNotice=true},ui.message,web=ui.webHistory,more=ui.historyMore,loadingMore=ui.historyLoading,onMore=model::moreHistory,onChangePayment=model::editReceiptPayment,initialLoading=ui.loading || !entryReady)
+                {printNotice=true},ui.message,web=ui.webHistory,more=ui.historyMore,loadingMore=ui.historyLoading,onMore=model::moreHistory,onChangePayment=model::editReceiptPayment,initialLoading=ui.loading || !entryReady,discounted=ui.receiptDiscounts)
             if(printNotice) ui.selected?.let {com.mendelev.mpos.print.ReceiptPrintMenu(it) {printNotice=false}}
         } else if(ui.split!=null) {
             SplitPaymentPage(ui,model)

@@ -29,7 +29,7 @@ internal fun posMoney(value: BigDecimal)=value.setScale(2,RoundingMode.HALF_UP).
 
 @Composable internal fun WorkspaceCartPanel(s: WorkspaceSnapshot,pending: Int,modifier: Modifier,onQuantity: (String)->Unit,
     onStep: (String,Int)->Unit,onRemove: (String)->Unit,onClear: ()->Unit,onDetails: ()->Unit,onPark: ()->Unit,
-    onRevalidate: ()->Unit,onCheckout: ()->Unit,onSoon: (String)->Unit,shiftOpen: Boolean,onTransfer: ()->Unit={},onOptions: (CartAction.SetOptions,String,()->Unit)->Unit={_,_,_->},error: String?=null,discounts: List<com.mendelev.mpos.domain.settings.SettingEntry> = emptyList(),onlineFooter: @Composable ()->Unit={}) {
+    onRevalidate: ()->Unit,onCheckout: ()->Unit,onSoon: (String)->Unit,shiftOpen: Boolean,onTransfer: ()->Unit={},onSplitOrder:()->Unit={},onOptions: (CartAction.SetOptions,String,()->Unit)->Unit={_,_,_->},error: String?=null,discounts: List<com.mendelev.mpos.domain.settings.SettingEntry> = emptyList(),onlineFooter: @Composable ()->Unit={}) {
     var selectedRevision by rememberSaveable {mutableStateOf(0L)}
     var selectedOwner by rememberSaveable {mutableStateOf("")}
     val listState=rememberLazyListState()
@@ -55,7 +55,7 @@ internal fun posMoney(value: BigDecimal)=value.setScale(2,RoundingMode.HALF_UP).
                     PosIconButton("more","Действия с чеком",{more=true},enabled=pending==0,modifier=Modifier.testTag("workspaceMore"),retainingAppearance=pending>0)
                     CartActionsMenu(more,{more=false},pending==0 && s.cart.lines.isNotEmpty(),
                         pending==0 && (s.cart.lines.isNotEmpty() || s.cart.details!=OrderDetails()),
-                        {more=false;onTransfer()},{more=false;onClear()},
+                        {more=false;onTransfer()},{more=false;onSplitOrder()},{more=false;onClear()},
                         {more=false;onSoon("Печать счёта")},{more=false;onSoon("Печать заказа")})
                 }
             }
@@ -139,7 +139,7 @@ internal fun posMoney(value: BigDecimal)=value.setScale(2,RoundingMode.HALF_UP).
 }
 
 @Composable private fun CartActionsMenu(open: Boolean,onDismiss: ()->Unit,enabled: Boolean,clearEnabled: Boolean,
-    onTransfer: ()->Unit,onClear: ()->Unit,onBill: ()->Unit,onKitchen: ()->Unit) {
+    onTransfer: ()->Unit,onSplitOrder:()->Unit,onClear: ()->Unit,onBill: ()->Unit,onKitchen: ()->Unit) {
     if(!open) return
     val offset=with(androidx.compose.ui.platform.LocalDensity.current) {52.dp.roundToPx()}
     androidx.compose.ui.window.Popup(alignment=Alignment.TopEnd,offset=androidx.compose.ui.unit.IntOffset(0,offset),onDismissRequest=onDismiss,
@@ -156,6 +156,7 @@ internal fun posMoney(value: BigDecimal)=value.setScale(2,RoundingMode.HALF_UP).
                         Text(label,color=ink,fontSize=14.5.sp,lineHeight=20.3.sp,fontWeight=FontWeight.SemiBold,maxLines=1)
                     }
                 }
+                item("Разделить чек","split","workspaceSplitOrder",enabled,onSplitOrder)
                 item("Объединить чеки","merge","workspaceTransfer",enabled,onTransfer)
                 item("Очистить чек","trash","workspaceClear",clearEnabled,onClear)
                 item("Печатать счёт","bill","workspacePrintBill",enabled,onBill)

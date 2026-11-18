@@ -21,4 +21,18 @@ class CatalogPresentationTest {
         assertTrue(runCatching {base.copy(details=ProductDetails(note="x".repeat(2001))).validated()}.isFailure)
         assertTrue(runCatching {base.copy(details=ProductDetails(symbol="АБВГ")).validated()}.isFailure)
     }
+    @Test fun compositeMarkupWarningUsesSeventyPercentAboveCostWithExactBoundary() {
+        fun warning(price:String,cost:String="5")=CatalogPresentationRules.lowCompositeMarkup("composite",price.toBigDecimal(),cost.toBigDecimal())
+        assertTrue(warning("8.49"));assertTrue(warning("8.499999999999"))
+        assertFalse(warning("8.50"));assertFalse(warning("8.500000000001"));assertFalse(warning("10"))
+        assertTrue(warning("0"))
+        assertTrue(warning("0.016999999999","0.01"));assertFalse(warning("0.017","0.01"))
+    }
+    @Test fun simpleProductsAndUnavailableOrZeroCostsAreNotFlagged() {
+        assertFalse(CatalogPresentationRules.lowCompositeMarkup("simple","1".toBigDecimal(),"5".toBigDecimal()))
+        assertFalse(CatalogPresentationRules.lowCompositeMarkup("composite",null,"5".toBigDecimal()))
+        assertFalse(CatalogPresentationRules.lowCompositeMarkup("composite","1".toBigDecimal(),null))
+        assertFalse(CatalogPresentationRules.lowCompositeMarkup("composite","0".toBigDecimal(),"0".toBigDecimal()))
+    }
+
 }

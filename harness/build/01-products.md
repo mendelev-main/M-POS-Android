@@ -67,3 +67,5 @@ P03 appearance: [цвет/обозначение/schema4](../../docs/CATEGORY-AP
 2026-11-10: catalog success feedback вынесен в компактный overlay2500ms; persistent error banners сохранены. Адресные проверки TransientMessagesTest + main compile, результат в build-log.
 
 18.11.2026 RYU01/02 implemented locally: [выход состава г/кг →1шт.](../../docs/PRODUCT-STOCK-WEB.md), редактор+safe batch cart refresh.16JVM/4API36/assemble evidence — build-log; stock/history не изменяются, UI manual pending. Без push.
+
+18.11.2026 CM01 implemented locally: [подсветка низкой наценки составных товаров](../../docs/CATALOG-WEB-PARITY.md), только список каталога; price<cost×1,70. Evidence — build-log; UI принимает владелец.

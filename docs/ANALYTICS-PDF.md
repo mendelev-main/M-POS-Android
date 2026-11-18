@@ -31,3 +31,5 @@ API36 emulator-5554, прямой runner `com.mendelev.mpos.AnalyticsPdfTest`: �
 Fixture PNG из реального PDF осмотрены в светлой и тёмной теме: поля/сводка/графики/правые модули/полные таблицы без наложений в проверенном примере. Файлы /private/tmp/mpos-report-pdf-light.png и mpos-report-pdf-dark.png; это условные тестовые данные, не клиентские. Это visual PDF proof для fixture, не pixel-identity доказательство всех экранных состояний или Compose UI test.
 
 Логи: /private/tmp/mpos-report-pdf-checks.log, mpos-report-pdf-final.log, mpos-report-pdf-provider.log, mpos-report-pdf-android-final.log. Реальный Android chooser/получающее приложение и ручная подсветка периода — pending владельцем. Полный lint/full suites не запускались для этого инкремента; адресные данные/PDF tests выполнены. Без commit/push/release.
+
+18.11.2026: [RG07](REPORT-GROUPS-05D.md) — в таблице «Товары» перед выручкой новая колонка «Себестоимость», историческая сумма продаж минус возвраты. Тот же snapshot и форматирование BYN, что у экрана; распространяется на share и Telegram владельцу для всех периодов. PdfRenderer integration проверяет заголовок/значение в самой таблице в обеих темах.

@@ -636,3 +636,11 @@ AN01–AN09 local verification: 506JVM +26API36 business tests via ADB, lint/bui
 18.11.2026 RYU01/RYU02 implemented locally: [новое правило выхода рецепта](PRODUCT-STOCK-WEB.md) по явному уточнению владельца. Весь выход г/кг →1шт.; количество recipe-batch порций/состав/цена в неоплаченных заказах сохранены, snapshot обновляется без unit banner.16JVM+4Android data/assemble verified locally; UI manual pending. Остальные unit/basis/partial/history guards retained, без push.
 
 18.11.2026 TA01–TA05 implemented locally: [временный доступ владельца](TEMPORARY-ADMIN-ACCESS.md). Новое правило владельца, не перенос Web: одноразовый код5минут, ограниченная сессия30минут, capability guards на командах. Результаты адресных тестов — harness/build-log.md; реальный Telegram/UI pending owner verification.
+
+18.11.2026 RG07 implemented locally: [себестоимость товаров в аналитике и PDF](REPORT-GROUPS-05D.md). Исторические суммы за период с учётом возвратов, без изменения финансовых записей/склада. Адресные проверки — build-log; UI pending owner verification.
+
+18.11.2026 CM01 implemented locally: [себестоимость составного товара красным при наценке менее70%](CATALOG-WEB-PARITY.md). Только общий список каталога; точное сравнение до отображения, без блокировки продажи. Адресные проверки — build-log, UI pending owner verification.
+
+19.11.2026 RD01 implemented locally: [круглый индикатор скидки в истории чеков](RECEIPTS-VISUAL.md),23dp рядом с получением/оплатой, по сохранённой сумме скидки native чека. Пагинация20 сохранена; data-test evidence — build-log, UI pending owner verification.
+
+19.11.2026 CP01–CP05 implemented locally: [разделение текущего чека на два заказа](CART-PARTITION.md), новый native сценарий владельца. Подготовка в wide modal, двусторонний перенос количества, атомарный current+parked, snapshots/связи оплаты защищены. Доступно кассиру; backend/paid history не меняются. Evidence — build-log, UI pending owner verification.

@@ -65,4 +65,29 @@ class ReceiptPagingViewModelTest {
             assertEquals(40,next.history.size);assertNull(next.message)
         } finally {release.complete(Unit);withContext(Dispatchers.Main) {store.clear()};db.close()}
     }
+    @Test fun discountFlagsFollowLoadedPagesAndRefreshWithoutLoadingWholeHistory()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(InstrumentationRegistry.getInstrumentation().targetContext,CatalogDatabase::class.java).build();val store=ViewModelStore()
+        try {
+            fun receipt(i:Int,discount:com.mendelev.mpos.domain.sale.SaleDiscount?):ReceiptEntity {
+                val quote=com.mendelev.mpos.domain.sale.SaleMoney.quote(listOf(com.mendelev.mpos.domain.sale.SaleLineInput("line","10","1",discount)))
+                val payment=com.mendelev.mpos.domain.sale.SaleMoney.payments(quote,listOf(com.mendelev.mpos.domain.sale.PaymentInput("card",quote.total)),0)
+                val payload=ReceiptCodec.encode(com.mendelev.mpos.domain.workspace.CurrentCart(sessionId="session-$i"),CheckoutDraft("command-$i","session-$i",1,"shift",1,"actor"),quote,payment,emptyMap(),emptyList())
+                return ReceiptEntity("n$i","command-$i","session-$i","shift",i.toLong(),1000L-i,quote.total,0,quote.total,0,payload)
+            }
+            val rows=(0..24).map {i->receipt(i,when(i) {
+                1->com.mendelev.mpos.domain.sale.SaleDiscount("percent","10")
+                21->com.mendelev.mpos.domain.sale.SaleDiscount("fixed","1")
+                2->com.mendelev.mpos.domain.sale.SaleDiscount("percent","0")
+                else->null
+            })}
+            var calls=0
+            val m=model(db,store) {cursor->calls++;ReceiptHistoryPaging.combine(if(cursor.after==null) rows.take(21) else rows.drop(20),emptyList(),cursor)}
+            val first=ready(m);assertEquals(20,first.history.size);assertEquals(setOf("n1"),first.receiptDiscounts);assertEquals(1,calls)
+            withContext(Dispatchers.Main) {m.moreHistory()};val next=ready(m)
+            assertEquals(25,next.history.size);assertEquals(setOf("n1","n21"),next.receiptDiscounts);assertEquals(2,calls)
+            withContext(Dispatchers.Main) {m.openHistory()};val refreshed=ready(m)
+            assertEquals(20,refreshed.history.size);assertEquals(setOf("n1"),refreshed.receiptDiscounts);assertEquals(3,calls)
+        } finally {withContext(Dispatchers.Main) {store.clear()};db.close()}
+    }
+
 }

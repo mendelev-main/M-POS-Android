@@ -5,6 +5,11 @@ import java.text.Normalizer
 import java.util.Locale
 
 object CatalogPresentationRules {
+    private val minimumCompositePriceFactor=java.math.BigDecimal("1.70")
+    /** Compare the exact sale-unit values before money formatting; 70% markup is acceptable. */
+    fun lowCompositeMarkup(type:String,price:java.math.BigDecimal?,cost:java.math.BigDecimal?):Boolean =
+        type=="composite" && price!=null && cost!=null && cost.signum()>0 && price<cost.multiply(minimumCompositePriceFactor)
+
     private val collators=ThreadLocal.withInitial {Collator.getInstance(Locale.forLanguageTag("ru")).apply {strength=Collator.PRIMARY}}
     fun search(value: String)=Normalizer.normalize(value,Normalizer.Form.NFC).lowercase(Locale.forLanguageTag("ru")).replace('ё','е').replace(Regex("[\\p{Z}\\s]+")," ").trim()
     fun matches(name: String,category: String,query: String)=search(query).let {it.isEmpty() || (search(name)+" "+search(category)).contains(it)}

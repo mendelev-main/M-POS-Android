@@ -140,8 +140,8 @@ internal object AnalyticsPdf {
         rightY+=fulfillment(d,report,rightX,rightY,rightWidth)+16
         rightY+=employees(d,report,rightX,rightY,rightWidth)
         y=max(leftY,rightY)+20
-        val products=ReportAnalytics.products(details.products,"",true).map {listOf(it.names.joinToString(" / "),reportQuantities(it.sold),reportQuantities(it.returned),reportQuantities(netQuantities(it)),reportNumber(it.net))}
-        y+=d.tableCard(24f,y,available,"Товары",listOf("Товар","Продано","Возвращено","Итого","Выручка"),products)+20
+        val products=ReportAnalytics.products(details.products,"",true).map {listOf(it.names.joinToString(" / "),reportQuantities(it.sold),reportQuantities(it.returned),reportQuantities(netQuantities(it)),reportNumber(it.netCost),reportNumber(it.net))}
+        y+=d.tableCard(24f,y,available,"Товары",listOf("Товар","Продано","Возвращено","Итого","Себестоимость","Выручка"),products)+20
         val usage=ConsumptionStockReports.build(requireNotNull(report.consumption),report.warehouse).map {
             listOf(it.names.joinToString(" / "),it.received?.let {q->reportQuantities(mapOf(it.unit to q))} ?: "—",reportQuantities(mapOf(it.unit to it.consumed)))
         }

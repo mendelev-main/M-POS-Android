@@ -46,10 +46,10 @@ class WorkspaceViewModel(private val repo: WorkspaceRepository): ViewModel() {
     }
     private suspend fun updateUi(change: (WorkspaceUi) -> WorkspaceUi) = withContext(Dispatchers.Main.immediate) { mutable.update(change) }
     fun dismiss() { mutable.update { it.copy(message=null) } }
-    private fun enqueue(block: suspend () -> Unit) {
+    private fun enqueue(afterCommit:()->Unit={},block: suspend () -> Unit) {
         if(state.value.loading || state.value.fatal) return
         mutable.update { it.copy(pending=it.pending+1,message=null) }
-        commands.trySend { block();val next=repo.snapshot();publish(next);updateUi { it.copy(message=null) } }
+        commands.trySend { block();val next=repo.snapshot();publish(next);updateUi { it.copy(message=null) };withContext(Dispatchers.Main) {afterCommit()} }
     }
     private fun cart(action: CartAction, expectedOwner: String? = null, done: () -> Unit = {}) {
         val owner=expectedOwner ?: state.value.snapshot?.cart?.sessionId ?: return
@@ -60,6 +60,9 @@ class WorkspaceViewModel(private val repo: WorkspaceRepository): ViewModel() {
         cart(CartAction.Add(p.id,p.revision,selected.toSet(),manual,UUID.randomUUID().toString()),expectedOwner,done)
     fun options(action: CartAction.SetOptions,owner: String,done: ()->Unit)=cart(action,owner,done)
     fun step(id: String,delta: Int,owner: String? = null) = cart(CartAction.Step(id,delta),owner)
+    fun splitOrder(quantities:Map<String,String>,newSession:String,label:String,revision:Long,owner:String,command:String,done:()->Unit) {
+        enqueue(afterCommit=done) {repo.splitOrder(quantities,newSession,label,revision,owner,command)}
+    }
     fun transfer(id: String,targetRevision: Long,currentRevision: Long,owner: String,done: ()->Unit) {
         val command=UUID.randomUUID().toString()
         enqueue {repo.transfer(id,targetRevision,currentRevision,owner,command);withContext(Dispatchers.Main) {done()}}

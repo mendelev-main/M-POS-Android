@@ -56,6 +56,7 @@ import com.mendelev.mpos.domain.workspace.*
             model.resume(order.id,order.revision,s.cartRevision,s.cart.sessionId,s.cart.details.label) {close()}
         else onMode("resume")
     }
+    if(mode=="splitOrder") {CartPartitionWindow(s,ui,model) {close()};return}
     if(mode=="transfer") {
         MposDialog("Объединить чеки",{close()},!busy,maxWidth=680.dp) {
             Text("Выберите отложенный чек. Текущие товары добавятся к нему, и объединённый чек откроется в рабочей зоне.")

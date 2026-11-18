@@ -104,3 +104,7 @@ H01: повтор закрытия не дублирует; H02: деньги с
 2026-11-15 A10.2 SC06–SC08 implemented locally: [TEMP indexes и numbering projection](../../docs/A10-SHIFT-READ-INDEX.md). Shared source для dashboard/owner/Telegram opened; hot path индексирован, cold/relevant mutation rebuild прежним алгоритмом. Main schema/backup unchanged. 18focused/356API36/548JVM+lint/build — passed; команды/ограничения в build-log, физическая/remote CI acceptance отдельно.
 
 2026-11-16 A17.1/AB01–AB03 implemented locally: [read admission и coherent analytics capture](../../docs/A17-CRITICAL-SECTIONS.md), pure report compute после Room transaction, final generation guard, suspend preparation сменного/owner Telegram report. Мутации/денежная авторизация/исторические правила прежние. Evidence — build-log; A17.2 и physical traces не закрыты.
+
+18.11.2026 RG07 implemented locally: [колонка себестоимости товаров](../../docs/REPORT-GROUPS-05D.md) в аналитике и общем PDF. Исторический расчёт/возвраты/переполнение покрыты JVM, PDF — data integration без Compose/UI тестов. Фактические результаты — build-log.
+
+19.11.2026 RD01 implemented locally: [индикатор скидки истории чека](../../docs/RECEIPTS-VISUAL.md),23dp/% в строке соседних меток. Данные проверяются ReceiptPagingViewModelTest; UI manual, evidence build-log.

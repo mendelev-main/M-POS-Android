@@ -228,9 +228,9 @@ internal fun netQuantities(row: ReportGroup)=(row.sold.keys+row.returned.keys).a
     val details=report.details ?: return
     Column(verticalArrangement=Arrangement.spacedBy(20.dp)) {
         CollapsiblePanoramaCard("Товары") {
-            Table(listOf("Товар","Продано","Возвращено","Итого","Выручка"),ReportAnalytics.products(details.products,"",true).map {
-                listOf(it.names.joinToString(" / "),reportQuantities(it.sold),reportQuantities(it.returned),reportQuantities(netQuantities(it)),reportNumber(it.net))
-            },760.dp)
+            Table(listOf("Товар","Продано","Возвращено","Итого","Себестоимость","Выручка"),ReportAnalytics.products(details.products,"",true).map {
+                listOf(it.names.joinToString(" / "),reportQuantities(it.sold),reportQuantities(it.returned),reportQuantities(netQuantities(it)),reportNumber(it.netCost),reportNumber(it.net))
+            },900.dp)
         }
         CollapsiblePanoramaCard("Движение товаров") {
             val rows=report.consumption

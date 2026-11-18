@@ -101,7 +101,7 @@ private fun catalogMoney(value: BigDecimal?)=value?.setScale(2,RoundingMode.HALF
                 val gap=if(compact) 8.dp else 12.dp
                 @Composable fun tableRow(row: ProductRow?,header: Boolean=false) {
                     Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=if(header) 0.dp else 13.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(gap)) {
-                        @Composable fun text(value: String,modifier: Modifier,muted: Boolean=false) {Text(value,modifier,fontSize=if(header) 11.5.sp else 13.sp,lineHeight=18.sp,fontWeight=if(header) FontWeight.ExtraBold else FontWeight.SemiBold,color=if(header || muted) c.onSurfaceVariant else c.onSurface,maxLines=2,overflow=TextOverflow.Ellipsis)}
+                        @Composable fun text(value: String,modifier: Modifier,muted: Boolean=false,alert:Boolean=false) {Text(value,modifier,fontSize=if(header) 11.5.sp else 13.sp,lineHeight=18.sp,fontWeight=if(header) FontWeight.ExtraBold else FontWeight.SemiBold,color=if(header || muted) c.onSurfaceVariant else if(alert) c.error else c.onSurface,maxLines=2,overflow=TextOverflow.Ellipsis)}
                         if(row==null) text("ТОВАР",Modifier.weight(if(compact) 2f else 2.2f).heightIn(min=44.dp).wrapContentHeight())
                         else Column(Modifier.weight(if(compact) 2f else 2.2f)) {
                             Text(row.product.name,fontSize=14.5.sp,lineHeight=20.sp,fontWeight=FontWeight.ExtraBold,maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -111,7 +111,9 @@ private fun catalogMoney(value: BigDecimal?)=value?.setScale(2,RoundingMode.HALF
                             text(if(header) "КАТЕГОРИЯ" else row!!.categoryName ?: "Без категории",Modifier.weight(if(compact) 1f else 1.2f),true)
                             Box(Modifier.width(widths[0])) {if(header) text("ТИП",Modifier) else CatalogTypeBadge(row!!.product.type)}
                             text(if(header) "ЦЕНА" else catalogMoney(row!!.product.price.toBigDecimal()),Modifier.width(widths[1]))
-                            text(if(header) "СЕБЕСТОИМОСТЬ" else catalogMoney(numbers.cost(row!!)),Modifier.width(widths[2]))
+                            val cost=if(header) null else numbers.cost(row!!)
+                            val lowMarkup=!header && CatalogPresentationRules.lowCompositeMarkup(row!!.product.type,row.product.price.toBigDecimalOrNull(),cost)
+                            text(if(header) "СЕБЕСТОИМОСТЬ" else catalogMoney(cost),Modifier.width(widths[2]),alert=lowMarkup)
                             text(if(header) "ОСТАТОК" else numbers.stock(row!!),Modifier.width(widths[3]))
                         }
                     }

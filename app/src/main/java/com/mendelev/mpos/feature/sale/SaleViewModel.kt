@@ -19,7 +19,7 @@ data class SaleForm(val mode: String="cash",val given: String="",val parts: List
     val discounts: Map<String,DiscountField> = emptyMap(),val tariff: String="",val fee: String="")
 data class SaleUi(val loading: Boolean=true,val autoCommitting: Boolean=false,val pending: Boolean=false,val fatal: Boolean=false,val message: String?=null,
     val work: WorkspaceSnapshot?=null,val shift: ShiftSnapshot?=null,val draft: SavedCheckout?=null,val draftRevision: Long=0,
-    val receiptTypes: Map<String,String> = emptyMap(),val receiptMethods: Map<String,String> = emptyMap(),val form: SaleForm=SaleForm(),val preview: SavedCheckout?=null,val quote: SaleQuote?=null,val payment: SalePayment?=null,
+    val receiptTypes: Map<String,String> = emptyMap(),val receiptMethods: Map<String,String> = emptyMap(),val receiptDiscounts:Set<String> = emptySet(),val form: SaleForm=SaleForm(),val preview: SavedCheckout?=null,val quote: SaleQuote?=null,val payment: SalePayment?=null,
     val completed: Pair<ReceiptEntity,ReceiptSnapshot>?=null,val history: List<ReceiptEntity> = emptyList(),val selected: Pair<ReceiptEntity,ReceiptSnapshot>?=null,
     val historyRefunds: List<RefundEntity> = emptyList(),val webHistory: Map<String,WebReceiptRecord> = emptyMap(),val historyMore: Boolean=false,val historyLoading: Boolean=false,val historyCursor: ReceiptHistoryCursor=ReceiptHistoryCursor(),
     val paymentEditing: Pair<ReceiptEntity,ReceiptSnapshot>?=null,val paymentEditError: String?=null,val unresolved: SavedCheckout?=null,val split: SplitProgress?=null,val partPreview: SplitPart?=null,val splitUncertain: Boolean=false,val loyaltyBlocked: Boolean=false)
@@ -72,7 +72,7 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
         val snapshots=page.native.mapNotNull {r->runCatching {r.id to ReceiptCodec.decode(r.payload)}.getOrNull()}.toMap()
         val types=snapshots.mapValues {it.value.cart.details.type}+page.web.mapNotNull {r->r.type()?.let {r.id to it}}.toMap()
         val methods=snapshots.mapValues {receiptPaymentLabel(it.value)}+page.web.associate {it.id to it.paymentLabel()}
-        SaleUi(loading=false,work=w,shift=s,draft=d,receiptTypes=types,receiptMethods=methods,draftRevision=checkout.revision(),form=form(d?.draft,w),history=history,historyRefunds=db.refunds().forReceipts(page.native.map {it.id}),webHistory=page.web.associateBy {it.id},historyMore=page.more,historyCursor=page.cursor,
+        SaleUi(loading=false,work=w,shift=s,draft=d,receiptTypes=types,receiptMethods=methods,receiptDiscounts=snapshots.filterValues {it.quote.discount>0}.keys,draftRevision=checkout.revision(),form=form(d?.draft,w),history=history,historyRefunds=db.refunds().forReceipts(page.native.map {it.id}),webHistory=page.web.associateBy {it.id},historyMore=page.more,historyCursor=page.cursor,
             completed=repo.unacknowledged()?.let {repo.receipt(it)},split=split)
     }
     private fun splitOperation(block: suspend ()->Unit) {
@@ -318,6 +318,7 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
                     history=(it.history+page.native+page.web.map {r->r.summary()}).distinctBy {r->r.id}.sortedWith(compareByDescending<ReceiptEntity> {r->r.createdAt}.thenBy {r->r.id}),
                     historyRefunds=(it.historyRefunds+refunds).distinctBy {r->r.id},webHistory=it.webHistory+page.web.associateBy {r->r.id},historyMore=page.more,historyCursor=page.cursor,
                     receiptTypes=it.receiptTypes+snapshots.mapValues {v->v.value.cart.details.type}+page.web.mapNotNull {r->r.type()?.let {r.id to it}}.toMap(),
+                    receiptDiscounts=it.receiptDiscounts+snapshots.filterValues {s->s.quote.discount>0}.keys,
                     receiptMethods=it.receiptMethods+snapshots.mapValues {v->receiptPaymentLabel(v.value)}+page.web.associate {r->r.id to r.paymentLabel()})}
             } catch(e:CancellationException) {throw e}
             catch(_:Exception) {if(request==historyEpoch) mutable.update {it.copy(message="Не удалось загрузить следующие чеки. Повторите действие")}}

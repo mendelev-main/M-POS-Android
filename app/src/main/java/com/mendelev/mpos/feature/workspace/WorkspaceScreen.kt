@@ -141,7 +141,7 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
                             revalidationOwner=s.cart.sessionId;revalidationRevision=s.cartRevision
                             revalidationToken=runCatching {CartRevalidator.preview(s.cart,s.products,s.graph,s.balances,OrderReservations.total(s.parked.map {it.cart})).token}.getOrNull()
                             revalidationOpen=true;model.dismiss()
-                        },if(shiftOpen) onCheckout else onShift,{comingSoon=it},shiftOpen,onTransfer={ordersDialog="transfer"},onOptions={action,owner,done->model.options(action,owner,done)},error=ui.message,discounts=dictionaries.catalog.rows(com.mendelev.mpos.domain.settings.SettingKind.DISCOUNT),onlineFooter={CurrentOnlineOrder(s.cart.sessionId,busy)})
+                        },if(shiftOpen) onCheckout else onShift,{comingSoon=it},shiftOpen,onTransfer={ordersDialog="transfer"},onSplitOrder={model.dismiss();ordersDialog="splitOrder"},onOptions={action,owner,done->model.options(action,owner,done)},error=ui.message,discounts=dictionaries.catalog.rows(com.mendelev.mpos.domain.settings.SettingKind.DISCOUNT),onlineFooter={CurrentOnlineOrder(s.cart.sessionId,busy)})
                 }
                 val scale=LocalDensity.current.fontScale.coerceIn(1f,2f)
                 val cartWidth=(380*scale).dp

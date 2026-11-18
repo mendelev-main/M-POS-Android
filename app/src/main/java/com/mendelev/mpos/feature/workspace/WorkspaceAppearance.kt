@@ -60,6 +60,7 @@ internal enum class PosTone { Neutral, Info, Zone, Primary, Warning, Demand }
     val data=when(icon) {
         "customer" -> "M4 21v-2a8 8 0 0 1 16 0v2M16 8a4 4 0 1 1-8 0a4 4 0 1 1 8 0"
         "search" -> "M16 10a6 6 0 1 1-12 0a6 6 0 1 1 12 0M15 15l6 6"
+        "split" -> "M4 12h5l6-7h5M9 12l6 7h5M17 2l3 3-3 3M17 16l3 3-3 3"
         "merge" -> "M4 5h4l6 7h6M4 19h4l6-7M17 9l3 3-3 3"
         "trash" -> "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"
         "printer" -> "M7 8V3h10v5M7 17H4V8h16v9h-3M7 14h10v7H7zM17 11h.01"

@@ -5,7 +5,9 @@ import java.math.BigDecimal
 import java.math.BigInteger
 
 data class ReportGroup(val id: String,val names: List<String>,val sales: BigInteger,val refunds: BigInteger,
-    val sold: Map<String,BigDecimal>,val returned: Map<String,BigDecimal>,val checks: Long=0) {
+    val sold: Map<String,BigDecimal>,val returned: Map<String,BigDecimal>,val checks: Long=0,
+    val saleCost: BigInteger=BigInteger.ZERO,val refundCost: BigInteger=BigInteger.ZERO) {
+    val netCost: BigInteger get()=saleCost-refundCost
     val net: BigInteger get()=sales-refunds
     val average: BigInteger get()=if(checks==0L) BigInteger.ZERO else sales.toBigDecimal().divide(checks.toBigDecimal(),0,java.math.RoundingMode.HALF_UP).toBigIntegerExact()
 }
@@ -24,13 +26,15 @@ object ReportGroups {
         }
         class Row(val id: String) {
             val names=sortedSetOf<String>();var sales=BigInteger.ZERO;var refunds=BigInteger.ZERO;var checks=0L
+            var saleCost=BigInteger.ZERO;var refundCost=BigInteger.ZERO
             val sold=sortedMapOf<String,BigDecimal>();val returned=sortedMapOf<String,BigDecimal>()
-            fun add(name: String,amount: BigInteger,refund: Boolean,unit: String?=null,qty: BigDecimal=BigDecimal.ZERO) {
+            fun add(name: String,amount: BigInteger,refund: Boolean,unit: String?=null,qty: BigDecimal=BigDecimal.ZERO,cost: BigInteger=BigInteger.ZERO) {
                 names.add(name)
+                if(refund) refundCost+=cost else saleCost+=cost
                 if(refund) refunds+=amount else {sales+=amount;checks++}
                 if(unit!=null) {val target=if(refund) returned else sold;target[unit]=(target[unit] ?: BigDecimal.ZERO)+qty}
             }
-            fun result()=ReportGroup(id,names.toList(),sales,refunds,sold.toMap(),returned.toMap(),checks)
+            fun result()=ReportGroup(id,names.toList(),sales,refunds,sold.toMap(),returned.toMap(),checks,saleCost,refundCost)
         }
         val employees=linkedMapOf<String,Row>();val categories=linkedMapOf<String,Row>();val products=linkedMapOf<String,Row>()
         var saleCost=BigInteger.ZERO;var refundCost=BigInteger.ZERO
@@ -39,10 +43,10 @@ object ReportGroups {
             if(e.kind !in setOf("sale","refund")) bad()
             val goods=h.lines.fold(BigInteger.ZERO) {a,l->a+l.netMinor.toBigInteger()}
             if(goods+e.delivery.toBigInteger()!=e.total.toBigInteger()) bad()
-            employees.getOrPut(h.employeeId) {Row(h.employeeId)}.add(h.employeeName,e.total.toBigInteger(),refund)
+            employees.getOrPut(h.employeeId) {Row(h.employeeId)}.add(h.employeeName,e.total.toBigInteger(),refund,cost=h.lines.fold(BigInteger.ZERO) {a,l->a+l.costMinor})
             h.lines.forEach {l->
-                categories.getOrPut(l.categoryId) {Row(l.categoryId)}.add(l.categoryName,l.netMinor.toBigInteger(),refund,l.unit,l.quantity)
-                products.getOrPut(l.productId) {Row(l.productId)}.add(l.name,l.netMinor.toBigInteger(),refund,l.unit,l.quantity)
+                categories.getOrPut(l.categoryId) {Row(l.categoryId)}.add(l.categoryName,l.netMinor.toBigInteger(),refund,l.unit,l.quantity,l.costMinor)
+                products.getOrPut(l.productId) {Row(l.productId)}.add(l.name,l.netMinor.toBigInteger(),refund,l.unit,l.quantity,l.costMinor)
                 if(refund) refundCost+=l.costMinor else saleCost+=l.costMinor
             }
         }

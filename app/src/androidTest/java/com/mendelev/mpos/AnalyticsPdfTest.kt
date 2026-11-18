@@ -48,6 +48,9 @@ class AnalyticsPdfTest {
                         val text=page.textContents.joinToString("\n") {it.text}
                         listOf("Учёт и аналитика","Категории","Оплата","Сотрудники","Товары","Движение товаров","Товар 0002","Молоко").forEach {assertTrue("Missing $it",text.contains(it))}
                         assertTrue(text.contains("1,24 л"));assertTrue(text.contains("4,57 л"))
+                        val products=text.substringAfterLast("Товары").substringBefore("Движение товаров")
+                        assertTrue("Product cost header missing",products.contains("Себестоимость"))
+                        assertTrue("Historical product cost missing",products.contains("0,50"))
                         val bitmap=Bitmap.createBitmap(640,(page.height*640L/page.width).toInt(),Bitmap.Config.ARGB_8888)
                         try {
                             page.render(bitmap,null,null,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)

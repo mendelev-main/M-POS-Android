@@ -17,6 +17,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.PlatformTextStyle
@@ -41,7 +42,7 @@ internal fun receiptPaymentLabel(snapshot: ReceiptSnapshot): String = when(snaps
 /** Pinned receipts screen: 26/22/40 gutters, .82:1.18 columns, gap16, shared history selection. */
 @Composable internal fun ReceiptHistoryPage(receipts: List<ReceiptEntity>,types: Map<String,String>,methods: Map<String,String>,selectedId: String,
     detail: Pair<ReceiptEntity,ReceiptSnapshot>?,returns: List<RefundEntity>,enabled: Boolean,canRefund: Boolean,
-    onSelect: (String)->Unit,onRefund: ()->Unit,onPrint: ()->Unit,error: String?=null,web: Map<String,WebReceiptRecord> = emptyMap(),more: Boolean=false,loadingMore: Boolean=false,onMore: ()->Unit={},onChangePayment: ()->Unit={},initialLoading: Boolean=false) {
+    onSelect: (String)->Unit,onRefund: ()->Unit,onPrint: ()->Unit,error: String?=null,web: Map<String,WebReceiptRecord> = emptyMap(),more: Boolean=false,loadingMore: Boolean=false,onMore: ()->Unit={},onChangePayment: ()->Unit={},initialLoading: Boolean=false,discounted:Set<String> = emptySet()) {
     ProvideTextStyle(LocalTextStyle.current.copy(platformStyle=PlatformTextStyle(includeFontPadding=false),letterSpacing=0.sp)) {
         BoxWithConstraints(Modifier.fillMaxSize().testTag("receiptsPage")) {
             val narrow=maxWidth<=900.dp
@@ -49,17 +50,17 @@ internal fun receiptPaymentLabel(snapshot: ReceiptSnapshot): String = when(snaps
             val listMax=maxHeight*.34f
             Column(Modifier.fillMaxSize().padding(start=if(small) 12.dp else 26.dp,end=if(small) 12.dp else 26.dp,top=12.dp,bottom=0.dp)) {
                 if(narrow) Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(16.dp)) {
-                    ReceiptList(receipts,types,methods,selectedId,returns,enabled,onSelect,Modifier.fillMaxWidth().heightIn(max=listMax),web,more,loadingMore,onMore,initialLoading)
+                    ReceiptList(receipts,types,methods,selectedId,returns,enabled,onSelect,Modifier.fillMaxWidth().heightIn(max=listMax),web,more,loadingMore,onMore,initialLoading,discounted)
                     if(web[selectedId]!=null) WebReceiptDetail(web.getValue(selectedId),Modifier.fillMaxWidth().weight(1f)) else ReceiptDetail(detail,returns,enabled,canRefund,onRefund,onPrint,onChangePayment,error,{onSelect(selectedId)},Modifier.fillMaxWidth().weight(1f))
                 } else Row(Modifier.fillMaxWidth().weight(1f),horizontalArrangement=Arrangement.spacedBy(16.dp)) {
-                    ReceiptList(receipts,types,methods,selectedId,returns,enabled,onSelect,Modifier.weight(.82f).fillMaxHeight(),web,more,loadingMore,onMore,initialLoading)
+                    ReceiptList(receipts,types,methods,selectedId,returns,enabled,onSelect,Modifier.weight(.82f).fillMaxHeight(),web,more,loadingMore,onMore,initialLoading,discounted)
                     if(web[selectedId]!=null) WebReceiptDetail(web.getValue(selectedId),Modifier.weight(1.18f).fillMaxHeight()) else ReceiptDetail(detail,returns,enabled,canRefund,onRefund,onPrint,onChangePayment,error,{onSelect(selectedId)},Modifier.weight(1.18f).fillMaxHeight())
                 }
             }
         }
     }
 }
-@Composable private fun ReceiptList(receipts: List<ReceiptEntity>,types: Map<String,String>,methods: Map<String,String>,selectedId: String,returns: List<RefundEntity>,enabled: Boolean,onSelect: (String)->Unit,modifier: Modifier,web: Map<String,WebReceiptRecord>,more: Boolean,loadingMore: Boolean,onMore: ()->Unit,initialLoading: Boolean) {
+@Composable private fun ReceiptList(receipts: List<ReceiptEntity>,types: Map<String,String>,methods: Map<String,String>,selectedId: String,returns: List<RefundEntity>,enabled: Boolean,onSelect: (String)->Unit,modifier: Modifier,web: Map<String,WebReceiptRecord>,more: Boolean,loadingMore: Boolean,onMore: ()->Unit,initialLoading: Boolean,discounted:Set<String>) {
     Surface(modifier.testTag("receiptsListPanel"),shape=RoundedCornerShape(topStart=22.dp,topEnd=22.dp),shadowElevation=1.dp) {
         Column {
             Row(Modifier.fillMaxWidth().padding(start=18.dp,end=18.dp,top=18.dp,bottom=14.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
@@ -82,6 +83,7 @@ internal fun receiptPaymentLabel(snapshot: ReceiptSnapshot): String = when(snaps
                             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                                 if(returned) ReturnSticker(Modifier.width(128.dp).height(23.dp).testTag("returned:${r.id}"))
                                 Spacer(Modifier.weight(1f))
+                                if(r.id in discounted) ReceiptDiscountSticker()
                                 types[r.id]?.let {com.mendelev.mpos.feature.workspace.ParkedType(it,compact=true)}
                                 ReceiptPaymentSticker(methods[r.id] ?: "—")
                             }
@@ -194,5 +196,17 @@ internal fun receiptPaymentLabel(snapshot: ReceiptSnapshot): String = when(snaps
         color=MaterialTheme.colorScheme.errorContainer,contentColor=MaterialTheme.colorScheme.error,
         border=BorderStroke(1.dp,MaterialTheme.colorScheme.error)) {
         Text("Возврат · $date",Modifier.padding(horizontal=12.dp,vertical=5.dp),fontSize=10.sp,lineHeight=13.sp,fontWeight=FontWeight.Bold,maxLines=1)
+    }
+}
+
+/** Same 23dp height as fulfilment/payment badges; compact percentage symbol only. */
+@Composable private fun ReceiptDiscountSticker() {
+    val dark=isMposDarkTheme()
+    Surface(Modifier.size(23.dp).testTag("receiptDiscount").semantics {contentDescription="В чеке применена скидка"},
+        shape=RoundedCornerShape(100.dp),
+        color=if(dark) Color(0xFF4A3B16) else Color(0xFFFFF0B8),
+        contentColor=if(dark) Color(0xFFFFE58A) else Color(0xFF6B5200),
+        border=BorderStroke(1.dp,if(dark) Color(0xFF8D752B) else Color(0xFFE3B82F))) {
+        Box(contentAlignment=Alignment.Center) {Text("%",fontSize=12.sp,lineHeight=14.sp,fontWeight=FontWeight.ExtraBold)}
     }
 }

@@ -162,6 +162,26 @@ class WorkspaceRepository(private val db: CatalogDatabase, private val afterWrit
         put(WorkspaceDocument("current",state.cartRevision+1,WorkspaceCodec.cart(emptyCart())))
         advanceOrders(state);record("park",order.id,commandId,fp)
     }
+    /** One idempotent transaction: current remainder + independently owned parked cheque. */
+    suspend fun splitOrder(quantities:Map<String,String>,newSession:String,label:String,currentRevision:Long,owner:String,commandId:String) =
+        com.mendelev.mpos.core.operations.InstallationGate.write {db.withTransaction {
+            val intent=quantities.toSortedMap().flatMap {(id,q)->listOf(id,q)}
+            val fp=CatalogRules.fingerprint("workspace.splitOrder.v1",owner,currentRevision,newSession,label,*intent.toTypedArray())
+            if(repeat(commandId,fp)) return@withTransaction
+            SplitPaymentRepository(db).requireNone()
+            val state=snapshot();requireCurrent(state,currentRevision,owner)
+            if(state.completedReceiptId!=null) throw CatalogFailure("partition","Сначала завершите оплаченную продажу")
+            if(OnlineOrderRepository(db).record(owner)?.cancelled==false) throw CatalogFailure("onlineOrder","Онлайн-заказ пока нельзя разделить на отдельные чеки")
+            if(state.parked.size>=100) throw CatalogFailure("parked","Достигнут предел 100 отложенных заказов")
+            if(state.parked.any {it.id==newSession} || db.sales().session(newSession)!=null || OnlineOrderRepository(db).record(newSession)!=null) throw CatalogFailure("conflict","Новый чек уже существует. Откройте разделение заново")
+            val title=OrderRules.uniqueLabel(label,state.parked.map {it.cart.details.label}+state.cart.details.label)
+            val divided=CartPartitionRules.divide(state.cart,quantities,newSession,title,state.sourceDiscounts,state.sourceDelivery)
+            val order=ParkedOrder(newSession,Math.addExact(state.ordersRevision,1),divided.moved,System.currentTimeMillis())
+            CheckoutRepository(db).invalidateUnpaidForPartition(owner)
+            put(WorkspaceDocument("current",Math.addExact(state.cartRevision,1),WorkspaceCodec.cart(divided.current)))
+            put(WorkspaceDocument("parked:$newSession",order.revision,WorkspaceCodec.parked(order)))
+            advanceOrders(state);record("splitOrder",newSession,commandId,fp)
+        }}
     suspend fun transfer(id: String,targetRevision: Long,currentRevision: Long,owner: String,commandId: String) = db.withTransaction {
         val fp=CatalogRules.fingerprint("workspace.transfer.v1",id,targetRevision,currentRevision,owner)
         if(repeat(commandId,fp)) return@withTransaction

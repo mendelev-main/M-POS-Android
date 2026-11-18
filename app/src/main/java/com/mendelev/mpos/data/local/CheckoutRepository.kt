@@ -87,6 +87,14 @@ class CheckoutRepository(private val db: CatalogDatabase,private val afterWrite:
         db.workspace().put(WorkspaceDocument(key,next.revision,CheckoutCodec.encode(draft)));afterWrite?.invoke()
         next
     }}
+    /** Inside the partition transaction only; saved partial payments are never discarded. */
+    internal suspend fun invalidateUnpaidForPartition(session:String) {
+        check(db.inTransaction())
+        SplitPaymentRepository(db).requireNone()
+        val saved=load() ?: return
+        if(saved.draft.sessionId!=session) return
+        db.workspace().put(WorkspaceDocument(key,Math.addExact(saved.revision,1),"{\"version\":1,\"discarded\":true}"));afterWrite?.invoke()
+    }
     /** Does not clear the cart and cannot cancel any externally executed payment. */
     suspend fun discard(expectedRevision: Long)=InstallationGate.write {db.withTransaction {
         SplitPaymentRepository(db).requireNone()

@@ -60,4 +60,35 @@ class ReportGroupsTest {
         assertEquals(BigInteger.TWO,List(2) {calc("0.015").costMinor(req)}.reduce(BigInteger::add))
         assertEquals(BigInteger.ONE,calc("0.015").costMinor(req+req))
     }
+    @Test fun productCostsUseHistoricalLinesAndReconcileAcrossSaleAndRefundPeriods() {
+        val second=sale.copy(id="second",total=1000,cash=1000,card=0,delivery=0,courier=0)
+        // Same product was sold later at a different historical cost/name/unit.
+        val facts=listOf(history,history.copy(receiptId="second",lines=listOf(
+            history.lines.single().copy(name="Новое название",unit="kg",quantity=BigDecimal("1.5"),netMinor=1000,costMinor=200.toBigInteger()))))
+        val refunds=listOf(ReportRefund("r","s",period.endExclusive,2500,1000,1500,500))
+        fun build(p:ReportPeriod)=ReportGroups.build(SalesReports.build(p,period.endExclusive+1,listOf(sale,second),refunds),facts)
+        val sold=build(period);val row=sold.products.single()
+        assertEquals(1000.toBigInteger(),row.saleCost);assertEquals(BigInteger.ZERO,row.refundCost)
+        assertEquals(sold.netCost,row.netCost)
+        val returned=build(ReportPeriod(date.plusDays(1),date.plusDays(1),period.zone))
+        assertEquals((-800).toBigInteger(),returned.products.single().netCost)
+        val combined=build(ReportPeriod(date,date.plusDays(1),period.zone))
+        assertEquals(200.toBigInteger(),combined.products.single().netCost)
+        assertEquals(combined.netCost,combined.products.fold(BigInteger.ZERO) {a,r->a+r.netCost})
+        assertEquals(combined.netCost,combined.categories.fold(BigInteger.ZERO) {a,r->a+r.netCost})
+        assertEquals(combined.netCost,combined.employees.fold(BigInteger.ZERO) {a,r->a+r.netCost})
+    }
+    @Test fun costsKeepProductIdsSeparateAndSumAlreadyRoundedLinesWithoutOverflow() {
+        val huge=BigInteger("999999999999999999999999")
+        val facts=history.copy(lines=listOf(
+            history.lines.single().copy(id="a",productId="a",netMinor=1000,costMinor=huge),
+            history.lines.single().copy(id="b",productId="a",netMinor=500,costMinor=BigInteger.ONE),
+            history.lines.single().copy(id="c",productId="b",netMinor=500,costMinor=BigInteger.ZERO)))
+        val d=ReportGroups.build(summary(),listOf(facts))
+        assertEquals(2,d.products.size)
+        assertEquals(huge+BigInteger.ONE,d.products.single {it.id=="a"}.netCost)
+        assertEquals(BigInteger.ZERO,d.products.single {it.id=="b"}.netCost)
+        assertEquals(d.netCost,d.products.fold(BigInteger.ZERO) {a,r->a+r.netCost})
+    }
+
 }
