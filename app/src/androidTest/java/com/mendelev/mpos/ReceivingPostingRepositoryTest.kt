@@ -61,7 +61,7 @@ class ReceivingPostingRepositoryTest {
         try {
             val c=prepare(db);val p=c.draft.lines.single().product.id
             val baseline=Triple(db.catalog().product(p),db.catalog().balance(p),db.workspace().documents())
-            for(n in 1..8) {
+            for(n in 1..9) {
                 var writes=0
                 try {ReceivingPostingRepository(db,afterWrite={if(++writes==n) throw java.io.IOException("fault$n")}).commit(c);fail()} catch(_:java.io.IOException) {}
                 assertEquals(baseline,Triple(db.catalog().product(p),db.catalog().balance(p),db.workspace().documents()));assertNull(db.catalog().result(c.commandId));assertEquals(1,db.catalog().movementCount(p))
@@ -158,7 +158,7 @@ class ReceivingPostingRepositoryTest {
             val c=prepare(db,"current",qty="3",total="12");repo.commit(c)
             assertEquals("4",db.catalog().product(c.draft.lines.single().product.id)!!.cost)
             assertEquals(legacy,repo.history().single {it.id==legacy.id});assertEquals(legacy.id,repo.commit(legacy.command()))
-            assertEquals(4,org.json.JSONObject(db.workspace().document(PostedReceivingCodec.KEY)!!.payload).getInt("version"))
+            assertEquals(5,org.json.JSONObject(db.workspace().document(PostedReceivingCodec.KEY)!!.payload).getInt("version"))
         } finally {db.close()}
     }
 

@@ -36,13 +36,15 @@ import kotlinx.coroutines.*
         val draft=form ?: return
         busy=true;error=null;status=null;confirmTarget=false
         scope.launch {try {val next=withContext(Dispatchers.IO) {access.store.save(draft.copy(datasetId=com.mendelev.mpos.data.recovery.AppDataset.paths(context).id)).also {next->com.mendelev.mpos.data.local.OnlineOrderRepository(com.mendelev.mpos.data.local.CatalogDatabase.get(context)).rebind(next.target(),next.datasetId,generation);com.mendelev.mpos.data.local.LoyaltyOutbox(com.mendelev.mpos.data.local.CatalogDatabase.get(context)).rebind(next.loyaltyTarget(),next.datasetId,generation)}};form=next;saved=next;needsRebind=false;status="Настройки сохранены";onStatus("Подключение сохранено. Связь ещё не проверена")}
+            catch(e:CancellationException) {throw e}
             catch(e:Exception) {error=if(e is IllegalArgumentException || e is IllegalStateException) e.message else "Не удалось сохранить подключение"} finally {busy=false}}
     }
     fun check(events: Boolean) {
         val expected=saved ?: return
         busy=true;error=null;status="Проверяем подключение…"
-        scope.launch {try {withContext(Dispatchers.IO) {val current=access.current(expected);val http=BackendHttp();http.check(current);if(events) {access.current(expected);http.checkEvents(current)}}
+        scope.launch {try {withContext(Dispatchers.IO) {val current=access.current(expected);val http=BackendHttp();http.check(current);if(events) {access.current(expected);http.checkEvents(current)};access.current(expected)}
             status=if(events) "Канал заказов работает. Заказы не создавались" else "Связь с backend работает. Для проверки ключа проверьте канал заказов";onStatus(status!!)}
+            catch(e:CancellationException) {throw e}
             catch(e:Exception) {status=null;error=if(e is BackendFailure || e is IllegalStateException) e.message else "Не удалось проверить подключение";onStatus(error!!)} finally {busy=false}}
     }
     MposDialog("Online",onClose,closable=!busy,maxWidth=720.dp) {

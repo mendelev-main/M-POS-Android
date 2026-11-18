@@ -1,5 +1,11 @@
 package com.mendelev.mpos.telegram
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import com.mendelev.mpos.core.network.consumeResponse
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -12,7 +18,7 @@ data class TelegramAttachment(val name: String,val mediaType: String,val bytes: 
     override fun toString()="TelegramAttachment(name=$name, bytes=REDACTED)"
 }
 data class TelegramMessage(val text: String,val attachment: TelegramAttachment?=null,val album: List<TelegramAttachment> = emptyList())
-fun interface TelegramTransport {fun send(settings: TelegramSettings,message: TelegramMessage)}
+fun interface TelegramTransport {suspend fun send(settings: TelegramSettings,message: TelegramMessage)}
 class TelegramFailure(val safeMessage: String,val definite: Boolean=false,val retryAfterSeconds: Int?=null): Exception(safeMessage) {
     companion object {
         fun response(status: Int,raw: String): TelegramFailure {
@@ -42,7 +48,7 @@ class TelegramHttpTransport(
     private val client: OkHttpClient=OkHttpClient.Builder().callTimeout(25,TimeUnit.SECONDS).connectTimeout(8,TimeUnit.SECONDS).readTimeout(12,TimeUnit.SECONDS).writeTimeout(12,TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build(),
     private val baseUrl: HttpUrl="https://api.telegram.org/".toHttpUrl()
 ): TelegramTransport {
-    override fun send(settings: TelegramSettings,message: TelegramMessage) {
+    override suspend fun send(settings: TelegramSettings,message: TelegramMessage) {
         val s=settings.validated(test=true)
         require(message.text.isNotBlank() && message.text.length<=if(message.attachment==null && message.album.isEmpty())4096 else 1024) {"Слишком длинное сообщение Telegram"}
         val attachment=message.attachment
@@ -67,10 +73,10 @@ class TelegramHttpTransport(
             addFormDataPart(if(method=="sendPhoto")"photo" else "document",attachment.name,attachment.bytes.toRequestBody(attachment.mediaType.toMediaType()))
         }.build()
         val url=baseUrl.newBuilder().addPathSegment("bot${s.botToken}").addPathSegment(method).build()
-        try {client.newCall(Request.Builder().url(url).post(body).build()).execute().use {r->
+        try {client.newCall(Request.Builder().url(url).post(body).build()).consumeResponse {r->
             val source=r.body?.source();val raw=source?.let {it.request(65537);it.readUtf8(minOf(it.buffer.size,65536))}.orEmpty()
             if(!r.isSuccessful || !runCatching {JSONObject(raw).optBoolean("ok")}.getOrDefault(false)) throw TelegramFailure.response(r.code,raw)
-        }} catch(e:TelegramFailure) {throw e} catch(e:Exception) {throw TelegramFailure(TelegramFailure.safe(e))}
+        }} catch(e:CancellationException) {throw e} catch(e:TelegramFailure) {throw e} catch(e:Exception) {throw TelegramFailure(TelegramFailure.safe(e))}
     }
 }
 
@@ -78,15 +84,20 @@ interface TelegramDeliveryJournal {fun state(key: String): String?;fun put(key: 
 data class TelegramDeliveryResult(val sent: Boolean,val message: String,val skipped: Boolean=false)
 /** A durable sending marker precedes I/O; uncertain outcomes require an explicit user retry. */
 class TelegramDelivery(private val journal: TelegramDeliveryJournal,private val transport: TelegramTransport,private val now: ()->Long={System.currentTimeMillis()}) {
-    @Synchronized fun send(key: String,s: TelegramSettings,explicitRetry: Boolean=false,message: ()->TelegramMessage): TelegramDeliveryResult {
+    private val mutex=Mutex()
+    suspend fun send(key: String,s: TelegramSettings,explicitRetry: Boolean=false,beforeSend: ()->Unit={},message: suspend ()->TelegramMessage): TelegramDeliveryResult=mutex.withLock {
         try {
             val previous=journal.state(key)
             val retryDue=previous?.startsWith("retry:")==true && (previous.substringAfter(":").toLongOrNull() ?: Long.MAX_VALUE)<=now()
-            if(previous=="sent" || !explicitRetry && previous!=null && !retryDue) return TelegramDeliveryResult(previous=="sent","Задание уже обрабатывалось",true)
+            if(previous=="sent" || !explicitRetry && previous!=null && !retryDue) return@withLock TelegramDeliveryResult(previous=="sent","Задание уже обрабатывалось",true)
             val payload=message()
+            currentCoroutineContext().ensureActive()
+            beforeSend()
             journal.put(key,"sending")
-            try {transport.send(s,payload);journal.put(key,"sent");return TelegramDeliveryResult(true,"Отправлено в Telegram")}
-            catch(e:Exception) {runCatching {journal.put(key,if(e is TelegramFailure && e.retryAfterSeconds!=null) "retry:${now()+e.retryAfterSeconds*1000L}" else if(e is TelegramFailure && e.definite) "rejected" else "unknown")};return TelegramDeliveryResult(false,TelegramFailure.safe(e))}
-        } catch(_:Exception) {return TelegramDeliveryResult(false,"Не удалось подготовить или сохранить задание Telegram; отправка не запускалась")}
+            try {transport.send(s,payload);journal.put(key,"sent");return@withLock TelegramDeliveryResult(true,"Отправлено в Telegram")}
+            catch(e:CancellationException) {runCatching {journal.put(key,"unknown")};throw e}
+            catch(e:Exception) {runCatching {journal.put(key,if(e is TelegramFailure && e.retryAfterSeconds!=null) "retry:${now()+e.retryAfterSeconds*1000L}" else if(e is TelegramFailure && e.definite) "rejected" else "unknown")};return@withLock TelegramDeliveryResult(false,TelegramFailure.safe(e))}
+        } catch(e:CancellationException) {throw e}
+        catch(_:Exception) {return@withLock TelegramDeliveryResult(false,"Не удалось подготовить или сохранить задание Telegram; отправка не запускалась")}
     }
 }

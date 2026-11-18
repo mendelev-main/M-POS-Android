@@ -4,6 +4,7 @@ import com.mendelev.mpos.telegram.*
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import java.time.LocalDate
 
@@ -35,7 +36,7 @@ class TelegramTest {
         assertEquals("2025-12",TelegramMessages.previousMonth(LocalDate.of(2026,1,1)).toString())
         assertEquals(29,TelegramMessages.previousMonth(LocalDate.of(2024,3,1)).lengthOfMonth())
     }
-    @Test fun sendsOnlyOnceAfterSuccessOrAmbiguousFailureAcrossDispatcherReopen() {
+    @Test fun sendsOnlyOnceAfterSuccessOrAmbiguousFailureAcrossDispatcherReopen(): Unit=runBlocking {
         val journal=Journal();var calls=0
         val transport=TelegramTransport {_,_->calls++;if(calls==1) throw TelegramFailure("timeout")}
         val first=TelegramDelivery(journal,transport).send("shift",settings) {TelegramMessage("test")}
@@ -46,14 +47,14 @@ class TelegramTest {
         assertTrue(TelegramDelivery(journal,transport).send("shift",settings) {TelegramMessage("test")}.skipped)
         assertEquals(2,calls)
     }
-    @Test fun failedJournalOrPreparationNeverInvokesTransport() {
+    @Test fun failedJournalOrPreparationNeverInvokesTransport(): Unit=runBlocking {
         val journal=Journal();journal.fail=true;var calls=0
         val d=TelegramDelivery(journal,TelegramTransport {_,_->calls++})
         assertFalse(d.send("disk",settings) {TelegramMessage("test")}.sent)
         assertFalse(d.send("image",settings) {error("image too large")}.sent)
         assertEquals(0,calls)
     }
-    @Test fun retryAfterAllowsOnlyDefinitivelyRejectedRateLimitAfterDeadline() {
+    @Test fun retryAfterAllowsOnlyDefinitivelyRejectedRateLimitAfterDeadline(): Unit=runBlocking {
         val journal=Journal();var calls=0;var now=1000L
         val transport=TelegramTransport {_,_->calls++;if(calls==1) throw TelegramFailure("rate limited",true,30)}
         val delivery=TelegramDelivery(journal,transport) {now}

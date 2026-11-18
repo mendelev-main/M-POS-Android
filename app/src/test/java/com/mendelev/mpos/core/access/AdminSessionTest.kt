@@ -69,4 +69,62 @@ class AdminSessionTest {
         try {s.withBackendCredential(s.state.value.generation) {fail("logged out")};fail()} catch(_:CatalogFailure) {}
     }
 
+    @Test fun readDoesNotHoldLogoutLockAndCannotPublishAcrossNewLogin(): Unit=runBlocking {
+        val s=session();s.login("fixture".toCharArray())
+        val started=CompletableDeferred<Unit>();val release=CompletableDeferred<Unit>()
+        val result=async {runCatching {s.readAuthorized {started.complete(Unit);release.await();"private-report"}}}
+        started.await()
+        withTimeout(1000) {s.logout()}
+        s.login("fixture".toCharArray());release.complete(Unit)
+        assertTrue(result.await().exceptionOrNull() is CatalogFailure)
+    }
+    @Test fun cancelledReadCannotReturnAndReleasesNoCommandAuthority(): Unit=runBlocking {
+        val s=session();s.login("fixture".toCharArray())
+        val started=CompletableDeferred<Unit>();var published=false
+        val reader=launch {s.readAuthorized {started.complete(Unit);awaitCancellation()};published=true}
+        started.await();reader.cancelAndJoin();assertFalse(published)
+        withTimeout(1000) {s.authorized {assertTrue(s.state.value.active)};s.logout()}
+    }
+    @Test fun waitingReadAdmissionIsCancellableAndCannotRunItsBody(): Unit=runBlocking {
+        val s=session();s.login("fixture".toCharArray())
+        val entered=CompletableDeferred<Unit>();val release=CompletableDeferred<Unit>();var reads=0
+        val write=launch {s.authorized {entered.complete(Unit);release.await()}}
+        entered.await()
+        val reader=launch(start=CoroutineStart.UNDISPATCHED) {s.readAuthorized {reads++}}
+        reader.cancelAndJoin();release.complete(Unit);write.join();assertEquals(0,reads)
+    }
+
+    @Test fun logoutCancelsRemoteOperationAndWipesItsCredentialWithoutWaiting(): Unit=runBlocking {
+        val s=session();s.login("fixture".toCharArray());val generation=s.state.value.generation
+        val entered=CompletableDeferred<Unit>();var copy:CharArray?=null;var published=false
+        val remote=launch {s.withBackendCredential(generation) {p->copy=p;entered.complete(Unit);awaitCancellation()};published=true}
+        entered.await();withTimeout(1000) {s.logout();remote.join()}
+        assertFalse(published);assertTrue(copy!!.all {it=='\u0000'})
+        s.login("fixture".toCharArray())
+        try {s.remoteAuthorized(generation) {fail("stale command")};fail()} catch(_:CatalogFailure) {}
+        s.remoteAuthorized(s.state.value.generation) {assertTrue(s.state.value.active)}
+    }
+    @Test fun newLoginAlsoRevokesOldRemoteWorkAndCancellationDoesNotAffectOtherCommands(): Unit=runBlocking {
+        val s=session();s.login("fixture".toCharArray());val old=s.state.value.generation
+        val entered=CompletableDeferred<Unit>()
+        val remote=launch {s.remoteAuthorized(old) {entered.complete(Unit);awaitCancellation()}}
+        entered.await();withTimeout(1000) {s.login("fixture".toCharArray());remote.join()}
+        assertTrue(remote.isCancelled)
+        val next=s.state.value.generation
+        val cancelled=launch {s.remoteAuthorized(next) {awaitCancellation()}}
+        yield();cancelled.cancelAndJoin()
+        withTimeout(1000) {s.authorized {assertEquals(next,s.state.value.generation)};s.logout()}
+    }
+
+    @Test fun lateUncooperativeRemoteResultCannotReviveAfterLogoutAndLogin(): Unit=runBlocking {
+        val s=session();s.login("fixture".toCharArray());val entered=CompletableDeferred<Unit>();val release=CompletableDeferred<Unit>()
+        var copy:CharArray?=null;var published=false
+        val remote=launch {s.withBackendCredential(s.state.value.generation) {p->
+            copy=p;entered.complete(Unit);withContext(NonCancellable) {release.await()};"late-response"
+        };published=true}
+        entered.await();withTimeout(1000) {s.logout()};assertTrue(copy!!.all {it=='\u0000'})
+        s.login("fixture".toCharArray());release.complete(Unit);remote.join()
+        assertTrue(remote.isCancelled);assertFalse(published)
+    }
+
 }

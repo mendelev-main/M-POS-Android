@@ -22,15 +22,15 @@ class ShiftRepository(private val db: CatalogDatabase,private val clock: Clock=C
         val active=dao.active()
         check(active.size<=1 && active.all {it.id==last?.id && it.activeSlot==1 && it.closedAt==null}) {"Нарушен журнал смен"}
         check(last==null || last.registerId==config.registerId && (last.closedAt==null)==(last.activeSlot==1)) {"Нарушен статус смены"}
-        val manual=ShiftCashCodec.all(db)
         val cash=if(last==null) 0L else if(last.closedAt!=null) last.expectedCash ?: error("Не сохранён итог смены") else {
+            val manual=ShiftCashRecordStore(db).inShifts(listOf(last.id))
             // Exact aggregate: historical event ordering must not create a temporary negative/overflow.
             val legacy=db.workspace().document(WebCandidateDatabase.BASELINE)?.let {org.json.JSONObject(it.payload).getJSONObject("cashDeltas").optLong(last.id,0)} ?: 0L
             val sales=db.sales().inShift(last.id).fold(last.openingCash.toBigInteger()+legacy.toBigInteger()) {sum,r->
                 check(r.cash>=0 && r.deliveryCashOut>=0)
                 sum+r.cash.toBigInteger()-r.deliveryCashOut.toBigInteger()
             }
-            val withManual=manual.filter {it.command.shiftId==last.id}.fold(sales) {sum,m->if(m.command.type=="deposit") sum+m.command.amount.toBigInteger() else sum-m.command.amount.toBigInteger()}
+            val withManual=manual.fold(sales) {sum,m->if(m.command.type=="deposit") sum+m.command.amount.toBigInteger() else sum-m.command.amount.toBigInteger()}
             db.refunds().inShift(last.id).fold(withManual) {sum,r->
                 check(r.cash>=0 && r.deliveryCashCredit>=0)
                 sum+r.deliveryCashCredit.toBigInteger()-r.cash.toBigInteger()

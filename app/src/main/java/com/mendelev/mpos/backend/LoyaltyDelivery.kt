@@ -13,7 +13,6 @@ internal object LoyaltyDelivery {
     private val mutex=Mutex()
     suspend fun sync(context: Context,expected: BackendSettings)=mutex.withLock {
         fun current() {check(LoyaltyServices.settings(context)==expected) {"Подключение лояльности изменилось"}}
-        current()
         val outbox=LoyaltyOutbox(CatalogDatabase.get(context));val http=BackendHttp()
         deliver(outbox,expected,http,::current)
     }

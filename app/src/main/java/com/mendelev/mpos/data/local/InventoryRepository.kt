@@ -57,8 +57,8 @@ class InventoryRepository(private val db: CatalogDatabase,private val clock: Clo
     }
     override suspend fun snapshot(): InventorySnapshot {
         InstallationGate.write {db.withTransaction {CatalogRepository(db).initialize()}}
-        return db.withTransaction {val doc=db.workspace().document(InventoryCodec.KEY)
-            InventorySnapshot(db.catalog().config()!!.ownerId,doc?.revision ?: 0,doc?.let {InventoryCodec.decode(it.payload)} ?: InventoryDocument(),products(),LocalDate.now(clock).toString(),generation)
+        return db.withTransaction {val stored=InventoryRecordStore(db).state()
+            InventorySnapshot(db.catalog().config()!!.ownerId,stored.revision,stored.document,products(),LocalDate.now(clock).toString(),generation)
         }
     }
     override suspend fun outcome(c: InventoryCommand): String? {
@@ -70,9 +70,9 @@ class InventoryRepository(private val db: CatalogDatabase,private val clock: Clo
         val id=InstallationGate.write {db.dictionaryTransaction(c.action is InventoryAction.Configure) {
             if(db.catalog().config()?.ownerId!=c.actorId) throw CatalogFailure("owner","Инвентаризация относится к другому набору данных")
             outcome(c)?.let {return@dictionaryTransaction it}
-            val doc=db.workspace().document(InventoryCodec.KEY) ?: WorkspaceDocument(InventoryCodec.KEY,0,InventoryCodec.encode(InventoryDocument()))
-            if(doc.revision!=c.revision) throw CatalogFailure("conflict","Инвентаризация изменилась. Перечитайте данные")
-            val old=InventoryCodec.decode(doc.payload);val eligible=if(c.action is InventoryAction.Finish) emptyMap() else products().associateBy {it.id}
+            val stored=InventoryRecordStore(db).state()
+            if(stored.revision!=c.revision) throw CatalogFailure("conflict","Инвентаризация изменилась. Перечитайте данные")
+            val old=stored.document;val eligible=if(c.action is InventoryAction.Finish) emptyMap() else products().associateBy {it.id}
             fun counted(draftId: String,productId: String): Pair<InventoryDraft,InventoryProduct> {
                 val draft=old.draft?.takeIf {it.id==draftId && it.products.any {p->p.id==productId}} ?: throw CatalogFailure("inventory","Товар не входит в активный пересчёт")
                 if(draft.counts.any {it.product.id==productId && it.fixed!=null}) throw CatalogFailure("inventory","Остаток уже зафиксирован")
@@ -84,7 +84,7 @@ class InventoryRepository(private val db: CatalogDatabase,private val clock: Clo
             }
             val next=when(val a=c.action) {
                 is InventoryAction.Configure->{
-                    if(a.config.lastCompleted!=old.config.lastCompleted || !a.config.enabled) throw CatalogFailure("inventory","Нельзя подменить завершение пересчёта")
+                    if(a.config.lastCompleted!=old.config.lastCompleted) throw CatalogFailure("inventory","Нельзя подменить завершение пересчёта")
                     if(!eligible.keys.containsAll(a.config.productIds)) throw CatalogFailure("inventory","Выберите доступные товары с учётом остатков")
                     old.copy(config=a.config.copy(productIds=a.config.productIds.toSet()))
                 }
@@ -140,7 +140,7 @@ class InventoryRepository(private val db: CatalogDatabase,private val clock: Clo
                 }
             }
             InventoryRules.validate(next);val target=(c.action as? InventoryAction.Finish)?.draftId ?: next.draft?.id ?: InventoryCodec.KEY
-            db.workspace().put(doc.copy(revision=Math.addExact(doc.revision,1),payload=InventoryCodec.encode(next)));afterWrite?.invoke()
+            InventoryRecordStore(db).write(stored,next) {afterWrite?.invoke()}
             db.catalog().result(ResultEntity(c.commandId,c.fingerprint(),target));afterWrite?.invoke()
             db.catalog().audit(AuditEntity(UUID.randomUUID().toString(),c.commandId,c.actorId,when(c.action) {is InventoryAction.Start->"inventory.start";is InventoryAction.Configure->"inventory.configure";is InventoryAction.Count->"inventory.count";is InventoryAction.Fix->"inventory.fix";is InventoryAction.Correct->"inventory.correct";is InventoryAction.Finish->if(c.action.cancelled) "inventory.cancel" else "inventory.complete"},target,clock.millis()));afterWrite?.invoke()
             target
@@ -148,7 +148,7 @@ class InventoryRepository(private val db: CatalogDatabase,private val clock: Clo
         afterCommit?.invoke();return id
     }
     suspend fun requireProductUnused(id: String) {
-        val d=db.workspace().document(InventoryCodec.KEY)?.let {InventoryCodec.decode(it.payload)} ?: return
+        val d=InventoryRecordStore(db).state().document
         if(id in d.config.productIds || d.draft?.products?.any {it.id==id}==true || d.history.any {r->r.draft.products.any {it.id==id}}) throw CatalogFailure("used","Товар выбран в настройках, активной инвентаризации или её истории")
     }
 }

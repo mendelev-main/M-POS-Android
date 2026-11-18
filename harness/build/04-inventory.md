@@ -98,3 +98,9 @@ Rounding follow-up acceptance: [CI40519616659](https://github.com/mendelev-main/
 15.11.2026 receiving cost follow-up: policy3 по новому решению владельца заменяет weighted для новых приёмок ценой последнего поступления на весь текущий остаток. Legacy1/2 read/replay retained, codec3. См. docs/DATA.md/RECEIVING-POST-04A.md/build-log.
 
 15.11.2026 precision correction: policy4 supersedes3 for new receipts; base cost12HALF_EVEN instead of cents, codec4/legacy1–3 read/replay. DATA.md; compile/tests evidence build-log.
+
+2026-11-15 A01.3/IR01–IR05 implemented locally: отдельные immutable records истории и root5 config/draft; [контракт перехода](../../docs/A01-INVENTORY-RECORDS.md). Без изменения складских правил/ролей/UI/schema9. Evidence локальных data tests — harness/build-log.md; физическая приёмка и remote CI этим не объявлены пройденными.
+
+18.11.2026 IV13 implemented locally: [раздельный вход в подсчёт и admin settings](../../docs/INVENTORY-UI-PARITY.md). Topbar→COUNT, due scheduled auto-start/resume, guard configuration/history при logout/restored route. Operational права и admin Configure transaction прежние. Проверки — build-log; ручная UI приёмка pending. Без push.
+
+18.11.2026 IV14–IV16: administrative inventory в стиле кассовой смены; monthly/quarterly/yearly + adhoc, keyed lazy checkbox каталог с автосохранением. Serial desired config queue/CAS/admin permit/known rollback/unknown same-command retry, Back/start ждут очередь. Empty selection disables schedule; existing draft/history/lastCompleted сохранены. Weekly legacy readable, без DB migration. Контракт docs/INVENTORY-UI-PARITY.md (из build: ../../docs/INVENTORY-UI-PARITY.md); actual tests — build-log, UI manual pending. Без push.

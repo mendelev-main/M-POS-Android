@@ -109,3 +109,5 @@ Native immutable items теперь включает unitPrice; бесплатн
 11.11.2026, уточнение владельца LO01–LO03: поиск→durable attach→профиль без закрытия;1234 скрывается при фокусе; header без счётчика позиций; orange/green program progress и явная кнопка «Использовать». Право на подарок/согласия/checkout guards прежние. [Контекст и тесты](../harness/context/11-customer-profile-progress.md). implemented locally, UI device pending.
 
 13.11.2026 QR01–QR03: [QR клиента](CUSTOMER-QR.md), same customer profile/persist path; новая библиотека камеры, UI acceptance вручную. D04-online — backend Telegram settings sync в TELEGRAM-08, без серверных изменений.
+
+18.11.2026 CPW01/CPW02 implemented locally: [обновлённые карточки клиента](CUSTOMER-PRINTER-WINDOWS.md). Shared identity/program overview/actions, responsive checkout modal/admin columns, аккуратные корректировки и history. Profile/entitlements/HTTP/password/idempotency прежние, paper/loyalty calculations не менялись.20адресных JVM +compile passed, actual evidence — build-log; visual acceptance manual pending. Без push.

@@ -15,6 +15,8 @@ class ProductPhotoStore(root: File, private val checkpoint: (String) -> Unit = {
     private val photos=File(activeRoot,"product-photos")
     private val staging=File(activeRoot,"product-photo-staging")
     private val lock=Any()
+    private val pins by lazy {PhotoPinRegistry(activeRoot) {checkpoint("pin:$it")}}
+    internal fun pin(ids:Set<String>,owner:PhotoPinOwner)=pins.acquire(ids,owner)
     fun file(id: String): File {
         if(!Regex("[0-9a-f-]{36}\\.jpg").matches(id)) throw CatalogFailure("photo","Некорректная ссылка на фото")
         return File(photos,id)
@@ -93,9 +95,12 @@ class ProductPhotoStore(root: File, private val checkpoint: (String) -> Unit = {
     }
     /** Only the owning namespace; recent preparations are protected even before their draft is committed. */
     fun cleanup(referenced: Set<String>, now: Long = System.currentTimeMillis()) = synchronized(lock) {
-        val cutoff=now-24*60*60*1000L
-        staging.listFiles()?.filter { it.lastModified()<cutoff }?.forEach { it.delete() }
-        photos.listFiles()?.filter { it.name.matches(Regex("[0-9a-f-]{36}\\.jpg")) && it.name !in referenced && it.lastModified()<cutoff }
-            ?.forEach { it.delete() }
+        pins.protecting {protected->
+            val cutoff=now-24*60*60*1000L
+            staging.listFiles()?.filter { it.lastModified()<cutoff }?.forEach { it.delete() }
+            photos.listFiles()?.filter { it.name.matches(Regex("[0-9a-f-]{36}\\.jpg")) && it.name !in referenced && it.name !in protected && it.lastModified()<cutoff }
+                ?.forEach { it.delete() }
+        }
+        Unit
     }
 }

@@ -50,3 +50,7 @@ Bluetooth/USB и production рассылка без задачи.
 2026-11-10 D01/D02 print parity increment: ../../docs/PRINT-CATEGORIES-TOPBAR-PARITY.md; D05 physical pending.
 
 14.11.2026 TG-TTN01–TG-TTN06 implemented locally: отправка принятой ТТН картинками в группу; [контракт](../../docs/TELEGRAM-TTN.md). Запрет проведения без открытой смены, immutable employee snapshot. Реальный Telegram/визуальная приёмка pending.
+
+2026-11-16 A17.2/AB06–AB08 implemented locally: Telegram HTTP suspend/cancellation, сохранён unknown marker и запрет автоматического повтора при неопределённом результате. Форматы сообщений/изображений/PDF/настройки и journal keys прежние. [Контракт](../../docs/A17-CRITICAL-SECTIONS.md), fake checks — build-log; реальные отправки не выполняются.
+
+18.11.2026 PCW01/02 implemented locally: [настройки принтера](../../docs/CUSTOMER-PRINTER-WINDOWS.md), группировка полей/advanced/actions без изменения хранимой конфигурации и печатного протокола. JVM/compile — build-log, физическая печать/manual UI pending. Без push.

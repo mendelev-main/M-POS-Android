@@ -9,7 +9,7 @@ internal class DeviceTelegramSettings(private val http: BackendHttp=BackendHttp(
         // An untouched legacy/default switch must not disable the Web device on a shared key.
         fun shouldSync(s: TelegramSettings)=s.onlineOrders || s.onlineOrdersConfigured
     }
-    fun sync(backend: BackendSettings,telegram: TelegramSettings) {
+    suspend fun sync(backend: BackendSettings,telegram: TelegramSettings) {
         val s=telegram.validated()
         val result=http.json(backend,backend.telegramSettingsPath,"PUT",JSONObject()
             .put("chatId",s.deviceChatId).put("enabled",s.enabled && s.onlineOrders))

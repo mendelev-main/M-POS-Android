@@ -87,7 +87,7 @@ object InventoryRules {
         }
     }
     fun validate(c: InventoryConfig) {
-        require(c.frequency in setOf("weekly","monthly","quarterly"));c.productIds.forEach(PurchaseDraftRules::id)
+        require(c.frequency in setOf("weekly","monthly","quarterly","yearly"));c.productIds.forEach(PurchaseDraftRules::id)
         if(c.enabled && c.productIds.isEmpty()) throw CatalogFailure("inventory","Выберите хотя бы один товар")
         c.lastCompleted?.let {require(LocalDate.parse(it).toString()==it)}
     }
@@ -108,6 +108,7 @@ object InventoryRules {
         "weekly"->date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
         "monthly"->date.withDayOfMonth(1)
         "quarterly"->LocalDate.of(date.year,((date.monthValue-1)/3)*3+1,1)
+        "yearly"->LocalDate.of(date.year,1,1)
         else->throw CatalogFailure("inventory","Неизвестная периодичность")
     }
     fun due(c: InventoryConfig,today: LocalDate): Boolean {

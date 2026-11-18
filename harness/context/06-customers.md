@@ -35,3 +35,5 @@ LO03/LO04 implemented locally: две JVM регрессии (paid+quoted zero �
 Live/device приёмка и публикация pending; реальные продажи/синхронизация не запускались.
 
 13.11.2026: QR01–QR03/D04-online — CUSTOMER-QR.md и TELEGRAM-08.md. Сервер00f8fa9 изучен read-only, QR=полный phone, уведомление=deviceChatId через PUT существующего маршрута. Backend/production не менялись; локальные fake-тесты, камера/реальный бот — ручная приёмка.
+
+18.11.2026 CPW01/02: карточки checkout/admin в стиле текущих окон, shared CustomerAppearance/график из прежнего loyaltyProgramProgress. Правила подарков, API/enrollment, admin adjustment requestId и credentials не менялись. Контракт ../../docs/CUSTOMER-PRINTER-WINDOWS.md; 20JVM/assemble evidence в build-log, UI manual pending, без push.

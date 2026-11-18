@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import android.database.sqlite.SQLiteDatabase
 import android.util.AtomicFile
 import androidx.room.Room
+import androidx.room.withTransaction
 import androidx.test.platform.app.InstrumentationRegistry
 import com.mendelev.mpos.backend.*
 import com.mendelev.mpos.data.backup.*
@@ -60,12 +61,15 @@ class NativeDeviceSnapshotTest {
             val inbox=OrderInbox(File(source.noBackupFilesDir,"backend-inbox-${backend.target()}-$origin.enc"),TelegramKeystoreCipher("mpos.backend.inbox.v1"))
             inbox.remove("removed-order")
             val dir=File(root,"snapshot").apply {mkdir()}
+            db.withTransaction {BackendReadIndex(db).availabilityToken();BackendReadIndex(db).records(backend.target())}
             val snapshot=NativeSnapshotDatabase.capture(db,ProductPhotoStore(source.filesDir),dir,source)
             NativeRestoreValidator.validate(app,snapshot,File(root,"validate").apply {mkdir()})
             copy=Room.databaseBuilder(app,CatalogDatabase::class.java,copyName).createFromFile(snapshot.database).build()
+            val liveFeed=BackendSettingsStore(File(target.noBackupFilesDir,"backend-settings-v1.enc"),TelegramKeystoreCipher("mpos.backend.settings.v1")) {false}.observe()
             RestoredDeviceSettings.apply(target,copy!!)
             val restoredBackend=BackendSettingsStore(File(target.noBackupFilesDir,"backend-settings-v1.enc"),TelegramKeystoreCipher("mpos.backend.settings.v1")) {false}.read()
             assertEquals(backend.copy(datasetId=dataset),restoredBackend)
+            assertEquals(restoredBackend,liveFeed.value.settings)
             assertEquals(telegram.copy(receivingDataset=dataset),TelegramSettingsStore(File(target.noBackupFilesDir,"telegram-settings-v1.enc"),TelegramKeystoreCipher()) {false}.read())
             assertEquals(listOf(printer),PrinterSettingsStore(File(target.filesDir,"printer-configurations-v1.json")) {false}.read())
             assertEquals("dark",target.getSharedPreferences("mpos-appearance",0).getString("theme",null))

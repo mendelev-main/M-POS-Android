@@ -56,8 +56,13 @@ class WorkspaceRepository(private val db: CatalogDatabase, private val afterWrit
         if(changed) advanceOrders(state)
     }
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun observe(): Flow<WorkspaceSnapshot> = combine(dao.products(),dao.categories(),work.observeRevisions().distinctUntilChanged()) { _,_,_ -> Unit }.mapLatest { snapshot() }
-    suspend fun snapshot(): WorkspaceSnapshot = db.withTransaction {
+    fun observe(): Flow<WorkspaceSnapshot> = flow {
+        val reader=WorkspaceObservationReader(db)
+        emitAll(db.invalidationTracker.createFlow(*WorkspaceObservationReader.TABLES).mapLatest {reader.read(it)}.filterNotNull().distinctUntilChanged())
+    }
+    suspend fun snapshot(): WorkspaceSnapshot = db.withTransaction {readSnapshot(readCatalog(),work.workspaceDocuments().associateBy {it.id},dao.allBalances())}
+    /** Fresh source for all commands and financial transactions; never consults the observation cache. */
+    internal suspend fun readCatalog(): WorkspaceCatalog {
         val entities=dao.allProducts().sortedWith(compareBy<ProductEntity> { it.name }.thenBy { it.id })
         val groups=dao.allModifierGroups().groupBy {it.ownerId};val options=dao.allModifierOptions().groupBy {it.ownerId to it.groupId}
         val batchIds=work.document(WebCandidateDatabase.BASIS)?.let {org.json.JSONObject(it.payload).getJSONArray("products").let {a->(0 until a.length()).map {a.getString(it)}.toSet()}}.orEmpty()
@@ -71,22 +76,25 @@ class WorkspaceRepository(private val db: CatalogDatabase, private val afterWrit
             groups[p.id].orEmpty().map { g -> ModifierGroupInput(g.id,g.name,g.minimum.toString(),g.maximum.toString(),
                 options[p.id to g.id].orEmpty().map { ModifierOptionInput(it.id,it.productId,it.posName,it.quantity,it.priceDelta) }) },p.photoId,localMetadata[p.id]?.sellingBasis ?: if(p.type=="composite" && p.id in batchIds) "recipe-batch" else "stock-unit",localMetadata[p.id]?.symbol ?: sourceMetadata[p.id]?.tileSymbol.orEmpty()) }
         val categories=dao.categorySnapshot()
-        val cart=work.document("current") ?: error("Рабочая зона не открыта")
-        val layout=work.document("layout") ?: error("Раскладка не открыта")
-        val book=work.document("orders") ?: error("Журнал заказов не открыт")
+        return WorkspaceCatalog(products,categories,recipeSnapshot(entities,dao.allComponents()))
+    }
+    internal suspend fun readSnapshot(catalog: WorkspaceCatalog,documents: Map<String,WorkspaceDocument>,balances: List<BalanceEntity>): WorkspaceSnapshot {
+        val cart=documents["current"] ?: error("Рабочая зона не открыта")
+        val layout=documents["layout"] ?: error("Раскладка не открыта")
+        val book=documents["orders"] ?: error("Журнал заказов не открыт")
         WorkspaceCodec.registry(book.payload)
         val current=WorkspaceCodec.cart(cart.payload)
         if(current.sessionId.isBlank()) throw CatalogFailure("workspace","Требуется обновление формата заказа")
-        val parked=work.documentsByPrefix("parked:").map {WorkspaceCodec.parked(it.id,it.revision,it.payload)}
+        val parked=documents.values.filter {it.id.startsWith("parked:")}.map {WorkspaceCodec.parked(it.id,it.revision,it.payload)}
             .sortedWith {a,b -> OrderRules.compareLabels(a.cart.details.label,b.cart.details.label).takeIf {it!=0} ?: b.parkedAt.compareTo(a.parkedAt)}
         val owners=listOf(current.sessionId)+parked.map {it.id}
         if(owners.distinct().size!=owners.size) throw CatalogFailure("orderOwner","Заказ имеет двух владельцев")
-        val home=work.document("home") ?: error("Главный экран не открыт")
-        val sourceDefaults=work.document(WebOrderDefaults.KEY)
+        val home=documents["home"] ?: error("Главный экран не открыт")
+        val sourceDefaults=documents[WebOrderDefaults.KEY]
         val imported=sourceDefaults?.let {WebOrderDefaults.read(it.payload,current.sessionId)}
-        WorkspaceSnapshot(products,categories,recipeSnapshot(entities,dao.allComponents()),dao.allBalances().associate { it.productId to it.quantity.toBigDecimal() },
+        return WorkspaceSnapshot(catalog.products,catalog.categories,catalog.graph,balances.associate { it.productId to it.quantity.toBigDecimal() },
             current,cart.revision,
-            LayoutEngine.project(WorkspaceCodec.layout(layout.payload),products,categories.map { it.id }.toSet()+""),layout.revision,parked,book.revision,HomeEngine.project(WorkspaceCodec.home(home.payload),products,categories.map {it.id}),home.revision,SaleRepository(db).unacknowledged(),imported?.discounts.orEmpty().filterKeys {id->current.lines.any {it.id==id && !it.discountEdited}} + current.lines.mapNotNull {line->line.discount?.let {line.id to it}}.toMap(),(if(current.details.deliveryEdited) current.details.deliveryTariff else current.details.deliveryTariff ?: imported?.delivery)?.takeIf {current.details.type=="delivery"},sourceDefaults?.let {WebOrderDefaults.historyCount(it.payload)} ?: 0)
+            LayoutEngine.project(WorkspaceCodec.layout(layout.payload),catalog.products,catalog.categories.map { it.id }.toSet()+""),layout.revision,parked,book.revision,HomeEngine.project(WorkspaceCodec.home(home.payload),catalog.products,catalog.categories.map {it.id}),home.revision,SaleRepository(db).unacknowledged(),imported?.discounts.orEmpty().filterKeys {id->current.lines.any {it.id==id && !it.discountEdited}} + current.lines.mapNotNull {line->line.discount?.let {line.id to it}}.toMap(),(if(current.details.deliveryEdited) current.details.deliveryTariff else current.details.deliveryTariff ?: imported?.delivery)?.takeIf {current.details.type=="delivery"},sourceDefaults?.let {WebOrderDefaults.historyCount(it.payload)} ?: 0)
     }
     private suspend fun repeat(commandId: String, fp: String, legacyFp: String? = null): Boolean {
         val old=dao.result(commandId) ?: return false

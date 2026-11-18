@@ -13,6 +13,9 @@ class ReceivingPostingRepository(private val db: CatalogDatabase,private val clo
         c.validate()
         return db.catalog().result(c.commandId)?.let {
             if(it.fingerprint!=c.fingerprint()) throw CatalogFailure("conflict","Команда уже использована для другого изменения")
+            val saved=PostedReceivingStore(db).all().singleOrNull {r->r.id==it.resultId && r.commandId==c.commandId}
+                ?: throw CatalogFailure("receivingsFormat","Не найден сохранённый приход. Данные не изменены")
+            if(saved.command().fingerprint()!=it.fingerprint) throw CatalogFailure("receivingsFormat","Приход не совпадает с сохранённой командой")
             it.resultId
         }
     }
@@ -40,8 +43,7 @@ class ReceivingPostingRepository(private val db: CatalogDatabase,private val clo
             if(result.hasOverage && !c.overageConfirmed) throw CatalogFailure("overage","Подтвердите превышение заказа")
             // Cost/revision changes must not invalidate a cart whose payment has already started.
             for(line in result.lines.filter {it.actual.toBigDecimal().signum()>0}) SplitPaymentRepository(db).requireProductUnlocked(line.productId)
-            val recordsDoc=db.workspace().document(PostedReceivingCodec.KEY) ?: WorkspaceDocument(PostedReceivingCodec.KEY,0,PostedReceivingCodec.encode(emptyList()))
-            val rows=PostedReceivingCodec.decode(recordsDoc.payload)
+            val rows=PostedReceivingStore(db).all()
             if(rows.any {it.draft.id==d.id || (order!=null && it.draft.order?.id==order.id)}) throw CatalogFailure("conflict","Этот заказ уже принят")
             val now=clock.millis();require(now>=0)
             val id=UUID.randomUUID().toString();val record=PostedReceiving(id,c.commandId,c.actorId,now,c.revision,d,c.overageConfirmed,c.costPolicy,result,shift.actorName,shift.zoneId)
@@ -55,7 +57,7 @@ class ReceivingPostingRepository(private val db: CatalogDatabase,private val clo
                     db.catalog().updateBalance(balance.copy(quantity=l.newStock,revision=Math.addExact(balance.revision,1)));afterWrite?.invoke()
                 }
             }
-            db.workspace().put(recordsDoc.copy(revision=Math.addExact(recordsDoc.revision,1),payload=PostedReceivingCodec.encode(rows+record)));afterWrite?.invoke()
+            PostedReceivingRecordStore(db).append(record) {afterWrite?.invoke()}
             if(order!=null) {
             val received=order.copy(status="received",revision=Math.addExact(order.revision,1),updatedAt=now,receivingId=id,receivedAt=now,receivedBy=c.actorId)
             PurchaseOrderRules.validate(received)

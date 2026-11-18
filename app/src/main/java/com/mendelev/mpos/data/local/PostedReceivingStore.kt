@@ -16,8 +16,12 @@ object PostedReceivingCodec {
             .put("invoice",JSONObject(ReceivingCodec.encode(listOf(ReceivingRecord(r.draft.key,r.draftRevision,r.draft)))))
     })).toString()
     fun decode(raw: String): List<PostedReceiving> {
+        try {return decodeObject(JSONObject(raw))}
+        catch(_:Exception) {throw CatalogFailure("receivingsFormat","Не удалось прочитать историю приходов. Данные не сброшены")}
+    }
+    internal fun decodeObject(j: JSONObject): List<PostedReceiving> {
         try {
-            val j=JSONObject(raw);require(j.get("version") is Number && j.get("version").toString() in setOf("1","2","3","4"))
+            require(j.get("version") is Number && j.get("version").toString() in setOf("1","2","3","4"))
             val version=j.get("version").toString();val a=j.getJSONArray("items")
             return (0 until a.length()).map {i->val r=a.getJSONObject(i)
                 require(r.get("at") is Number && r.get("overageConfirmed") is Boolean)
@@ -38,7 +42,7 @@ object PostedReceivingCodec {
     }
 }
 class PostedReceivingStore(private val db: CatalogDatabase) {
-    suspend fun all(): List<PostedReceiving> = db.workspace().document(PostedReceivingCodec.KEY)?.let {PostedReceivingCodec.decode(it.payload)}.orEmpty()
+    suspend fun all(): List<PostedReceiving> = PostedReceivingRecordStore(db).all()
 }
 interface ReceivingPostingAccess {
     suspend fun history(): List<PostedReceiving>

@@ -2,6 +2,7 @@ package com.mendelev.mpos.telegram
 
 import android.content.Context
 import android.util.AtomicFile
+import androidx.room.withTransaction
 import com.mendelev.mpos.core.access.Administration
 import com.mendelev.mpos.data.local.*
 import com.mendelev.mpos.domain.shift.ShiftSummary
@@ -62,7 +63,7 @@ class TelegramRuntime private constructor(private val context: Context) {
         val db=CatalogDatabase.get(context)
         val key="$dataset:${db.workspace().documentRevision(InventoryCodec.KEY)}"
         if(inventoryCacheKey!=key) {
-            inventoryCache=db.workspace().document(InventoryCodec.KEY)?.let {InventoryCodec.decode(it.payload).history}.orEmpty()
+            inventoryCache=InventoryRecordStore(db).state().document.history
             inventoryCacheKey=key
         }
         for(record in inventoryCache.filter {!it.cancelled && it.at>=since}) {
@@ -72,7 +73,7 @@ class TelegramRuntime private constructor(private val context: Context) {
             var complete=true
             for((index,text) in pages.withIndex()) {
                 guard()
-                val result=delivery.send("$reportKey:$index",s) {guard();TelegramMessage(text)}
+                val result=delivery.send("$reportKey:$index",s,beforeSend=::guard) {guard();TelegramMessage(text)}
                 if(!result.sent) {complete=false;break}
             }
             if(complete) journal.put(reportKey,"sent")
@@ -108,7 +109,7 @@ class TelegramRuntime private constructor(private val context: Context) {
                 var complete=true
                 for((batch,range) in TtnPages.batches(image.pages).withIndex()) {
                     guard()
-                    val result=delivery.send("$key:batch:$batch",s) {
+                    val result=delivery.send("$key:batch:$batch",s,beforeSend=::guard) {
                         guard()
                         val attachments=range.map {page->TelegramAttachment("ttn-${page+1}.png","image/png",image.render(page))}
                         guard()
@@ -140,25 +141,31 @@ class TelegramRuntime private constructor(private val context: Context) {
         launch {
             val s=settingsStore().read()
             if(!s.enabled || s.botToken.isBlank()) return@launch
+            val dataset=com.mendelev.mpos.data.recovery.AppDataset.paths(context).id
+            fun guard() {check(com.mendelev.mpos.data.recovery.AppDataset.runtime.blocking.value==null && com.mendelev.mpos.data.recovery.AppDataset.paths(context).id==dataset && settingsStore().read()==s) {"Данные или настройки изменились"}}
+            guard()
             val results=mutableListOf<String>()
             if(s.chatId.isNotBlank() && (if(closed) s.shiftClosed else s.shiftOpened)) {
                 try {
                     val db=CatalogDatabase.get(context)
-                    val result=delivery.send("shift:${if(closed) "closed" else "opened"}:$id:${destination(s)}",s) {
+                    val result=delivery.send("shift:${if(closed) "closed" else "opened"}:$id:${destination(s)}",s,beforeSend=::guard) {
                         if(closed) {
-                            val summary=runBlocking {ShiftRepository(db).dashboard().summaries.single {it.shift.id==id}}
+                            val summary=ShiftRepository(db).dashboard().summaries.single {it.shift.id==id}
                             shiftMessage(summary)
                         } else {
-                            val shift=runBlocking {db.shifts().shift(id)} ?: error("Не найдена смена")
-                            val number=com.mendelev.mpos.domain.shift.ShiftDashboardRules.numbers(runBlocking {db.shifts().sequence()}).getValue(id)
+                            val (shift,number)=db.withTransaction {
+                                val shift=db.shifts().shift(id) ?: error("Не найдена смена")
+                                shift to ShiftReadIndex(db).numbers(listOf(id)).getValue(id)
+                            }
                             TelegramMessage(TelegramMessages.opened(shift.actorName,com.mendelev.mpos.print.PrintDocuments.date(shift.openedAt),number))
                         }
                     }
                     if(!result.skipped) results+="Рабочая группа: ${result.message}"
-                } catch(e:Exception) {results+="Рабочая группа: ${TelegramFailure.safe(e)}"}
+                } catch(e:CancellationException) {throw e}
+                catch(e:Exception) {results+="Рабочая группа: ${TelegramFailure.safe(e)}"}
             }
             // A group failure or disabled group notification must never suppress owner jobs.
-            try {results+=ownerReports(s,id,closed)} catch(_:Exception) {results+="Не удалось подготовить статистику владельцу"}
+            try {results+=ownerReports(s,id,closed)} catch(e:CancellationException) {throw e} catch(_:Exception) {results+="Не удалось подготовить статистику владельцу"}
             if(results.isNotEmpty()) mutable.value=results.joinToString(" · ")
         }
     }
@@ -174,11 +181,11 @@ class TelegramRuntime private constructor(private val context: Context) {
             val dataset=com.mendelev.mpos.data.recovery.AppDataset.paths(context).id
             val suffix=":$dataset:${destination(recipient)}"
             val results=mutableListOf<String>()
-            fun guard() {check(com.mendelev.mpos.data.recovery.AppDataset.runtime.blocking.value==null && com.mendelev.mpos.data.recovery.AppDataset.paths(context).id==dataset) {"Рабочие данные изменились"}}
-            fun send(kind: OwnerStatsKind,key: String,completed: OwnerReportPeriod?=null) {
+            fun guard() {check(com.mendelev.mpos.data.recovery.AppDataset.runtime.blocking.value==null && com.mendelev.mpos.data.recovery.AppDataset.paths(context).id==dataset && settingsStore().read()==s) {"Рабочие данные изменились"}}
+            suspend fun send(kind: OwnerStatsKind,key: String,completed: OwnerReportPeriod?=null) {
                 guard()
-                val result=delivery.send(key,recipient) {
-                    val value=runBlocking {db.ownerPanorama(id,kind,completed)}
+                val result=delivery.send(key,recipient,beforeSend=::guard) {
+                    val value=db.ownerPanorama(id,kind,completed)
                     guard();OwnerPanoramaDelivery.message(context,value)
                 }
                 if(!result.sent && result.skipped) results+="${OwnerPanoramaDelivery.label(kind)}: проверьте результат предыдущей отправки в Telegram"

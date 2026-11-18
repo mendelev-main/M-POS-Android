@@ -28,15 +28,18 @@ import java.time.format.DateTimeFormatter
 private fun date(raw: String)=LocalDate.parse(raw).format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
 private fun money(minor: Long?)=minor?.let(com.mendelev.mpos.domain.shift.ShiftRules::money) ?: "Оценка вне диапазона"
 @Composable private fun Caption(text: String)=Text(text,fontSize=13.sp,lineHeight=19.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-@Composable private fun InventoryCard(content: @Composable ColumnScope.()->Unit) {
-    Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(20.dp),border=BorderStroke(1.dp,MaterialTheme.colorScheme.outline)) {
-        Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp),content=content)
+@Composable internal fun InventoryCard(modifier: Modifier=Modifier,content: @Composable ColumnScope.()->Unit) {
+    Surface(modifier.fillMaxWidth(),shape=RoundedCornerShape(20.dp),border=BorderStroke(1.dp,MaterialTheme.colorScheme.outline),color=MaterialTheme.colorScheme.surface) {
+        Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp),content=content)
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable fun InventoryScreen(model: InventoryViewModel,onBack: ()->Unit,onWork: ()->Unit={},work: Boolean=false,onPause: ()->Unit=onBack,history: Boolean=false,onHistory: ()->Unit={}) {
     val administration by com.mendelev.mpos.core.access.Administration.session.state.collectAsStateWithLifecycle()
+    val page=InventoryEntryRules.allowed(when {work->InventoryPage.COUNT;history->InventoryPage.HISTORY;else->InventoryPage.CONFIGURATION},administration.active)
+    val showWork=page==InventoryPage.COUNT
+    val showHistory=page==InventoryPage.HISTORY
     val ui by model.state.collectAsStateWithLifecycle()
     val locked=ui.pending || ui.unresolved!=null
     var correction by rememberSaveable(administration.generation) {mutableStateOf<String?>(null)}
@@ -47,30 +50,29 @@ private fun money(minor: Long?)=minor?.let(com.mendelev.mpos.domain.shift.ShiftR
     var cancel by rememberSaveable(administration.generation) {mutableStateOf(false)}
     var discard by rememberSaveable(administration.generation) {mutableStateOf(false)}
     var starting by rememberSaveable(administration.generation) {mutableStateOf(false)}
-    var query by rememberSaveable {mutableStateOf("")}
-    var category by rememberSaveable {mutableStateOf("")}
-    var recordId by rememberSaveable {mutableStateOf<String?>(null)}
-    val close: ()->Unit={if(!locked) {if(work) model.flushInline(onPause) else if(ui.dirty) discard=true else onBack()}}
+    var recordId by rememberSaveable(administration.generation) {mutableStateOf<String?>(null)}
+    val close: ()->Unit={if(!locked || ui.autosaving) {if(showWork) model.flushInline(onPause) else if(ui.configurationSaving) model.flushConfiguration(onBack) else if(ui.dirty) discard=true else onBack()}}
     BackHandler(onBack=close)
-    LaunchedEffect(model,work,history,administration.generation) {model.refresh()}
+    LaunchedEffect(model,showWork,showHistory,administration.generation) {model.refresh()}
     LaunchedEffect(starting,ui.pending,ui.snapshot?.document?.draft?.id) {
         if(starting && !ui.pending && ui.snapshot?.document?.draft!=null) {starting=false;onWork()}
         else if(starting && !ui.pending && ui.message!=null) starting=false
     }
     LaunchedEffect(ui.closedId,ui.pending) {
-        if(ui.closedId!=null && !ui.pending) {val wasCancelled=cancel;model.consumeClosed();summary=false;cancel=false;if(work) {if(wasCancelled) onBack() else onPause()}}
+        if(ui.closedId!=null && !ui.pending) {val wasCancelled=cancel;model.consumeClosed();summary=false;cancel=false;if(showWork) {if(wasCancelled) onBack() else onPause()}}
     }
     val s=ui.snapshot;val form=ui.form ?: s?.document?.config;val draft=s?.document?.draft
     Column(Modifier.fillMaxSize().safeDrawingPadding().testTag("inventoryScreen")) {
         MposAppBar("Инвентаризация",navigationEnabled=!(locked && !ui.autosaving)) {}
         Column(Modifier.padding(22.dp).weight(1f),verticalArrangement=Arrangement.spacedBy(16.dp)) {
             FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                if(!work) InventoryControl("Назад",close,Modifier.testTag("inventoryBack"),!locked,height=44.dp)
+                if(!showWork) InventoryControl("Назад",close,Modifier.testTag("inventoryBack"),!locked || ui.autosaving,height=44.dp,radius=14.dp)
                 Column(Modifier.weight(1f).widthIn(min=240.dp)) {
-                    Text(if(work && draft?.type=="adhoc") "Внеплановая инвентаризация" else "Инвентаризация",fontSize=22.sp,fontWeight=FontWeight.ExtraBold)
-                    if(work && draft!=null) Text("Зафиксировано: ${draft.counts.count {it.fixed!=null}} из ${draft.products.size}",Modifier.testTag("inventoryActive"),fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(if(showWork && draft?.type=="adhoc") "Внеплановая инвентаризация" else "Инвентаризация",fontSize=22.sp,fontWeight=FontWeight.ExtraBold)
+                    if(showWork && draft!=null) Text("Зафиксировано: ${draft.counts.count {it.fixed!=null}} из ${draft.products.size}",Modifier.testTag("inventoryActive"),fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if(work && draft!=null) Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                if(!showWork && !showHistory) InventoryControl("История",onHistory,enabled=!locked && !ui.configurationSaving,kind=PosControl.Outline,height=44.dp,radius=14.dp,icon="history")
+                if(showWork && draft!=null) Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     InventoryControl("Продолжить позже",{model.flushInline(onPause)},Modifier.testTag("inventoryPause"),!locked,PosControl.Warning,44.dp,radius=16.dp,fontSize=13f)
                     InventoryControl("Завершить инвентаризацию",{if(InventoryClosingRules.summary(draft).remaining==0) summary=true else model.explainIncomplete()},Modifier.testTag("inventoryComplete"),!locked && ui.canEdit,PosControl.Cash,44.dp,radius=16.dp,fontSize=13f)
                     if(ui.canEdit) InventoryControl("",{cancel=true},Modifier.size(44.dp).testTag("inventoryCancel"),!locked,PosControl.Close,44.dp,radius=16.dp,icon="close")
@@ -78,52 +80,17 @@ private fun money(minor: Long?)=minor?.let(com.mendelev.mpos.domain.shift.ShiftR
             }
             if(ui.message!=null && ui.message!="Изменение инвентаризации сохранено") Text(ui.message!!,color=MaterialTheme.colorScheme.error,fontSize=13.sp)
             if(ui.unresolved!=null && !ui.pending) MposButton("Проверить результат",model::retry,Modifier.testTag("inventoryRetry"),!ui.pending)
+            if(ui.blocked && !ui.pending && ui.unresolved==null && s!=null) MposButton("Повторить чтение",model::refresh,style=ActionStyle.Secondary)
             if(s==null || form==null) {if(ui.pending) CircularProgressIndicator() else MposButton("Повторить",model::refresh)}
-            else if(work) {
+            else if(showWork) {
                 if(draft==null) Caption("Нет активной инвентаризации.") else {
                     InventoryWork(ui,model,{id,actual->correction=id;correctedRaw=actual;correctedExpected=actual},Modifier.weight(1f))
 
                 }
-            } else LazyColumn(Modifier.weight(1f).testTag("inventorySettingsList"),verticalArrangement=Arrangement.spacedBy(16.dp)) {
-                if(!history) {
-                    item {
-                        InventoryCard {
-                            Text("График",fontSize=17.sp,fontWeight=FontWeight.ExtraBold)
-                            val schedule=InventorySchedule.describe(form,LocalDate.parse(s.today))
-                            Caption(schedule.description)
-                            Text("Следующая инвентаризация: ${schedule.next?.let {date(it.toString())} ?: "—"}",fontSize=15.sp,fontWeight=FontWeight.ExtraBold)
-                            Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                                listOf("weekly" to "Раз в неделю","monthly" to "Раз в месяц","quarterly" to "Раз в квартал").forEach {(key,label)->
-                                    InventoryControl(label,{model.change {it.copy(frequency=key)}},Modifier.weight(1f).testTag("inventoryFrequency:$key"),!locked && administration.active,if(form.frequency==key) PosControl.Cash else PosControl.Secondary,46.dp,fontSize=13f)
-                                }
-                            }
-                            InventoryControl(if(draft==null) "Внеплановая инвентаризация" else "Продолжить инвентаризацию",{
-                                if(draft!=null) onWork() else {starting=true;model.startConfigured("adhoc")}
-                            },Modifier.fillMaxWidth().testTag("inventoryStart"),!locked && ui.canEdit,PosControl.Secondary,46.dp)
-                            if(draft==null && InventoryRules.due(s.document.config,LocalDate.parse(s.today))) InventoryControl("Начать плановую инвентаризацию",{starting=true;model.startConfigured("scheduled")},Modifier.fillMaxWidth().testTag("inventoryScheduled"),!locked && ui.canEdit,PosControl.Cash)
-                        }
-                    }
-                    item {
-                        InventoryCard {
-                            Text("Товары для инвентаризации",fontSize=17.sp,fontWeight=FontWeight.ExtraBold)
-                            Caption("Выберите товары, которые нужно пересчитывать. Товары с остатком ∞ исключены.")
-                            MposField(query,{query=it},"Поиск товара",Modifier.testTag("inventorySearch"),!locked)
-                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                (listOf("")+s.products.map {it.category}.distinct().sorted()).forEach {c->InventoryControl(c.ifBlank {"Все"},{category=c},enabled=!locked,kind=if(category==c) PosControl.Cash else PosControl.Outline,height=38.dp,fontSize=12f)}
-                            }
-                            val rows=s.products.filter {(category.isEmpty() || it.category==category) && CatalogRules.key(it.name).contains(CatalogRules.key(query))}.sortedBy {CatalogRules.key(it.name)}
-                            if(rows.isEmpty()) Caption(if(s.products.isEmpty()) "Нет товаров с учётом остатков" else "Товары не найдены")
-                            rows.forEach {p->
-                                Row(Modifier.fillMaxWidth().clickable(enabled=!locked && administration.active) {model.change {it.copy(productIds=if(p.id in it.productIds) it.productIds-p.id else it.productIds+p.id)}}.padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                                    Checkbox(p.id in form.productIds,{v->model.change {it.copy(productIds=if(v) it.productIds+p.id else it.productIds-p.id)}},enabled=!locked && administration.active,modifier=Modifier.testTag("inventoryProduct:${p.id}"))
-                                    Column {Text(p.name,fontSize=14.sp,fontWeight=FontWeight.Bold);Caption("Остаток: ${p.stock} ${unitLabel(p.unit)}")}
-                                }
-                            }
-                            (form.productIds-s.products.map {it.id}.toSet()).forEach {id->MposButton("Убрать недоступный товар",{model.change {it.copy(productIds=it.productIds-id)}},enabled=!locked && administration.active,style=ActionStyle.Secondary)}
-                            InventoryControl("Сохранить настройки",model::save,Modifier.fillMaxWidth().testTag("inventorySave"),!locked && administration.active,PosControl.Cash,46.dp)
-                        }
-                    }
-                }
+            } else if(!showHistory) InventorySettingsPanel(ui,model,{
+                if(draft!=null) model.flushConfiguration(onWork) else {starting=true;model.startConfigured("adhoc")}
+            },Modifier.weight(1f))
+            else LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(18.dp)) {
                 item {
                     InventoryCard {
                         Text("История",fontSize=17.sp,fontWeight=FontWeight.ExtraBold)
@@ -171,12 +138,12 @@ private fun money(minor: Long?)=minor?.let(com.mendelev.mpos.domain.shift.ShiftR
             MposButton("Да, отменить",{model.finish(true)},Modifier.weight(1f).testTag("inventoryFinishConfirm"),!locked && ui.canEdit,ActionStyle.Danger)
         }
     }
-    if(discard) MposDialog("Закрыть без сохранения?",{discard=false},!locked) {
+    if(discard && !showWork) MposDialog("Закрыть без сохранения?",{discard=false},!locked) {
         Caption("Изменения настроек ещё не сохранены.")
         MposButton("Продолжить редактирование",{discard=false},style=ActionStyle.Secondary)
         MposButton("Закрыть без сохранения",{model.discard();discard=false;onBack()},Modifier.testTag("inventoryDiscard"),style=ActionStyle.Danger)
     }
-    s?.document?.history?.find {it.id==recordId}?.let {r->MposDialog(if(r.cancelled) "Инвентаризация отменена" else "Сводка инвентаризации",{recordId=null},wide=true) {Text((if(r.cancelled) "Отменена" else "Завершена")+" · "+date(r.date),Modifier.testTag("inventoryRecordStatus"));InventorySummaryContent(r.draft)}}
+    if(!showWork && administration.active) s?.document?.history?.find {it.id==recordId}?.let {r->MposDialog(if(r.cancelled) "Инвентаризация отменена" else "Сводка инвентаризации",{recordId=null},wide=true) {Text((if(r.cancelled) "Отменена" else "Завершена")+" · "+date(r.date),Modifier.testTag("inventoryRecordStatus"));InventorySummaryContent(r.draft)}}
 }
 
 @Composable private fun InventoryWork(ui: InventoryUi,model: InventoryViewModel,onCorrect: (String,String)->Unit,modifier: Modifier) {

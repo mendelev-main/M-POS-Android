@@ -101,3 +101,5 @@ Visual checkpoint завершён на develop:3e11c33/run40461096340 success.8
 
 
 2026-11-10: по уточнению владельца убран внутренний pencil из folder modal. В editing отдельная кнопка Открыть в top-right folder tile сохраняет editingState; тело плитки открывает настройки. docs/FOLDERS-HISTORY-UI.md обновлён. Только UI, формат/права/данные прежние.
+
+2026-11-16 A07/WC01–WC06 implemented locally: [dependency matrix и bounded observation cache](../../docs/A07-WORKSPACE-OBSERVATION.md). Каталог переиспользуется для cart/balances/layout, recipe/modifier tables включены явно; metadata payload equality/cancellation/dataset scope. Финансовые команды используют свежий snapshot(), schema10/backup прежние. Evidence — harness/build-log.md; без UI/remote CI acceptance.

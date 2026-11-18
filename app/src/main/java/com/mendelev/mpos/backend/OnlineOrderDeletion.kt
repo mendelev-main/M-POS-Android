@@ -7,10 +7,9 @@ import com.mendelev.mpos.core.access.Administration
 internal class OnlineOrderDeletion(private val transport: OnlineOrderTransport=OnlineOrderTransport(),
     private val session: AdminSession=Administration.session) {
     suspend fun delete(settings: BackendSettings,id: String,generation: Long,
-        before: suspend ()->Unit={},after: suspend ()->Unit={})=session.authorized {
-        check(session.state.value.generation==generation) {"Сессия администратора завершена. Откройте заказ заново"}
+        before: suspend ()->Unit={},after: suspend ()->Unit={})=session.remoteAuthorized(generation) {
         before()
         transport.cancelSilently(settings,id)
-        after()
+        session.authorized(com.mendelev.mpos.core.access.AdminAuthorization(session,generation)) {after()}
     }
 }

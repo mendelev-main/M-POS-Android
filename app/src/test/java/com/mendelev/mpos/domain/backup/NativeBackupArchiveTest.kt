@@ -27,11 +27,20 @@ class NativeBackupArchiveTest {
             assertFalse(entries(archive).getValue("manifest.json").decodeToString().contains("${dir.absolutePath}"))
         } finally {dir.deleteRecursively()}
     }
+    @Test fun explicitlySupportedLegacySchemaRoundtripsWithoutChangingArchiveFormat() {
+        val dir=directory()
+        try {
+            val archive=fixture(dir);val base=entries(archive)
+            base["manifest.json"]=base.getValue("manifest.json").decodeToString().replace("\"schema\":10","\"schema\":9").toByteArray()
+            val restored=NativeBackupArchive.read(zip(base).inputStream(),File(dir,"old").apply {mkdir()})
+            assertEquals(9,restored.schemaVersion);assertEquals(1,NativeBackupArchive.FORMAT_VERSION)
+        } finally {dir.deleteRecursively()}
+    }
     @Test fun versionDuplicateKeysAndUnknownManifestFieldsRefused() {
         val dir=directory()
         try {
             val base=entries(fixture(dir));val raw=base.getValue("manifest.json").decodeToString()
-            for(text in listOf(raw.replace("\"version\":1","\"version\":2"),raw.replace("\"schema\":9","\"schema\":10"),raw.replace("\"format\":","\"version\":1,\"format\":"),raw.replace("\"format\":","\"unknown\":0,\"format\":"))) {
+            for(text in listOf(raw.replace("\"version\":1","\"version\":2"),raw.replace("\"schema\":10","\"schema\":11"),raw.replace("\"format\":","\"version\":1,\"format\":"),raw.replace("\"format\":","\"unknown\":0,\"format\":"))) {
                 val data=LinkedHashMap(base).apply {put("manifest.json",text.toByteArray())};val target=Files.createTempDirectory(dir.toPath(),"read").toFile()
                 reject {NativeBackupArchive.read(zip(data).inputStream(),target)}
             }

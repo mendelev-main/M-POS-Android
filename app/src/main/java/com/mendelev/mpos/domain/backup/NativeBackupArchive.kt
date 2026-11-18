@@ -8,10 +8,11 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /** Native format is distinct from Web JSON and Room's schema version. Hashes detect corruption, not authorship. */
-class NativeBackupFiles(val database: File,val photos: Map<String,File>,val createdAt: Long)
+class NativeBackupFiles(val database: File,val photos: Map<String,File>,val createdAt: Long,val schemaVersion: Int=NativeBackupArchive.SCHEMA_VERSION)
 object NativeBackupArchive {
     const val FORMAT_VERSION=1
-    const val SCHEMA_VERSION=9
+    const val SCHEMA_VERSION=10
+    val SUPPORTED_SCHEMAS=setOf(9,10)
     const val MAX_DATABASE=256L*1024*1024
     const val MAX_TOTAL=512L*1024*1024
     const val MAX_PHOTO=600_000L
@@ -25,7 +26,7 @@ object NativeBackupArchive {
         digest.digest().joinToString("") {"%02x".format(it)}
     }
     fun write(output: File,files: NativeBackupFiles,check: ()->Unit={}) {
-        if(files.photos.size>5000 || files.createdAt<0) backupBad("limit")
+        if(files.photos.size>5000 || files.createdAt<0 || files.schemaVersion !in SUPPORTED_SCHEMAS) backupBad("limit")
         val sources=linkedMapOf("database.sqlite" to files.database)
         files.photos.toSortedMap().forEach {(id,file)->if(!photoId.matches(id)) backupBad("photo");sources["photos/$id"]=file}
         val entries=sources.map {(name,file)->
@@ -35,7 +36,7 @@ object NativeBackupArchive {
         }
         if(entries.sumOf {it.size}>MAX_TOTAL) backupBad("limit")
         val rows=entries.joinToString(",") {"{\"name\":\"${it.name}\",\"size\":${it.size},\"sha256\":\"${it.hash}\"}"}
-        val manifest="{\"format\":\"mpos-native\",\"version\":$FORMAT_VERSION,\"schema\":$SCHEMA_VERSION,\"createdAt\":${files.createdAt},\"entries\":[$rows]}".toByteArray(Charsets.UTF_8)
+        val manifest="{\"format\":\"mpos-native\",\"version\":$FORMAT_VERSION,\"schema\":${files.schemaVersion},\"createdAt\":${files.createdAt},\"entries\":[$rows]}".toByteArray(Charsets.UTF_8)
         if(manifest.size>MAX_MANIFEST) backupBad("limit")
         FileOutputStream(output).use {raw->
             // finish without closing raw before fsync.
@@ -65,7 +66,7 @@ object NativeBackupArchive {
             fun string(j: BackupJson?)=(j as? BackupJson.Str)?.value ?: backupBad()
             fun long(j: BackupJson?)=(j as? BackupJson.Num)?.raw?.toLongOrNull() ?: backupBad()
             if(string(root.fields["format"])!="mpos-native") backupBad("version")
-            if(long(root.fields["version"])!=FORMAT_VERSION.toLong() || long(root.fields["schema"])!=SCHEMA_VERSION.toLong()) backupBad("version")
+            if(long(root.fields["version"])!=FORMAT_VERSION.toLong() || long(root.fields["schema"]) !in SUPPORTED_SCHEMAS.map {it.toLong()}) backupBad("version")
             val createdAt=long(root.fields["createdAt"]);if(createdAt<0) backupBad()
             val records=(root.fields["entries"] as? BackupJson.Arr)?.values ?: backupBad()
             if(records.size !in 1..5001) backupBad("limit")
@@ -93,7 +94,7 @@ object NativeBackupArchive {
                 if(e.name!="database.sqlite") photos[e.name.removePrefix("photos/")]=file
             }
             if(seen!=expected.keys) backupBad()
-            return NativeBackupFiles(File(directory,"database.sqlite"),photos,createdAt)
+            return NativeBackupFiles(File(directory,"database.sqlite"),photos,createdAt,long(root.fields["schema"]).toInt())
         }
     }
     private fun copy(input: InputStream,out: OutputStream,max: Long,check: ()->Unit): Long {

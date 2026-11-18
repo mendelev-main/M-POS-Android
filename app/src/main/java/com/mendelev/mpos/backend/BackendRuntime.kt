@@ -27,10 +27,9 @@ class BackendRuntime private constructor(private val context: Context) {
     private val statusState=MutableStateFlow("Backend не настроен");val status=statusState.asStateFlow()
     private val busyState=MutableStateFlow(false);val busy=busyState.asStateFlow()
     private val demandState=MutableStateFlow(false);val overloaded=demandState.asStateFlow()
-    private val publication=BackendPublication(context)
-    private var lastInventorySignature: String?=null
-    private var lastHeartbeat=0L
-    private val settings get()=BackendAccess(context,0).store
+    private val deliverySchedules=BackendDeliverySchedules()
+    private val publication=BackendPublication(context,availabilityStarted={deliverySchedules.forSettings(it).availability.begin()})
+    private val settings=BackendAccess(context,0).store
     private fun usable(s: BackendSettings)=s.url.isNotBlank() && s.datasetId==AppDataset.paths(context).id && AppDataset.runtime.blocking.value==null
     private fun current(expected: BackendSettings): BackendSettings {
         check(expected.url.isNotBlank()) {"Сначала сохраните подключение в настройках backend"}
@@ -43,81 +42,98 @@ class BackendRuntime private constructor(private val context: Context) {
         if(inboxState.value.map {it.toString()}!=filtered.map {it.toString()}) inboxState.value=filtered
     }
     /** Called from repeatOnLifecycle(STARTED); leaving the foreground cancels SSE and retries. */
-    suspend fun foreground(): Unit=coroutineScope {
-        val configurations=MutableStateFlow<BackendSettings?>(null)
-        launch(Dispatchers.IO) {while(isActive) {
-            try {val s=settings.read();connectionState.value=s.takeIf {usable(it)}?.let {it.target()+":"+it.datasetId};configurations.value=s.takeIf {usable(it) && it.receiveOrders}}
-            catch(_:Exception) {configurations.value=null;connectionState.value=null;statusState.value="Не удалось прочитать подключение backend"}
-            delay(2000)
-        }}
-        launch(Dispatchers.IO) {configurations.collectLatest {s->
-            inboxState.value=emptyList();recordState.value=emptyList()
-            if(s==null) return@collectLatest
-            val repo=OnlineOrderRepository(CatalogDatabase.get(context))
-            try {
-                recordState.value=repo.records().filter {it.target==s.target()}
-                val known=inbox(s).read().mapNotNull {repo.record(OnlineOrderCodec.session(s.target(),it.getString("id")))?.orderId}.toSet()
-                showInbox(inbox(s).merge(emptyList(),known+recordState.value.map {it.orderId}.toSet()))
+    suspend fun foreground(): Unit=withContext(Dispatchers.IO) {
+        backendConfigurations(settings.refreshState(),AppDataset.runtime.blocking.map {it!=null},AppDataset.paths(context).id).collectLatest {s->
+            connectionState.value=s?.let {it.target()+":"+it.datasetId}
+            synchronized(projection) {inboxState.value=emptyList();recordState.value=emptyList()}
+            if(s==null) {statusState.value="Backend не настроен или временно недоступен";return@collectLatest}
+            coroutineScope {
+                val inventory=MutableStateFlow<String?>(null)
+                if(s.receiveOrders) {
+                    launch {listen(s)}
+                    launch {OnlineAvailabilityChanges(CatalogDatabase.get(context)).observe().collect {inventory.value=it;if(it==null) statusState.value="Не удалось прочитать остатки для сайта; проверка будет повторена"}}
+                }
+                launch {poll(s,inventory)}
+                awaitCancellation()
             }
-            catch(_:Exception) {statusState.value="Не удалось прочитать события. Перезапись остановлена";return@collectLatest}
+        }
+    }
+    private suspend fun listen(s: BackendSettings) {
+        val job=currentCoroutineContext()[Job]!!
+        val repo=OnlineOrderRepository(CatalogDatabase.get(context))
+        var bootstrapFailures=0
+        while(currentCoroutineContext().isActive) {
+            try {
+                val records=repo.activeRecords(s.target())
+                val stored=inbox(s).read()
+                val known=stored.mapNotNull {repo.record(OnlineOrderCodec.session(s.target(),it.getString("id")))?.orderId}.toSet()
+                synchronized(projection) {job.ensureActive();current(s);recordState.value=records;showInbox(inbox(s).merge(emptyList(),known+records.map {it.orderId}.toSet()))}
+                break
+            } catch(e:CancellationException) {throw e}
+            catch(_:Exception) {
+                statusState.value="Не удалось прочитать события. Перезапись остановлена; проверка будет повторена"
+                delay(minOf(60_000L,5000L shl minOf(bootstrapFailures++,4)))
+            }
+        }
             var attempt=0
-            while(isActive) {
-                var retry=0L
+            while(currentCoroutineContext().isActive) {
+                var retry=0L;var status: Int?=null
                 try {
                     current(s)
                     statusState.value="Подключаем канал заказов…"
                     OrderStream().read(s) {event->
-                        current(s)
+                        job.ensureActive();current(s)
                         event.retryMillis?.let {retry=it}
                         if(event.type=="sleeping") statusState.value="Сайт в режиме сна; подключение повторится по расписанию сервера"
                         if(event.type=="ready") {attempt=0;statusState.value="Канал заказов подключён"}
                         OrderEvents.orders(event)?.let {rows->
-                            val records=runBlocking {repo.records().filter {it.target==s.target()}}
-                            val known=runBlocking {(rows+inbox(s).read()).mapNotNull {row->repo.record(OnlineOrderCodec.session(s.target(),row.getString("id")))?.orderId}.toSet()}
-                            recordState.value=records
+                            val records=repo.activeRecords(s.target())
+                            val known=(rows+inbox(s).read()).mapNotNull {row->repo.record(OnlineOrderCodec.session(s.target(),row.getString("id")))?.orderId}.toSet()
+                            job.ensureActive();current(s)
                             rows.forEach {it.put("_mposTarget",s.target()).put("_mposDataset",s.datasetId)}
-                            synchronized(projection) {showInbox(inbox(s).merge(rows,records.map {it.orderId}.toSet()+known))}
+                            synchronized(projection) {job.ensureActive();current(s);recordState.value=records;showInbox(inbox(s).merge(rows,records.map {it.orderId}.toSet()+known))}
                             attempt=0;statusState.value="Канал заказов подключён"
                         }
                     }
                 } catch(e:CancellationException) {throw e}
-                catch(e:BackendFailure) {statusState.value=e.message ?: "Нет связи с backend";if(e.status in listOf(401,403)) retry=60_000}
+                catch(e:BackendFailure) {statusState.value=e.message ?: "Нет связи с backend";status=e.status}
                 catch(_:Exception) {statusState.value="Не удалось сохранить или прочитать события. Повтор после восстановления связи"}
-                val backoff=minOf(60_000L,1000L shl minOf(attempt++,6))+Random.nextLong(500)
-                delay(maxOf(retry,backoff))
+                delay(backendStreamDelay(attempt++,retry,status,Random.nextLong(500)))
             }
-        }}
-        launch(Dispatchers.IO) {
-            var nextAttempt=0L;var revision=-1L;var failures=0
-            var nextLoyaltyAttempt=0L;var loyaltyFailures=0;var nextTelegramAttempt=0L
-            while(isActive) {
-                try {
-                    val s=settings.read()
-                    if(s.revision!=revision) {revision=s.revision;nextAttempt=0;failures=0;nextLoyaltyAttempt=0;loyaltyFailures=0}
-                    if(usable(s) && System.currentTimeMillis()>=nextAttempt) {
-                        try {recover(s);failures=0;nextAttempt=System.currentTimeMillis()+5000}
-                        catch(e:CancellationException) {throw e}
-                        catch(e:Exception) {
-                            val wait=if(e is BackendFailure && e.status in listOf(401,403,429)) 60_000L else minOf(60_000L,5000L shl minOf(failures++,4))
-                            nextAttempt=System.currentTimeMillis()+wait
-                            statusState.value=if(e is BackendFailure) e.message.orEmpty() else "Подтверждения заказов ожидают связи с backend"
-                        }
-                    }
-                    if(usable(s) && System.currentTimeMillis()>=nextTelegramAttempt) {
-                        try {com.mendelev.mpos.telegram.TelegramRuntime.get(context).syncOnline(s);nextTelegramAttempt=System.currentTimeMillis()+5000}
-                        catch(e:CancellationException) {throw e}
-                        catch(_:Exception) {nextTelegramAttempt=System.currentTimeMillis()+30000}
-                    }
-                    if(usable(s) && System.currentTimeMillis()>=nextLoyaltyAttempt) {
-                        try {LoyaltyDelivery.sync(context,s);loyaltyFailures=0;nextLoyaltyAttempt=System.currentTimeMillis()+5000}
-                        catch(e:CancellationException) {throw e}
-                        catch(_:Exception) {nextLoyaltyAttempt=System.currentTimeMillis()+minOf(60_000L,5000L shl minOf(loyaltyFailures++,4))}
-                    }
-                } catch(e:CancellationException) {throw e} catch(_:Exception) {statusState.value="Не удалось прочитать подключение backend"}
-                delay(2000)
+    }
+    private suspend fun poll(s: BackendSettings,inventory: StateFlow<String?>) {
+        val recovery=BackendRetry();val telegram=BackendRetry();val loyalty=BackendRetry()
+        val session=deliverySchedules.forSettings(s);val heartbeat=session.heartbeat;val availability=session.availability
+        var recovered=false
+        while(currentCoroutineContext().isActive) {
+            if(recovery.due(System.currentTimeMillis())) {
+                try {recover(s);recovered=true;recovery.success(System.currentTimeMillis())}
+                catch(e:CancellationException) {throw e}
+                catch(e:Exception) {recovered=false;recovery.failure(System.currentTimeMillis(),(e as? BackendFailure)?.status);statusState.value=if(e is BackendFailure) e.message.orEmpty() else "Подтверждения заказов ожидают связи с backend"}
             }
+            if(telegram.due(System.currentTimeMillis())) {
+                try {com.mendelev.mpos.telegram.TelegramRuntime.get(context).syncOnline(s);telegram.success(System.currentTimeMillis())}
+                catch(e:CancellationException) {throw e}
+                catch(_:Exception) {telegram.postpone(System.currentTimeMillis(),30_000)}
+            }
+            if(loyalty.due(System.currentTimeMillis())) {
+                try {LoyaltyDelivery.sync(context,s);loyalty.success(System.currentTimeMillis())}
+                catch(e:CancellationException) {throw e}
+                catch(_:Exception) {loyalty.failure(System.currentTimeMillis())}
+            }
+            val token=inventory.value
+            if(s.receiveOrders && availability.due(token,System.currentTimeMillis())) {
+                try {operation.withLock {val sent=publication.availability(current(s),emptyList());currentCoroutineContext().ensureActive();current(s);availability.success(sent,System.currentTimeMillis())}}
+                catch(e:CancellationException) {throw e}
+                catch(e:Exception) {availability.failure(System.currentTimeMillis(),(e as? BackendFailure)?.status);statusState.value="Доступность товаров ожидает связи с backend"}
+            }
+            if(s.receiveOrders && recovered && availability.isCurrent(inventory.value) && heartbeat.due(System.currentTimeMillis())) {
+                try {val job=currentCoroutineContext()[Job]!!;operation.withLock {if(heartbeat.due(System.currentTimeMillis()) && availability.isCurrent(inventory.value)) {demandState.value=publication.demand(s);publication.heartbeat(current(s)) {job.ensureActive();current(s)};heartbeat.success(System.currentTimeMillis())}}}
+                catch(e:CancellationException) {throw e}
+                catch(e:Exception) {heartbeat.failure(System.currentTimeMillis(),(e as? BackendFailure)?.status);statusState.value="Активность планшета ожидает связи с backend"}
+            }
+            delay(2000)
         }
-        awaitCancellation()
     }
     suspend fun preview(generation: Long): Pair<BackendSettings,MenuPublication> = withContext(Dispatchers.IO) {
         val access=BackendAccess(context,generation);access.requireSession();val s=access.store.read();current(s)
@@ -131,7 +147,7 @@ class BackendRuntime private constructor(private val context: Context) {
     }}
     suspend fun setDemand(value: Boolean): String=withContext(Dispatchers.IO) {operation.withLock {
         val s=settings.read();current(s);publication.storeDemand(s,value);demandState.value=value
-        try {publication.heartbeat(s);"Загрузка передана на сайт"} catch(_:Exception) {"Загрузка сохранена на планшете; отправка на сайт ожидает связи"}
+        try {publication.heartbeat(s);"Загрузка передана на сайт"} catch(e:CancellationException) {throw e} catch(_:Exception) {"Загрузка сохранена на планшете; отправка на сайт ожидает связи"}
     }}
     suspend fun refreshInbox(): Unit=withContext(Dispatchers.IO) {operation.withLock {
         busyState.value=true
@@ -141,7 +157,7 @@ class BackendRuntime private constructor(private val context: Context) {
             val fresh=OrderDirectory().current(s)
             currentCoroutineContext().ensureActive();current(s)
             val repo=OnlineOrderRepository(CatalogDatabase.get(context))
-            val records=repo.records().filter {it.target==s.target()}
+            val records=repo.activeRecords(s.target())
             val known=records.map {it.orderId}.toSet()+fresh.mapNotNull {row->repo.record(OnlineOrderCodec.session(s.target(),row.getString("id")))?.orderId}.toSet()
             fresh.forEach {it.put("_mposTarget",s.target()).put("_mposDataset",s.datasetId)}
             synchronized(projection) {
@@ -177,10 +193,10 @@ class BackendRuntime private constructor(private val context: Context) {
                 acceptedHere+="${s.target()}:${record.orderId}"
                 inboxState.value=inboxState.value.filterNot {it.getString("id")==record.orderId}
             }
-            recordState.value=repo.records().filter {it.target==s.target()}
+            recordState.value=repo.activeRecords(s.target())
             showInbox(inbox(s).merge(emptyList(),recordState.value.map {it.orderId}.toSet()))
             // The accepted order already exists locally. A network error must not present it as absent.
-            val confirmed=runCatching {acknowledge(s,record,repo)}.getOrDefault(false)
+            val confirmed=try {acknowledge(s,record,repo)} catch(e:CancellationException) {throw e} catch(_:Exception) {false}
             com.mendelev.mpos.print.PrintRuntime.get(context).autoPark(record.sessionId)
             if(confirmed) "Заказ принят и добавлен в Отложенные" else "Заказ сохранён в Отложенных. Подтверждение на сервере ожидает связи"
         } finally {busyState.value=false}
@@ -205,25 +221,25 @@ class BackendRuntime private constructor(private val context: Context) {
     }}
     suspend fun retryAcceptance(session: String): String=withContext(Dispatchers.IO) {operation.withLock {
         val s=settings.read();current(s);val repo=OnlineOrderRepository(CatalogDatabase.get(context))
-        val record=repo.records().single {it.sessionId==session && it.target==s.target() && it.dataset==s.datasetId}
+        val record=repo.record(session)?.takeIf {it.target==s.target() && it.dataset==s.datasetId} ?: error("Онлайн-заказ не найден для текущего подключения")
         check(!record.cancelPending && record.conflict.isEmpty()) {"Проверьте состояние заказа"}
         check(acknowledge(s,record,repo)) {"Подтверждение ожидает связи"}
         "Принятие подтверждено на сервере"
     }}
     suspend fun ready(session: String): String=withContext(Dispatchers.IO) {operation.withLock {
         val s=settings.read();current(s);val repo=OnlineOrderRepository(CatalogDatabase.get(context))
-        val record=repo.records().single {it.sessionId==session && it.target==s.target() && it.dataset==s.datasetId}
+        val record=repo.record(session)?.takeIf {it.target==s.target() && it.dataset==s.datasetId} ?: error("Онлайн-заказ не найден для текущего подключения")
         repo.markReady(session)
-        recordState.value=repo.records().filter {it.target==s.target()}
-        val confirmed=runCatching {acknowledge(s,record.copy(ready=true),repo)}.getOrDefault(false)
+        recordState.value=repo.activeRecords(s.target())
+        val confirmed=try {acknowledge(s,record.copy(ready=true),repo)} catch(e:CancellationException) {throw e} catch(_:Exception) {false}
         if(confirmed) "Готовность подтверждена на сервере" else "Готово на планшете. Подтверждение на сервере ожидает связи"
     }}
     suspend fun cancel(session: String): String=withContext(Dispatchers.IO) {operation.withLock {
         val s=settings.read();current(s);val repo=OnlineOrderRepository(CatalogDatabase.get(context))
-        val r=repo.records().single {it.sessionId==session && it.target==s.target() && it.dataset==s.datasetId}
+        val r=repo.record(session)?.takeIf {it.target==s.target() && it.dataset==s.datasetId} ?: error("Онлайн-заказ не найден для текущего подключения")
         repo.cancel(session)
-        val done=runCatching {acknowledge(s,r.copy(cancelPending=true),repo)}.getOrDefault(false)
-        recordState.value=repo.records().filter {it.target==s.target()}
+        val done=try {acknowledge(s,r.copy(cancelPending=true),repo)} catch(e:CancellationException) {throw e} catch(_:Exception) {false}
+        recordState.value=repo.activeRecords(s.target())
         if(done) "Заказ отменён на сайте и на планшете" else "Отмена сохранена. Подтверждение на сайте ожидает связи; оплата заблокирована"
     }}
     private suspend fun acknowledge(s: BackendSettings,r: OnlineAcceptance,repo: OnlineOrderRepository): Boolean {
@@ -233,35 +249,38 @@ class BackendRuntime private constructor(private val context: Context) {
             current(s)
             val result=http.json(s,s.ordersPath+"/${r.orderId}/status","PATCH",JSONObject().put("status","cancelled"))
             check(result.opt("ok")==true && result.optJSONObject("order")?.optString("id")==r.orderId && result.getJSONObject("order").optString("status")=="cancelled")
+            currentCoroutineContext().ensureActive();current(s)
             repo.finishCancel(r.sessionId)
-            lastInventorySignature=null
-            runCatching {publication.availability(current(s),listOf(r.orderId))}
+            try {publication.availability(current(s),listOf(r.orderId))} catch(e:CancellationException) {throw e} catch(_:Exception) {}
             return true
         }
         if(!r.accepted) {
             current(s)
             val result=try {OnlineOrderTransport(http).accept(s,r.orderId,r.estimate)} catch(e:BackendFailure) {
+                currentCoroutineContext().ensureActive();current(s)
                 if(e.status==409 && e.orderId==r.orderId && e.orderStatus in setOf("ready","preparing")) {
-                    repo.update(r.sessionId) {it.copy(accepted=true,ready=e.orderStatus=="ready",readyConfirmed=e.orderStatus=="ready")}
+                    repo.update(r.sessionId) {current(s);it.copy(accepted=true,ready=e.orderStatus=="ready",readyConfirmed=e.orderStatus=="ready")}
                     return true
                 }
-                if(e.status==409 && e.orderId==r.orderId && e.orderStatus=="cancelled") repo.update(r.sessionId) {it.copy(conflict="cancelled")}
+                if(e.status==409 && e.orderId==r.orderId && e.orderStatus=="cancelled") repo.update(r.sessionId) {current(s);it.copy(conflict="cancelled")}
                 throw e
             }
             check(result.opt("ok")==true && result.optJSONObject("order")?.optString("id")==r.orderId && result.getJSONObject("order").optString("status")=="accepted") {"Backend не подтвердил принятие"}
-            repo.update(r.sessionId) {it.copy(accepted=true)}
+            currentCoroutineContext().ensureActive();current(s)
+            repo.update(r.sessionId) {current(s);it.copy(accepted=true)}
         }
         if(r.ready && !r.readyConfirmed) {
             current(s)
             OnlineOrderTransport(http).ready(s,r.orderId)
-            repo.update(r.sessionId) {it.copy(readyConfirmed=true)}
+            currentCoroutineContext().ensureActive();current(s)
+            repo.update(r.sessionId) {current(s);it.copy(readyConfirmed=true)}
         }
-        recordState.value=repo.records().filter {it.target==s.target()}
+        recordState.value=repo.activeRecords(s.target())
         return true
     }
     private suspend fun recover(s: BackendSettings)=operation.withLock {
         val db=CatalogDatabase.get(context);val repo=OnlineOrderRepository(db)
-        val records=repo.records().filter {it.target==s.target() && it.dataset==s.datasetId}
+        val records=repo.recoveryRecords(s.target(),s.datasetId)
         records.filter {!it.cancelled && (it.cancelPending || it.conflict.isEmpty() && (!it.accepted || it.ready && !it.readyConfirmed))}.forEach {r->
             try {acknowledge(s,r,repo)} catch(e:CancellationException) {throw e}
             catch(e:BackendFailure) {if(e.status !in listOf(404,409)) throw e;statusState.value="Проверьте подтверждение заказа ${r.externalId}: HTTP ${e.status}"}
@@ -270,14 +289,10 @@ class BackendRuntime private constructor(private val context: Context) {
         paid.chunked(100).forEach {batch->
             // A complete new availability snapshot is necessary before releasing website reservations.
             publication.availability(current(s),batch.map {it.orderId})
-            batch.forEach {r->repo.update(r.sessionId) {it.copy(settled=true)}}
+            currentCoroutineContext().ensureActive();current(s)
+            batch.forEach {r->repo.update(r.sessionId) {current(s);it.copy(settled=true)}}
         }
-        recordState.value=repo.records().filter {it.target==s.target()}
-        if(s.receiveOrders) {
-            demandState.value=publication.demand(s)
-            val signature=s.target()+":"+s.revision+":"+db.catalog().allProducts().joinToString {"${it.id}:${it.revision}"}+db.catalog().allBalances().joinToString {"${it.productId}:${it.revision}"}
-            if(signature!=lastInventorySignature) {publication.availability(current(s),emptyList());lastInventorySignature=signature}
-            if(System.currentTimeMillis()-lastHeartbeat>=15_000) {publication.heartbeat(current(s));lastHeartbeat=System.currentTimeMillis()}
-        }
+        recordState.value=repo.activeRecords(s.target())
+
     }
 }

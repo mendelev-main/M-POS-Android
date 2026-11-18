@@ -48,7 +48,7 @@ class StandaloneReceivingRepositoryTest {
             ReceivingRepository(db).commit(c);val p=d.lines.single().product.id
             val baseline=Triple(db.catalog().product(p),db.catalog().balance(p),db.workspace().documents())
             val post=ReceivingPostCommand("post",owner,1,d)
-            for(n in 1..7) {
+            for(n in 1..8) {
                 var writes=0
                 try {ReceivingPostingRepository(db,afterWrite={if(++writes==n) throw java.io.IOException("post")}).commit(post);fail()} catch(_:java.io.IOException) {}
                 assertEquals(baseline,Triple(db.catalog().product(p),db.catalog().balance(p),db.workspace().documents()));assertNull(db.catalog().result(post.commandId));assertEquals(1,db.catalog().movementCount(p))
@@ -124,7 +124,7 @@ class StandaloneReceivingRepositoryTest {
             reject {ReceivingRepository(db).commit(c.copy(draft=d.copy(lines=d.lines.map {it.copy(unitPrice="2.36")})))}
             val post=ReceivingPostCommand("price-post",c.actorId,1,d);val p=d.lines.single().product.id
             val docs=db.workspace().documents()
-            for(n in 1..7) {
+            for(n in 1..8) {
                 var writes=0
                 try {ReceivingPostingRepository(db,afterWrite={if(++writes==n) throw java.io.IOException("price")}).commit(post);fail()} catch(_:java.io.IOException) {}
                 assertEquals(docs,db.workspace().documents());assertEquals("10",db.catalog().balance(p)!!.quantity);assertEquals("2",db.catalog().product(p)!!.cost)

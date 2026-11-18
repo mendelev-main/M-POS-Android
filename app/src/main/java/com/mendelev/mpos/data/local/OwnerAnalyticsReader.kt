@@ -15,7 +15,7 @@ internal suspend fun CatalogDatabase.ownerAnalytics(shiftId: String,month: Boole
     require(!month || !requireLastDay || OwnerAnalyticsRules.lastDay(cutoff,zone)) {"Месячная статистика отправляется в последний день месяца"}
     val ym=YearMonth.from(Instant.ofEpochMilli(cutoff).atZone(zone))
     val start=ym.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
-    val shiftNumber=com.mendelev.mpos.domain.shift.ShiftDashboardRules.numbers(shifts().sequence()).getValue(closing.id)
+    val shiftNumber=ShiftReadIndex(this).numbers(listOf(closing.id)).getValue(closing.id)
     val ids=listOf(closing.id)
     val candidates=if(month) sales().analyticsRange(start,cutoff) else sales().inShifts(ids).filter {it.createdAt<=cutoff}
     val refundCandidates=if(month) refunds().analyticsRange(start,cutoff) else refunds().inShifts(ids).filter {it.createdAt<=cutoff}

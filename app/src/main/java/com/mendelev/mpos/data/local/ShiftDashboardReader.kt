@@ -18,8 +18,8 @@ internal suspend fun CatalogDatabase.shiftDashboard(before: ShiftHistoryCursor?=
     }
     val refunds=refunds().inShifts(ids).map {ShiftRefundFact(it.id,it.shiftId,it.createdAt,it.total,it.cash,it.card,it.deliveryCashCredit)}
     val imported=workspace().document(WebCandidateDatabase.BASELINE)?.let {doc->val j=JSONObject(doc.payload).getJSONObject("cashDeltas");j.keys().asSequence().toSet()}.orEmpty()
-    val data=ShiftDashboardRules.build(state,selected.map {it.domain()},sales,refunds,ShiftCashCodec.all(this).filter {it.command.shiftId in ids},imported,SplitPaymentRepository(this).load()?.pendingCash ?: 0)
-    val numbers=ShiftDashboardRules.numbers(shifts().sequence())
+    val data=ShiftDashboardRules.build(state,selected.map {it.domain()},sales,refunds,ShiftCashRecordStore(this).inShifts(ids),imported,SplitPaymentRepository(this).load()?.pendingCash ?: 0)
+    val numbers=ShiftReadIndex(this).numbers(ids)
     data.copy(summaries=data.summaries.map {summary->
         val numbered=summary.copy(number=numbers.getValue(summary.shift.id))
         workspace().document(WebShiftSummary.PREFIX+summary.shift.id)?.let {WebShiftSummary.merge(numbered,it.payload)} ?: numbered

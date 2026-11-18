@@ -71,7 +71,7 @@ fun MposTopBar(navigation: MposTopNavigation, enabled: Boolean = true) {
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 destinations.forEach {(route,label)->TopItem(label,route,navigation,allowed,
                     selected=navigation.route==route || route=="purchaseOrders" && navigation.route=="receiving")}
-                if(navigation.inventoryReminder) TopItem("Инвентаризация","inventory",navigation,allowed,
+                if(navigation.inventoryReminder) TopItem("Инвентаризация","inventoryWork",navigation,allowed,
                     selected=navigation.route in setOf("inventory","inventoryWork","inventoryHistory"))
             }
             Spacer(Modifier.weight(1f))
@@ -110,7 +110,7 @@ fun MposTopBar(navigation: MposTopNavigation, enabled: Boolean = true) {
 private fun TopItem(label: String,route: String,nav: MposTopNavigation,enabled: Boolean,
     selected: Boolean=nav.route==route,brand: Boolean=false,icon: String?=null,
     shift: Boolean=false,surface: Color=Color.Transparent,edge: Color=Color.Transparent,badge: Int=0) {
-    val inventory=route=="inventory"
+    val inventory=route in setOf("inventory","inventoryWork")
     val ink=if(inventory) Color(0xFFE9C989) else if(selected || shift || brand) topInk else topMuted
     val background=when {inventory->Color(0xFF3A3022);shift->surface;selected->Color.White.copy(alpha=.086f);else->Color.Transparent}
     val chromeEdge=if(isMposDarkTheme()) Color(0xFF353B49) else Color(0xFF53596A)

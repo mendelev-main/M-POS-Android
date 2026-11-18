@@ -39,6 +39,12 @@ object OnlineOrderCodec {
 /** A durable order and its acknowledgement intent are committed in the same Room transaction. */
 class OnlineOrderRepository(private val db: CatalogDatabase,private val afterWrite: ()->Unit={}) {
     suspend fun records()=db.workspace().activeOnlineOrders().map {OnlineOrderCodec.decode(it.payload).single()}
+    suspend fun activeRecords(target: String): List<OnlineAcceptance> = db.withTransaction {indexed(BackendReadIndex(db).records(target)).filter {it.target==target && !it.cancelled && (!it.settled || !it.readyConfirmed)}}
+    suspend fun recoveryRecords(target: String,dataset: String): List<OnlineAcceptance> = db.withTransaction {indexed(BackendReadIndex(db).records(target,dataset,recovery=true)).filter {r->
+        r.target==target && r.dataset==dataset && !r.cancelled && (!r.settled || !r.readyConfirmed) &&
+            (r.cancelPending || r.conflict.isEmpty() && (!r.accepted || r.ready && !r.readyConfirmed) || !r.settled && db.sales().session(r.sessionId)!=null)
+    }}
+    private fun indexed(rows: List<WorkspaceDocument>)=rows.map {doc->OnlineOrderCodec.decode(doc.payload).single().also {require(doc.id==OnlineOrderCodec.PREFIX+it.sessionId)}}
     suspend fun record(session: String)=db.workspace().document(OnlineOrderCodec.PREFIX+session)?.let {OnlineOrderCodec.decode(it.payload).single()}
     internal suspend fun markPaid(session: String): Boolean=record(session)?.let {save(listOf(it.copy(paid=true)));true} ?: false
     suspend fun requirePayable(session: String) {

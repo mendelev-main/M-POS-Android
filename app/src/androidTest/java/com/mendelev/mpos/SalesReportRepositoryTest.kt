@@ -1,6 +1,7 @@
 package com.mendelev.mpos
 
 import androidx.room.Room
+import androidx.room.withTransaction
 import androidx.test.platform.app.InstrumentationRegistry
 import com.mendelev.mpos.core.access.*
 import com.mendelev.mpos.data.local.*
@@ -9,7 +10,7 @@ import com.mendelev.mpos.domain.report.*
 import com.mendelev.mpos.domain.sale.*
 import com.mendelev.mpos.domain.workspace.*
 import com.mendelev.mpos.domain.shift.ShiftRules
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Test
 import java.math.BigInteger
@@ -136,9 +137,104 @@ class SalesReportRepositoryTest {
             assertEquals(before,tables(db))
         } finally {db.close()}
     }
+    @Test fun boundedReaderMatchesFrozenOracleForCrossDayRefundsAndShiftWindows()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
+        try {
+            val id=seed(db);val owner=db.catalog().config()!!.ownerId
+            RefundRepository(db,clock("2026-10-31")).let {it.commit("return-oracle",it.preview(id,owner))}
+            val shift=db.sales().receipt(id)!!.shiftId
+            val periods=listOf(period("2026-10-29"),period("2026-10-30"),period("2026-10-31"),period("2026-10-30","2026-10-31"))
+            val before=tables(db)
+            for(p in periods) for(window in listOf(null,ReportReadWindow(p.start,p.endExclusive-1),ReportReadWindow(p.start,p.endExclusive-1,shift),ReportReadWindow(p.start,p.start,shift))) {
+                val expected=db.withTransaction {db.legacySalesReportOracle(p,clock("2026-11-01"),window)}
+                val actual=db.withTransaction {db.readSalesReport(p,clock("2026-11-01"),window)}
+                assertEquals("$p / $window",expected,actual)
+            }
+            assertEquals(before,tables(db))
+            // A linked movement with a damaged timestamp must still be reconciled.
+            db.openHelper.writableDatabase.execSQL("UPDATE stock_movements SET createdAt=? WHERE source='sale'",arrayOf(period("2026-11-03").start))
+            db.catalog().movement(MovementEntity("extra-report","p","0.0004","sale","extra-report-command",period("2026-10-30").start,"unknown-receipt"))
+            val p=period("2026-10-30")
+            assertEquals(db.withTransaction {db.legacySalesReportOracle(p,clock("2026-11-01"))},SalesReportRepository(db,clock("2026-11-01")).snapshot(p))
+        } finally {db.close()}
+    }
+    @Test fun hundredsOfOldOriginalsAreFetchedInBatchesAndUnrelatedPayloadIsNotDecoded()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
+        try {
+            val id=seed(db);val owner=db.catalog().config()!!.ownerId
+            RefundRepository(db,clock("2026-10-31")).let {it.commit("return-batch",it.preview(id,owner))}
+            val sale=db.sales().receipt(id)!!;val refund=db.refunds().forReceipt(id)!!
+            val oldAt=period("2026-10-01").start+1000;val at=period("2026-10-31").start+1000
+            db.withTransaction {
+                db.shifts().insert(ShiftEntity("old-report","register","old-actor","История",oldAt-1,"Europe/Minsk",0,null,oldAt+1,0,0,0,null))
+                val active=db.shifts().shift(sale.shiftId)!!;db.shifts().update(active.copy(openingCash=1_000_000))
+                repeat(405) {i->
+                    val sid="batch-sale-$i"
+                    db.sales().insert(sale.copy(id=sid,commandId="sale-command-$i",sessionId="session-$i",shiftId="old-report",number=i.toLong(),createdAt=oldAt))
+                    db.refunds().insert(refund.copy(id="batch-refund-$i",receiptId=sid,commandId="return-command-$i",createdAt=at))
+                }
+            }
+            val p=period("2026-10-31");val before=tables(db)
+            val expected=db.withTransaction {db.legacySalesReportOracle(p,clock("2026-11-01"))}
+            val actual=SalesReportRepository(db,clock("2026-11-01")).snapshot(p)
+            assertEquals(expected,actual);assertEquals(406L,actual.refundCount);assertEquals(0L,actual.saleCount);assertEquals(before,tables(db))
+            // Outside event range, unrelated to selected returns and outside overlapping shifts.
+            db.sales().insert(sale.copy(id="unrelated-corrupt",commandId="unrelated-command",sessionId="unrelated-session",shiftId="old-report",number=999,createdAt=oldAt,payload="broken"))
+            val unchanged=tables(db)
+            assertEquals(actual,SalesReportRepository(db,clock("2026-11-01")).snapshot(p));assertEquals(unchanged,tables(db))
+        } finally {db.close()}
+    }
+    @Test fun financialStockQueryScansLedgerOnceAndSeeksEventTimeIndexes()=runBlocking {
+        val reads=java.util.Collections.synchronizedList(mutableListOf<Pair<String,List<Any?>>>())
+        val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).setQueryCallback({sql,args->
+            if(sql.startsWith("SELECT m.* FROM stock_movements m")) reads.add(sql to args.toList())
+        },java.util.concurrent.Executor {it.run()}).build()
+        try {
+            seed(db)
+            SalesReportRepository(db,clock("2026-11-01")).snapshot(period("2026-10-30"))
+            assertEquals(1,reads.size)
+            val (query,args)=reads.single()
+            val plan=db.openHelper.readableDatabase.query("EXPLAIN QUERY PLAN $query",args.toTypedArray()).use {c->buildList {while(c.moveToNext()) add(c.getString(3))}}
+            assertEquals(plan.toString(),1,plan.count {it.contains("SCAN m")})
+            assertTrue(plan.toString(),plan.any {it.contains("SEARCH r") && it.contains("createdAt")})
+            assertTrue(plan.toString(),plan.any {it.contains("SEARCH f") && it.contains("createdAt")})
+        } finally {db.close()}
+    }
     private fun tables(db: CatalogDatabase): Map<String,List<List<String?>>> {
         val sql=db.openHelper.readableDatabase
         val names=sql.query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").use {c->buildList {while(c.moveToNext()) add(c.getString(0))}}
         return names.associateWith {name->sql.query("SELECT * FROM \"$name\" ORDER BY rowid").use {c->buildList {while(c.moveToNext()) add((0 until c.columnCount).map {if(c.isNull(it)) null else c.getString(it)})}}}
     }
+    @Test fun capturedReportIsCoherentAndComputesWithoutAnOpenDatabase(): Unit=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
+        try {
+            seed(db);val p=period("2026-10-30");val c=clock("2026-11-01")
+            val expected=db.withTransaction {db.legacySalesReportOracle(p,c)}
+            val captured=db.withTransaction {db.captureSalesReport(p,c)}
+            db.withTransaction {db.openHelper.writableDatabase.execSQL("UPDATE products SET name='changed after capture',cost='999'")}
+            db.close()
+            assertEquals(expected,captured())
+        } finally {db.close()}
+    }
+
+    @Test fun logoutDoesNotWaitForRoomSnapshotAndStaleReportIsRejected(): Unit=runBlocking {
+        val entered=java.util.concurrent.CountDownLatch(1);val release=java.util.concurrent.CountDownLatch(1)
+        val pause=java.util.concurrent.atomic.AtomicBoolean(false)
+        val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java)
+            .setQueryCallback({sql,_->if(sql.contains("FROM receipts",ignoreCase=true) && pause.compareAndSet(true,false)) {
+                entered.countDown();check(release.await(5,java.util.concurrent.TimeUnit.SECONDS))
+            }},java.util.concurrent.Executor {it.run()}).build()
+        try {
+            seed(db);val before=tables(db);pause.set(true)
+            val report=async(Dispatchers.IO) {runCatching {SalesReportRepository(db,clock("2026-11-01")).snapshot(period("2026-10-30"))}}
+            try {
+                assertTrue(withContext(Dispatchers.IO) {entered.await(5,java.util.concurrent.TimeUnit.SECONDS)})
+                withTimeout(1000) {Administration.session.logout()}
+                assertTrue(Administration.session.login("fixture-admin".toCharArray()))
+            } finally {release.countDown()}
+            assertTrue(report.await().exceptionOrNull() is CatalogFailure)
+            assertEquals(before,tables(db))
+        } finally {release.countDown();db.close()}
+    }
+
 }

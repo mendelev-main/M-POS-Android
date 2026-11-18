@@ -29,3 +29,9 @@ N05/N06 и визуальная/staging приёмка не закрыты. Не
 14.11 EV06 visual follow-up: первый перенос отклонён владельцем; исправлены структура cards/history/detail, scoped palette, segmented tabs, soft selected ETA, plain custom-minutes field, badge widths. Реальная повторная визуальная приёмка pending; docs/EVENTS-DIRECTORY.md.
 
 14.11 EV06 payment correction: web_paid_at устанавливается receipt-only settlement (backend015), а не только online payment. Стикер завершённого заказа теперь «Оплачен»/check; «Оплачен на сайте» убран. Источник/способ завершённой оплаты API не сообщает. Backend/данные не менялись.
+
+2026-11-16 A11/BN01–BN06 implemented locally: [общий settings feed/TEMP pending/availability dirty snapshots](../../docs/A11-BACKEND-POLLING.md). Нет двух2сек decrypt loops; committed physical fingerprints/debounce, settings/dataset cancellation, unknown outcome и прежний heartbeat interval. Только TEMP, schema10/HTTP protocol/финансовые команды прежние. Evidence в build-log; production network/Doze/manual acceptance отдельно. Без push.
+
+2026-11-16 A17.1/AB03–AB04: Telegram preparation callback стал suspend с coroutine Mutex и guard после подготовки; SSE — suspend consumer и ordered bounded channel2 с cancellation Call. runBlocking из обоих Runtime удалён. Сетевые команды/payload/journal keys прежние; sync JSON HTTP до timeout остаётся A17.2. См. ../../docs/A17-CRITICAL-SECTIONS.md; результаты отдельно в build-log.
+
+2026-11-16 A17.2/AB06–AB08: BackendHttp/TelegramHttpTransport используют общий suspend consumeResponse с cancel Call/close body. Протоколы/timeouts/лимиты/запрет redirect+autoretry прежние. Remote admin writes привязаны к отменяемому lease/generation, logout не ждёт сеть; поздний ответ не выдаётся за успех, серверный commit отменой не откатывается. Pending/idempotency/journal semantics сохранены. Контракт ../../docs/A17-CRITICAL-SECTIONS.md; evidence build-log. Проверка локальная, без push/production network.

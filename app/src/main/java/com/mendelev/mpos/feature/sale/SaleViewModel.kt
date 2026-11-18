@@ -21,11 +21,11 @@ data class SaleUi(val loading: Boolean=true,val autoCommitting: Boolean=false,va
     val work: WorkspaceSnapshot?=null,val shift: ShiftSnapshot?=null,val draft: SavedCheckout?=null,val draftRevision: Long=0,
     val receiptTypes: Map<String,String> = emptyMap(),val receiptMethods: Map<String,String> = emptyMap(),val form: SaleForm=SaleForm(),val preview: SavedCheckout?=null,val quote: SaleQuote?=null,val payment: SalePayment?=null,
     val completed: Pair<ReceiptEntity,ReceiptSnapshot>?=null,val history: List<ReceiptEntity> = emptyList(),val selected: Pair<ReceiptEntity,ReceiptSnapshot>?=null,
-    val historyRefunds: List<RefundEntity> = emptyList(),val webHistory: Map<String,WebReceiptRecord> = emptyMap(),val historyMore: Boolean=false,val historyLoading: Boolean=false,val nativeOffset: Int=0,val webOffset: Int=0,
+    val historyRefunds: List<RefundEntity> = emptyList(),val webHistory: Map<String,WebReceiptRecord> = emptyMap(),val historyMore: Boolean=false,val historyLoading: Boolean=false,val historyCursor: ReceiptHistoryCursor=ReceiptHistoryCursor(),
     val paymentEditing: Pair<ReceiptEntity,ReceiptSnapshot>?=null,val paymentEditError: String?=null,val unresolved: SavedCheckout?=null,val split: SplitProgress?=null,val partPreview: SplitPart?=null,val splitUncertain: Boolean=false,val loyaltyBlocked: Boolean=false)
 class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: suspend (WorkspaceSnapshot,Map<String,SaleDiscount>)->WorkspaceSnapshot={work,_->
     if(work.cart.loyalty?.selected?.isNotEmpty()==true) throw CatalogFailure("loyalty","Проверка лояльности недоступна");work
-}): ViewModel() {
+},private val historyPage: suspend (ReceiptHistoryCursor)->ReceiptHistoryPageResult={ReceiptHistoryPaging(db).page(it)}): ViewModel() {
     private val repo=SaleRepository(db);private val checkout=CheckoutRepository(db);private val splits=SplitPaymentRepository(db)
     private val mutable=MutableStateFlow(SaleUi());val state=mutable.asStateFlow()
     private fun decimal(value: Long)=BigDecimal.valueOf(value,2).toPlainString()
@@ -37,6 +37,8 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
             d.parts.map {PartField(it.method,decimal(it.amount),it.given?.let(::decimal) ?: "")},
             d.discounts.mapValues {DiscountField(it.value.type,it.value.value,it.value.name)},d.delivery?.name ?: "",d.delivery?.fee?.let(::decimal) ?: "")
     }
+    private var historyEpoch=0L
+    private var historyJob: Job?=null
     init {refresh()}
     fun open() {
         if(!state.value.pending && state.value.unresolved==null) mutable.update {it.copy(loading=true,preview=null,partPreview=null,completed=null,split=null)}
@@ -46,7 +48,8 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
     fun refresh()=refreshState(preserveHistorySelection=false)
     private fun refreshState(preserveHistorySelection: Boolean) {
         if(state.value.pending || state.value.unresolved!=null) return
-        mutable.update {it.copy(pending=true,message=null,preview=null)}
+        historyEpoch++;historyJob?.cancel();historyJob=null
+        mutable.update {it.copy(pending=true,message=null,preview=null,historyLoading=false)}
         viewModelScope.launch {
             try {
                 val next=withContext(Dispatchers.IO) {readState()}
@@ -64,12 +67,12 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
         val split=progress ?: d?.takeIf {it.draft.parts.size>1}?.let {SplitProgress(splits.revision(),it,emptySet(),format=2)}
         if(!includeHistory) return@withTransaction SaleUi(loading=false,work=w,shift=s,draft=d,draftRevision=checkout.revision(),form=form(d?.draft,w),split=split,
             completed=repo.unacknowledged()?.let {repo.receipt(it)})
-        val page=ReceiptHistoryPaging(db).page()
+        val page=historyPage(ReceiptHistoryCursor())
         val history=(page.native+page.web.map {it.summary()}).sortedWith(compareByDescending<ReceiptEntity> {it.createdAt}.thenBy {it.id})
         val snapshots=page.native.mapNotNull {r->runCatching {r.id to ReceiptCodec.decode(r.payload)}.getOrNull()}.toMap()
         val types=snapshots.mapValues {it.value.cart.details.type}+page.web.mapNotNull {r->r.type()?.let {r.id to it}}.toMap()
         val methods=snapshots.mapValues {receiptPaymentLabel(it.value)}+page.web.associate {it.id to it.paymentLabel()}
-        SaleUi(loading=false,work=w,shift=s,draft=d,receiptTypes=types,receiptMethods=methods,draftRevision=checkout.revision(),form=form(d?.draft,w),history=history,historyRefunds=db.refunds().forReceipts(page.native.map {it.id}),webHistory=page.web.associateBy {it.id},historyMore=page.more,nativeOffset=page.nativeOffset,webOffset=page.webOffset,
+        SaleUi(loading=false,work=w,shift=s,draft=d,receiptTypes=types,receiptMethods=methods,draftRevision=checkout.revision(),form=form(d?.draft,w),history=history,historyRefunds=db.refunds().forReceipts(page.native.map {it.id}),webHistory=page.web.associateBy {it.id},historyMore=page.more,historyCursor=page.cursor,
             completed=repo.unacknowledged()?.let {repo.receipt(it)},split=split)
     }
     private fun splitOperation(block: suspend ()->Unit) {
@@ -303,20 +306,22 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
     fun moreHistory() {
         val before=state.value
         if(before.pending || before.historyLoading || !before.historyMore) return
+        val request=++historyEpoch
         mutable.update {it.copy(historyLoading=true)}
-        viewModelScope.launch {
+        historyJob=viewModelScope.launch {
             try {
-                val page=withContext(Dispatchers.IO) {ReceiptHistoryPaging(db).page(before.nativeOffset,before.webOffset)}
+                val page=withContext(Dispatchers.IO) {historyPage(before.historyCursor)}
                 val snapshots=withContext(Dispatchers.IO) {page.native.associate {it.id to ReceiptCodec.decode(it.payload)}}
                 val refunds=withContext(Dispatchers.IO) {db.refunds().forReceipts(page.native.map {it.id})}
+                if(request!=historyEpoch || state.value.historyCursor!=before.historyCursor || state.value.pending) return@launch
                 mutable.update {it.copy(
                     history=(it.history+page.native+page.web.map {r->r.summary()}).distinctBy {r->r.id}.sortedWith(compareByDescending<ReceiptEntity> {r->r.createdAt}.thenBy {r->r.id}),
-                    historyRefunds=(it.historyRefunds+refunds).distinctBy {r->r.id},webHistory=it.webHistory+page.web.associateBy {r->r.id},historyMore=page.more,nativeOffset=page.nativeOffset,webOffset=page.webOffset,
+                    historyRefunds=(it.historyRefunds+refunds).distinctBy {r->r.id},webHistory=it.webHistory+page.web.associateBy {r->r.id},historyMore=page.more,historyCursor=page.cursor,
                     receiptTypes=it.receiptTypes+snapshots.mapValues {v->v.value.cart.details.type}+page.web.mapNotNull {r->r.type()?.let {r.id to it}}.toMap(),
                     receiptMethods=it.receiptMethods+snapshots.mapValues {v->receiptPaymentLabel(v.value)}+page.web.associate {r->r.id to r.paymentLabel()})}
             } catch(e:CancellationException) {throw e}
-            catch(_:Exception) {mutable.update {it.copy(message="Не удалось загрузить следующие чеки. Повторите действие")}}
-            finally {mutable.update {it.copy(historyLoading=false)}}
+            catch(_:Exception) {if(request==historyEpoch) mutable.update {it.copy(message="Не удалось загрузить следующие чеки. Повторите действие")}}
+            finally {if(request==historyEpoch) {historyJob=null;mutable.update {it.copy(historyLoading=false)}}}
         }
     }
     fun select(id: String) {

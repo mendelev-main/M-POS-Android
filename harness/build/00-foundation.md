@@ -27,3 +27,5 @@ Harness, docs, Compose bootstrap, CI, постоянный ключ и пров�
 ## Дополнение NAV, 2026-10-27
 
 По запросу владельца до следующего предметного этапа — shared верхняя панель pinned Web: NAV01–NAV03, docs/TOP-NAVIGATION.md. Это отдельный UI checkpoint; новые склад/аналитика/клиенты/события не входят в объём. Контекст — harness/context/00-foundation.md, evidence — build-log.
+
+16.11.2026 A08 IX01–IX06 implemented locally: [schema10/indexes/backup9/10](../../docs/A08-INDEX-MIGRATION.md), columns/FK/facts прежние. 361API36/549JVM+lint/build passed; EXPLAIN/p95/storage evidence в контракте/build-log, не remote CI/device verification владельца.

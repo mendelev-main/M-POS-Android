@@ -6,10 +6,17 @@ import com.mendelev.mpos.domain.workspace.CartEngine
 import org.json.JSONObject
 
 /** Caller must hold the same read transaction as the summary. */
-internal suspend fun CatalogDatabase.reportHistory(receipts: List<ReceiptEntity>,snapshots: Map<String,ReceiptSnapshot>): List<ReportDetailSale> = receipts.map {r->
+internal suspend fun CatalogDatabase.reportHistory(receipts: List<ReceiptEntity>,snapshots: Map<String,ReceiptSnapshot>): List<ReportDetailSale> = run {
+    val actors=receipts.map {it.shiftId}.distinct().chunked(400).flatMap {shifts().byIds(it)}.associateBy {it.id}
+    buildReportHistory(receipts,snapshots,actors)
+}
+
+/** Pure historical projection; actor rows were captured in the same transaction as receipts. */
+internal fun buildReportHistory(receipts: List<ReceiptEntity>,snapshots: Map<String,ReceiptSnapshot>,actors: Map<String,ShiftEntity>): List<ReportDetailSale> =
+    receipts.map {r->
     fun corrupt(): Nothing=throw CatalogFailure("report","Повреждена историческая детализация чека")
     val snapshot=snapshots[r.id] ?: corrupt()
-    val shift=shifts().shift(r.shiftId) ?: corrupt()
+    val shift=actors[r.shiftId] ?: corrupt()
     if(shift.actorId.isBlank() || shift.actorName.isBlank()) corrupt()
     val metadata=snapshot.products.map {JSONObject(it)}
     if(metadata.map {it.getString("id")}.distinct().size!=metadata.size) corrupt()

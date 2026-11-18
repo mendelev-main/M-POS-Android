@@ -5,7 +5,7 @@ import kotlinx.coroutines.flow.Flow
 import com.mendelev.mpos.domain.shift.Shift
 
 // Unique non-null slot allows only one active shift, even for a direct DAO insertion.
-@Entity(tableName="shifts",indices=[Index(value=["activeSlot"],unique=true)])
+@Entity(tableName="shifts",indices=[Index(value=["activeSlot"],unique=true),Index(value=["closedAt","id"],orders=[Index.Order.DESC,Index.Order.DESC])])
 data class ShiftEntity(@PrimaryKey val id: String,val registerId: String,val actorId: String,val actorName: String,
     val openedAt: Long,val zoneId: String,val openingCash: Long,val sourceShiftId: String?,val closedAt: Long?,
     val countedCash: Long?,val expectedCash: Long?,val difference: Long?,val activeSlot: Int?) {
@@ -17,6 +17,9 @@ data class ShiftRegisterEntity(@PrimaryKey val id: Int=1,val revision: Long=0,va
     @Query("SELECT * FROM shift_register WHERE id=1") suspend fun register(): ShiftRegisterEntity?
     @Query("SELECT * FROM shift_register WHERE id=1") fun observe(): Flow<ShiftRegisterEntity?>
     @Query("SELECT * FROM shifts WHERE id=:id") suspend fun shift(id: String): ShiftEntity?
+    @Query("SELECT * FROM shifts WHERE id IN (:ids)") suspend fun byIds(ids: List<String>): List<ShiftEntity>
+    @Query("SELECT * FROM shifts WHERE openedAt<:endExclusive AND (closedAt IS NULL OR closedAt>=:start) ORDER BY openedAt DESC,id")
+    suspend fun reportRange(start: Long,endExclusive: Long): List<ShiftEntity>
     @Query("SELECT * FROM shifts WHERE activeSlot IS NOT NULL") suspend fun active(): List<ShiftEntity>
     @Query("SELECT * FROM shifts ORDER BY openedAt DESC,id") suspend fun history(): List<ShiftEntity>
     @Query("SELECT * FROM shifts WHERE closedAt IS NOT NULL AND (:beforeTime IS NULL OR closedAt<:beforeTime OR (closedAt=:beforeTime AND id<:beforeId)) ORDER BY closedAt DESC,id DESC LIMIT :limit")

@@ -27,6 +27,7 @@ internal object RestoredDeviceSettings {
         val telegram=WebSettingsMapping.telegram(j).let {it.copy(receivingDataset=if(it.receivingTtn) AppDataset.paths(context).id else "")}
         val printers=WebSettingsMapping.printers(j)
         write(File(context.noBackupFilesDir,"backend-settings-v1.enc"),TelegramKeystoreCipher("mpos.backend.settings.v1").encrypt(BackendSettingsCodec.encode(backend).toByteArray()))
+        BackendSettingsStore(File(context.noBackupFilesDir,"backend-settings-v1.enc"),TelegramKeystoreCipher("mpos.backend.settings.v1")) {false}.refreshState()
         write(File(context.noBackupFilesDir,"telegram-settings-v1.enc"),TelegramKeystoreCipher().encrypt(TelegramSettingsCodec.encode(telegram).toByteArray()))
         val runtime=db.workspace().documentsByPrefix(NativeRuntimeSnapshot.PREFIX)
         if(runtime.isNotEmpty()) NativeRuntimeSnapshot.restore(context,runtime.associate {it.id to it.payload})

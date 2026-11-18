@@ -3,6 +3,7 @@ package com.mendelev.mpos
 import com.mendelev.mpos.telegram.*
 import com.mendelev.mpos.domain.report.*
 import org.junit.Assert.*
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.json.JSONObject
 import java.time.*
@@ -55,7 +56,7 @@ class OwnerReportScheduleTest {
         assertTrue(OwnerReportCoverage.retryNotDue(listOf(100L to "retry:200"),199))
         assertFalse(OwnerReportCoverage.retryNotDue(listOf(100L to "retry:200"),200))
     }
-    @Test fun journalReopenSuppressesRepeatedFinalReportButAllowsNewEndDayClosing() {
+    @Test fun journalReopenSuppressesRepeatedFinalReportButAllowsNewEndDayClosing(): Unit=runBlocking {
         val state=mutableMapOf<String,String>();var sends=0
         val journal=object: TelegramDeliveryJournal {override fun state(key: String)=state[key];override fun put(key: String,s: String) {state[key]=s}}
         fun delivery()=TelegramDelivery(journal,TelegramTransport {s,m->assertEquals(settings.ownerChatId,s.chatId);assertEquals("",s.threadId);assertEquals("application/pdf",m.attachment!!.mediaType);sends++})

@@ -35,7 +35,7 @@ class WarehouseReportTest {
             old.execSQL("INSERT INTO operation_results VALUES (?,?,?)",arrayOf("old-command","product:"+input.validated().fingerprint(),"p"))
             old.version=8
         }
-        fun open()=Room.databaseBuilder(context,CatalogDatabase::class.java,name).addMigrations(CatalogDatabase.MIGRATION_8_9).build()
+        fun open()=Room.databaseBuilder(context,CatalogDatabase::class.java,name).addMigrations(CatalogDatabase.MIGRATION_8_9,CatalogDatabase.MIGRATION_9_10).build()
         var db=open()
         try {
             val before=db.catalog().movements();assertNull(before.single().unit)

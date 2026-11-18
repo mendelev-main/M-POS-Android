@@ -142,3 +142,13 @@ B01: malformed отказ без потери данных; B02: roundtrip; B03:
 2026-11-15 NF06–NF09: [парольная копия/Telegram владельцу](../../docs/PROTECTED-BACKUP.md), implemented, локальные проверки в build-log; UI/реальный Telegram pending.
 
 2026-11-15 NF10: NF07 отменён владельцем, сетевой backup удалён. [Текущий контракт](../../docs/PROTECTED-BACKUP.md): два блока сохранения/восстановления защищённого файла.
+
+2026-11-16 A03.1/BC01–BC03 implemented locally: [измерения backup capture и план photo pinning](../../docs/A03-BACKUP-CAPTURE.md), opt-in diagnostics без содержимого данных; прежние lock/data/format boundaries сохранены. Результаты — build-log; A03 целиком не закрыт, pins/сокращение gate в A03.2/A03.3.
+
+2026-11-17 A03.2/BC05–BC08 implemented locally: [durable pins и fail-closed cleanup](../../docs/A03-BACKUP-CAPTURE.md), lock order/barrier сохраняются. Точные tests/process evidence — build-log; A03.3 early release и A16 reaper ещё не реализованы. Schema10/archive/encryption прежние, без push.
+
+2026-11-17 A03.3/BC09–BC12 implemented locally: [detached photos/validate](../../docs/A03-BACKUP-CAPTURE.md), exact pinned target, guarded handoff/semaphore2, final activation recheck остаётся atomic. Результаты/concurrency/paired/process evidence — build-log. Общая сводка всех20пунктов — ../../docs/OPTIMIZATION-STATUS.md. Без push.
+
+2026-11-17 A16.1/SI01–SI04 implemented locally: [managed storage diagnostics](../../docs/A16-STORAGE-INVENTORY.md), логические размеры и observed recovery references, bounds/symlink/uncertainty, read-only без ремонта/очистки. Отдельный API, без UI/startup workload. A16.2 ownership и A16.3/4 GC/crash checks остаются; результаты — build-log. Без push.
+
+2026-11-17 A16.2a/SO01–SO03 implemented locally: [наблюдение владельцев](../../docs/A16-STORAGE-INVENTORY.md), whole-stage leases, read-only strict pins/current-process/scope/stage matching, process-selected vs disk, epoch checks. Убран age-only sweep соседних export stages, owned finally cleanup сохранён. Durable owner proof/decision journal A16.2b и автоматический GC остаются pending; evidence — build-log. Без push.

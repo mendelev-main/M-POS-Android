@@ -37,3 +37,5 @@ Production клиентские данные в fixtures.
 
 
 10.11 — LO02 picker/create follow-up implemented locally: fixed-prefix pill fields/card results/optional enrollment, stale search и safe create/select flow, attach-before-consent. Адресные проверки — build-log.md; реальные клиенты/consent не менялись, device verification pending.
+
+18.11.2026 CPW01/02 implemented locally: [клиентские карточки](../../docs/CUSTOMER-PRINTER-WINDOWS.md), shared visual components +layout. HTTP/financial/entitlement rules прежние; JVM/compile — build-log, UI принимает владелец вручную. Без push.

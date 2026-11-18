@@ -101,9 +101,7 @@ internal class LoyaltyApi(private val settings: ()->BackendSettings,private val 
             Unit
         }
     }
-    private suspend fun <T> admin(generation: Long,block: suspend ()->T): T=Administration.session.authorized {
-        check(Administration.session.state.value.generation==generation) {"Сессия этой формы завершена"};block()
-    }
+    private suspend fun <T> admin(generation: Long,block: suspend ()->T): T=Administration.session.remoteAuthorized(generation,block)
     companion object {
         fun customer(row: JSONObject)=LoyaltyCustomer(row.getString("id"),row.getString("name"),row.optString("normalized_phone",row.optString("phone")),row.optString("telegram_username").takeUnless {it=="null"}.orEmpty())
         fun programs(rows: JSONArray): List<LoyaltyProgram> {

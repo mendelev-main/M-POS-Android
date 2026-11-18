@@ -3,9 +3,9 @@ package com.mendelev.mpos.data.backup
 import android.content.Context
 import android.net.Uri
 import com.mendelev.mpos.core.access.*
-import com.mendelev.mpos.core.operations.InstallationGate
 import com.mendelev.mpos.data.local.CatalogDatabase
 import com.mendelev.mpos.data.media.ProductPhotoStore
+import com.mendelev.mpos.data.media.PhotoPinKind
 import com.mendelev.mpos.domain.backup.*
 import com.mendelev.mpos.domain.catalog.CatalogFailure
 import kotlinx.coroutines.currentCoroutineContext
@@ -30,17 +30,19 @@ class NativeBackupRepository(context: Context,private val db: CatalogDatabase=Ca
     }
     private suspend fun <T> staging(block: suspend (File)->T): T {
         val parent=File(context.cacheDir,"native-backup-staging");if(!parent.isDirectory && !parent.mkdirs()) throw BackupFailure("storage","Не удалось подготовить копию")
-        // An interrupted process leaves only private disposable staging; never inspect unrelated paths.
-        parent.listFiles()?.filter {it.isDirectory && it.name.matches(Regex("[0-9a-f-]{36}")) && it.lastModified()<System.currentTimeMillis()-86_400_000}?.forEach {it.deleteRecursively()}
-        val dir=File(parent,UUID.randomUUID().toString());if(!dir.mkdir()) throw BackupFailure("storage","Не удалось подготовить копию")
-        return try {block(dir)} finally {dir.deleteRecursively()}
+        // Age is not an ownership proof: another export may still be using an old directory.
+        val dir=File(parent,UUID.randomUUID().toString())
+        return com.mendelev.mpos.data.recovery.StorageOperations.live.register(dir,com.mendelev.mpos.data.recovery.StorageOperationKind.EXPORT).use {
+            if(!dir.mkdir()) throw BackupFailure("storage","Не удалось подготовить копию")
+            try {block(dir)} finally {dir.deleteRecursively()}
+        }
     }
     override suspend fun export(uri: String): NativeBackupReport {
         val p=permit();val coroutine=currentCoroutineContext()
         return staging {root->
             val snapshot=File(root,"snapshot").apply {mkdir()}
             // Source database transaction also serializes cleanup/photos; no live DB/WAL copying.
-            val files=InstallationGate.write {Administration.session.authorized(p) {NativeSnapshotDatabase.capture(db,photos,snapshot,context)}}
+            val files=NativeSnapshotCapture.capture(db,photos,snapshot,context,p,purpose=PhotoPinKind.EXPORT)
             checkpoint("captured");coroutine.ensureActive();p.requireCurrent()
             val archive=File(root,"backup.mposnative")
             NativeBackupArchive.write(archive,files) {coroutine.ensureActive();p.requireCurrent()}

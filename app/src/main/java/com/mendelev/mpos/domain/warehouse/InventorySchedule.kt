@@ -10,7 +10,7 @@ object InventorySchedule {
         val start=InventoryRules.period(today,config.frequency)
         val complete=config.lastCompleted?.let {InventoryRules.period(LocalDate.parse(it),config.frequency)==start}==true
         if(!complete) return InventoryScheduleInfo(start,"Инвентаризация ожидает завершения всех выбранных товаров.")
-        val next=when(config.frequency) {"weekly"->start.plusWeeks(1);"quarterly"->start.plusMonths(3);else->start.plusMonths(1)}
+        val next=when(config.frequency) {"weekly"->start.plusWeeks(1);"quarterly"->start.plusMonths(3);"yearly"->start.plusYears(1);else->start.plusMonths(1)}
         return InventoryScheduleInfo(next,if(complete) "Инвентаризация в текущем периоде завершена." else "Следующее окно начнётся "+next.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))+".")
     }
 }

@@ -13,6 +13,9 @@ import com.mendelev.mpos.telegram.TelegramKeystoreCipher
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.math.BigDecimal
 import java.time.Instant
 import java.util.Base64
@@ -25,7 +28,7 @@ data class MenuPublication(val payload: String,val photos: Map<String,String>,va
 }
 
 /** Menu publication is explicit. An ordinary local catalog edit never writes to the website. */
-class BackendPublication(private val context: Context,private val http: BackendHttp=BackendHttp(),private val database: CatalogDatabase?=null,private val verify: ((BackendSettings)->Unit)?=null) {
+class BackendPublication(private val context: Context,private val http: BackendHttp=BackendHttp(),private val database: CatalogDatabase?=null,private val availabilityStarted: ((BackendSettings)->Unit)?=null,private val verify: ((BackendSettings)->Unit)?=null) {
     companion object {private val snapshotLock=Any()}
     internal fun portableState(s: BackendSettings): String = synchronized(snapshotLock) {state(s).toString()}
     private val db get()=database ?: CatalogDatabase.get(context)
@@ -85,12 +88,12 @@ class BackendPublication(private val context: Context,private val http: BackendH
             MenuPublication(JSONObject().put("deviceKey",s.deviceKey).put("deviceName",s.deviceName).put("categories",JSONArray(catRows)).put("products",JSONArray(productRows)).toString(),photos,work.products.size-eligible.size,tariffs)
         }
         // A failed GET does not register a device or block publishing the first menu.
-        val version=runCatching {same(s);http.json(s,s.tariffsPath).getLong("version").also {require(it>=0)}}.getOrNull()
+        val version=try {same(s);http.json(s,s.tariffsPath).getLong("version").also {require(it>=0)}} catch(e:CancellationException) {throw e} catch(_:Exception) {null}
         return preview.copy(tariffVersion=version)
     }
     suspend fun publish(s: BackendSettings,preview: MenuPublication,authorize: ()->Unit,progress: (String)->Unit): String {
         fun guard() {authorize();same(s)}
-        fun menu(payload: JSONObject) {guard();val r=http.json(s,s.menuPath,"POST",payload);check(r.opt("ok")==true) {"Backend не подтвердил каталог"}}
+        suspend fun menu(payload: JSONObject) {guard();val r=http.json(s,s.menuPath,"POST",payload);check(r.opt("ok")==true) {"Backend не подтвердил каталог"}}
         // Guard local persistence before the first mutation; a damaged journal must never be overwritten.
         guard();save(s,state(s))
         val payload=JSONObject(preview.payload)
@@ -107,20 +110,22 @@ class BackendPublication(private val context: Context,private val http: BackendH
                 val result=http.json(s,s.mediaPath,"POST",JSONObject().put("productId",external).put("dataUrl",data))
                 check(result.opt("ok")==true && result.optString("url").startsWith("https://")) {"Backend не подтвердил HTTPS адрес фото; проверьте PUBLIC_BASE_URL"}
                 product.put("imageUrl",result.getString("url"));uploaded++
-            } catch(e:Exception) {errors+="Не опубликовано фото: ${product.getString("name")}"}
+            } catch(e:CancellationException) {throw e} catch(e:Exception) {errors+="Не опубликовано фото: ${product.getString("name")}"}
         }
         if(uploaded>0) {progress("Сохраняем фотографии в меню…");menu(payload)}
         try {progress("Публикуем тарифы доставки…");publishTariffs(s,preview.tariffs,preview.tariffVersion,::guard)}
+        catch(e:CancellationException) {throw e}
         catch(e:Exception) {errors+="Тарифы не подтверждены: "+(if(e is BackendFailure) e.message else "повторите синхронизацию")}
         try {progress("Обновляем доступность товаров…");guard();availability(s,emptyList())}
+        catch(e:CancellationException) {throw e}
         catch(_:Exception) {errors+="Доступность не подтверждена"}
         return "Каталог опубликован: ${preview.categories} категорий, ${preview.products} товаров, $uploaded фото. "+
             if(errors.isEmpty()) "Тарифы и доступность подтверждены." else "Частичный результат. "+errors.joinToString(". ")
     }
-    private fun publishTariffs(s: BackendSettings,tariffs: String,approvedVersion: Long?,guard: ()->Unit) {
+    private suspend fun publishTariffs(s: BackendSettings,tariffs: String,approvedVersion: Long?,guard: ()->Unit) {
         val j=state(s)
         var expectedVersion=approvedVersion
-        fun send(job: JSONObject): Long {
+        suspend fun send(job: JSONObject): Long {
             guard();val result=http.json(s,s.tariffsPath,"PUT",job)
             check(result.opt("ok")==true && result.opt("version") is Number) {"Backend не подтвердил тарифы"}
             j.remove("tariffJob");save(s,j)
@@ -137,19 +142,26 @@ class BackendPublication(private val context: Context,private val http: BackendH
         j.put("tariffJob",job);save(s,j)
         send(job)
     }
-    suspend fun availability(s: BackendSettings,settled: List<String>) {
-        same(s)
-        val work=WorkspaceRepository(db).snapshot()
+    suspend fun availability(s: BackendSettings,settled: List<String>): String {
+        same(s);availabilityStarted?.invoke(s)
         val marker=db.workspace().document(WebSourceDocuments.KEY)?.payload
         if(importedCache?.first!=marker || importedCache==null) {
             val source=WebSourceDocuments.decode(db.workspace().documentsByPrefix(WebSourceDocuments.KEY).associate {it.id to it.payload})
             importedCache=marker to source?.let {WebCatalogMapping.map(it).products.associate {p->p.id to p.sourceId}}.orEmpty()
         }
         val imported=importedCache!!.second
-        val alwaysAvailable=db.workspace().documentsByPrefix(ProductDetailsCodec.PREFIX).mapNotNull {d->
-            val id=d.id.removePrefix(ProductDetailsCodec.PREFIX)
-            id.takeIf {ProductDetailsCodec.decode(d.payload,id).alwaysAvailableOnline==true}
-        }.toSet()
+        // Capture all quantity inputs and the token describing them in one read transaction.
+        // Legacy source decoding above, recipe calculation and network below do not hold Room's write queue.
+        val inputs=db.withTransaction {
+            check(db.workspace().document(WebSourceDocuments.KEY)?.payload==marker) {"Источник каталога изменился"}
+            val work=WorkspaceRepository(db).snapshot()
+            val flags=db.workspace().documentsByPrefix(ProductDetailsCodec.PREFIX).mapNotNull {d->
+                val id=d.id.removePrefix(ProductDetailsCodec.PREFIX)
+                id.takeIf {ProductDetailsCodec.decode(d.payload,id).alwaysAvailableOnline==true}
+            }.toSet()
+            Triple(work,flags,BackendReadIndex(db).availabilityToken())
+        }
+        val work=inputs.first;val alwaysAvailable=inputs.second
         val graph=work.graph.associateBy {it.id};val calculator=RecipeCalculator(work.graph)
         val items=work.products.map {p->
             OnlineAvailability.item(imported[p.id] ?: p.id,p.id in alwaysAvailable) {
@@ -158,21 +170,26 @@ class BackendPublication(private val context: Context,private val http: BackendH
                 else calculator.physicalPortions(RecipeRequest(p.id,if(p.sellingBasis=="recipe-batch") (node as RecipeProduct.Composite).yield else BigDecimal.ONE,node.unit),work.balances)
             }
         }
+        currentCoroutineContext().ensureActive();same(s)
         val j=state(s);val revision=maxOf(System.currentTimeMillis(),Math.addExact(j.getLong("availabilityRevision"),1))
         j.put("availabilityRevision",revision);save(s,j)
+        currentCoroutineContext().ensureActive();same(s)
         val result=http.json(s,s.availabilityPath,"POST",JSONObject().put("version",1).put("revision",revision).put("sampledAt",Instant.now().toString()).put("items",JSONArray(items)).put("settledWebOrderIds",JSONArray(settled)))
+        currentCoroutineContext().ensureActive();same(s)
         check(result.opt("ok")==true && result.opt("applied")==true && result.opt("ignoredAsStale")!=true) {"Backend не подтвердил новую ревизию доступности"}
+        return inputs.third
     }
     fun demand(s: BackendSettings)=state(s).optBoolean("overload",false)
     fun storeDemand(s: BackendSettings,value: Boolean) {same(s);val j=state(s);j.put("overload",value);save(s,j)}
-    fun heartbeat(s: BackendSettings) {
-        same(s);val j=state(s)
+    suspend fun heartbeat(s: BackendSettings,guard: ()->Unit={}) {
+        guard();same(s);val j=state(s)
         val revision=maxOf(System.currentTimeMillis(),Math.addExact(j.optLong("operationalRevision",0),1))
         j.put("operationalRevision",revision);save(s,j)
         val body=JSONObject().put("schemaVersion",1).put("revision",revision).put("sampledAt",Instant.now().toString())
             .put("device",JSONObject().put("key",s.deviceKey).put("name",s.deviceName)).put("demand",JSONObject().put("overload",j.optBoolean("overload",false)))
         val result=http.json(s,s.operationalPath,"POST",body)
         check(result.opt("ok")==true && result.opt("applied")==true && result.opt("ignoredAsStale")!=true) {"Backend не принял загрузку: проверьте дату планшета и ревизию"}
+        guard();same(s)
         check(http.json(s,s.heartbeatPath,"POST",JSONObject().put("schemaVersion",1).put("sampledAt",Instant.now().toString())).opt("ok")==true) {"Backend не подтвердил активность планшета"}
     }
 }

@@ -6,10 +6,11 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONObject
 import org.junit.Assert.*
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 
 class BackendTest {
-    @Test fun onlineAcceptanceSendsWebReadyEstimateWithoutQueryCredentials() {
+    @Test fun onlineAcceptanceSendsWebReadyEstimateWithoutQueryCredentials(): Unit=runBlocking {
         val calls=mutableListOf<String>()
         val transport=OnlineOrderTransport(BackendHttp(client {r->
             assertEquals("POST",r.method);assertEquals("/pos/api/orders/order-123/accept",r.url.encodedPath)
@@ -23,7 +24,7 @@ class BackendTest {
         try {transport.accept(settings,"order-123","at:25:90");fail()} catch(_:IllegalArgumentException) {}
         assertEquals(6,calls.size)
     }
-    @Test fun readyUsesWebNotificationCommandAndNeverFallsBackToSilentStatusChange() {
+    @Test fun readyUsesWebNotificationCommandAndNeverFallsBackToSilentStatusChange(): Unit=runBlocking {
         var calls=0
         val transport=OnlineOrderTransport(BackendHttp(client {r->
             calls++;assertEquals("POST",r.method);assertEquals("/pos/api/orders/order-123/ready",r.url.encodedPath)
@@ -43,7 +44,7 @@ class BackendTest {
             .header("Content-Type",if(chain.request().url.encodedPath.endsWith("events")) "text/event-stream; charset=utf-8" else "application/json")
             .body(body.toResponseBody("application/json".toMediaType())).build()
     }.build()
-    @Test fun editableRoutesRoundTripAndSecretsStayOutOfDiagnostics() {
+    @Test fun editableRoutesRoundTripAndSecretsStayOutOfDiagnostics(): Unit=runBlocking {
         val custom=settings.copy(healthPath="/v2/health",eventsPath="/events",timeoutSeconds=30).validated()
         assertEquals("https://shop.example.org/pos",custom.url)
         assertEquals(custom,BackendSettingsCodec.decode(BackendSettingsCodec.encode(custom)))
@@ -51,11 +52,11 @@ class BackendTest {
         assertFalse(custom.toString().contains(custom.url))
         assertEquals(settings.validated().target(),settings.copy(url="https://SHOP.EXAMPLE.ORG:443/pos").validated().target())
     }
-    @Test fun rejectUnsafeAddressesPathsAndCredentials() {
+    @Test fun rejectUnsafeAddressesPathsAndCredentials(): Unit=runBlocking {
         val invalid=listOf(settings.copy(url="http://example.org"),settings.copy(url="https://u:p@example.org"),settings.copy(url="https://example.org?a=b"),settings.copy(url="https://example.org/#fragment"),settings.copy(eventsPath="//foreign.example.org/events"),settings.copy(menuPath="/../menu"),settings.copy(menuPath="/%2e%2e/menu"),settings.copy(deviceKey="bad\r\nkey"),settings.copy(timeoutSeconds=0))
         invalid.forEach {try {it.validated();fail("Accepted invalid configuration")} catch(_:IllegalArgumentException) {}}
     }
-    @Test fun connectionMatchesWebHealthOnlyWithConfiguredBasePrefix() {
+    @Test fun connectionMatchesWebHealthOnlyWithConfiguredBasePrefix(): Unit=runBlocking {
         val calls=mutableListOf<String>()
         val http=BackendHttp(client {request->
             assertEquals("fixture-device-key",request.header("X-Device-Key"))
@@ -66,17 +67,17 @@ class BackendTest {
         http.check(settings)
         assertEquals(listOf("/pos/health"),calls)
     }
-    @Test fun rejectedKeyCannotBecomeSuccessfulOrLeakServerBody() {
+    @Test fun rejectedKeyCannotBecomeSuccessfulOrLeakServerBody(): Unit=runBlocking {
         val http=BackendHttp(client {r->if(r.url.encodedPath.endsWith("health")) 200 to "{\"ok\":true}" else 401 to "secret from server: fixture-device-key"})
         http.check(settings)
         try {http.checkEvents(settings);fail()} catch(e:BackendFailure) {assertEquals(401,e.status);assertFalse(e.message!!.contains(settings.deviceKey))}
     }
-    @Test fun rejectsMalformedAndOversizedResponses() {
+    @Test fun rejectsMalformedAndOversizedResponses(): Unit=runBlocking {
         listOf("[]","bad-json","x".repeat(1_048_577)).forEach {raw->
             try {BackendHttp(client {200 to raw}).json(settings,"/health");fail()} catch(_:BackendFailure) {}
         }
     }
-    @Test fun noRedirectAndNoMutationDuringConnectionAndEventsProbe() {
+    @Test fun noRedirectAndNoMutationDuringConnectionAndEventsProbe(): Unit=runBlocking {
         var count=0
         val http=BackendHttp(client {r->assertEquals("GET",r.method);assertNull(r.body);assertEquals(settings.deviceKey,r.header("X-Device-Key"));count++;200 to "event: ping\ndata: {}\n\n"})
         http.checkEvents(settings)

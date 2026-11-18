@@ -110,7 +110,8 @@ fun FoundationScreen(fixtureUrl: String? = null) {
         adminActive=admin.active,eventsCount=onlineOrders.size,updateAvailable=updateUi.candidate!=null,
         inventoryReminder=!inventoryUi.blocked && inventoryUi.snapshot?.document?.let {it.draft!=null || com.mendelev.mpos.domain.warehouse.InventoryRules.due(it.config,calendarDay)}==true) {
             if(it in setOf("workspace","settings","settingsAdmin","settingsUpdates")) navigationRequest++
-            route=if(it=="inventory" && inventoryUi.snapshot?.document?.draft!=null) "inventoryWork" else it
+            if(it=="inventoryWork") inventoryModel.openScheduledWork(calendarDay)
+            route=it
         }
     com.mendelev.mpos.core.ui.MposTheme {
         CompositionLocalProvider(LocalMposTopNavigation provides navigation) {
@@ -130,7 +131,7 @@ fun FoundationScreen(fixtureUrl: String? = null) {
                     }
                     "inventory", "inventoryWork", "inventoryHistory" -> {
                         com.mendelev.mpos.feature.inventory.InventoryScreen(inventoryModel,
-                            onBack={route=if(route=="inventoryWork" || route=="inventoryHistory") "inventory" else "settingsAdmin"},onWork={route="inventoryWork"},work=route=="inventoryWork",onPause={route="workspace"},history=route=="inventoryHistory",onHistory={route="inventoryHistory"})
+                            onBack={route=when { !admin.active || route=="inventoryWork" -> "workspace";route=="inventoryHistory" -> "inventory";else -> "settingsAdmin" }},onWork={route="inventoryWork"},work=route=="inventoryWork",onPause={route="workspace"},history=route=="inventoryHistory",onHistory={route="inventoryHistory"})
                     }
                     "stock" -> {
                         val model: com.mendelev.mpos.feature.stock.StockViewModel = viewModel(factory=object: ViewModelProvider.Factory {

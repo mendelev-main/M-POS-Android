@@ -11,6 +11,18 @@ object InstallationGate {
         check(installing==null) {"Установка обновления уже начата. Повторите действие после её завершения"}
         block()
     }
+    internal data class Timing(val waitNanos: Long,val heldNanos: Long)
+    /** Optional measurement preserves write's admission/cancellation semantics and emits after unlock. */
+    internal suspend fun <T> measuredWrite(observe: (Timing)->Unit,block: suspend ()->T): T {
+        val start=System.nanoTime();var admitted:Long?=null;var held=0L
+        try {return write {
+            admitted=System.nanoTime()
+            try {block()} finally {held=System.nanoTime()-admitted!!}
+        }} finally {
+            val wait=(admitted ?: System.nanoTime())-start
+            runCatching {observe(Timing(wait,held))}
+        }
+    }
     suspend fun <T> prepare(owner: String,block: suspend () -> T): T=mutex.withLock {
         check(installing==null) {"Установка уже запущена"}
         require(owner.isNotBlank())

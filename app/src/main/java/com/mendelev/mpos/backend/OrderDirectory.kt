@@ -5,12 +5,12 @@ import org.json.JSONObject
 internal data class OrderHistoryPage(val orders: List<JSONObject>,val nextCursor: String?)
 /** Read-only device routes. A failed/partial read is never permission to clear the cached inbox. */
 internal class OrderDirectory(private val http: BackendHttp=BackendHttp()) {
-    fun current(settings: BackendSettings): List<JSONObject> {
+    suspend fun current(settings: BackendSettings): List<JSONObject> {
         val response=read(settings,settings.ordersPath+"/current")
         check(response.opt("complete")==true) {"Backend не подтвердил полный список текущих заказов"}
         return rows(response,1000).also {list->check(list.all {it.getString("status")=="new" && it.getJSONArray("order_items").length()>0}) {"Backend вернул некорректный список новых заказов"}}
     }
-    fun history(settings: BackendSettings,cursor: String?): OrderHistoryPage {
+    suspend fun history(settings: BackendSettings,cursor: String?): OrderHistoryPage {
         require(cursor==null || cursor.matches(Regex("[A-Za-z0-9_-]{1,512}")))
         val response=read(settings,settings.ordersPath+"/history?limit=5"+(cursor?.let {"&cursor=$it"} ?: ""))
         val orders=rows(response,5)
@@ -20,7 +20,7 @@ internal class OrderDirectory(private val http: BackendHttp=BackendHttp()) {
         check(next==null || next.matches(Regex("[A-Za-z0-9_-]{1,512}")) && next!=cursor && orders.isNotEmpty()) {"Backend вернул некорректную страницу истории"}
         return OrderHistoryPage(orders,next)
     }
-    private fun read(s: BackendSettings,path: String): JSONObject=try {http.json(s,path)} catch(e:BackendFailure) {
+    private suspend fun read(s: BackendSettings,path: String): JSONObject=try {http.json(s,path)} catch(e:BackendFailure) {
         if(e.status==404) throw BackendFailure("Для обновления событий и общей истории нужно обновить backend",404)
         if(e.status==409 && e.code=="CURRENT_QUEUE_TOO_LARGE") throw BackendFailure("Очередь слишком велика для полной загрузки. Рабочие данные сохранены",409)
         throw e

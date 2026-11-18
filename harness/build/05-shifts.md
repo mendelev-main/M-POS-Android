@@ -98,3 +98,9 @@ H01: повтор закрытия не дублирует; H02: деньги с
 
 
 2026-11-10: employee legacy role теперь metadata, отдельная AdminSession; operator dictionary permissions и формы — ../../docs/OPERATOR-DIRECTORIES-STAFF.md. Local implemented, runtime/device pending.
+
+2026-11-15 A10.1 SC01–SC05 implemented locally: [выборки наличных по нужным сменам](../../docs/A10-SCOPED-CASH-READS.md). Snapshot/dashboard/history/replay без полного Kotlin cash journal в current row format; legacy/read-only и номера по source chains сохранены. Evidence — harness/build-log.md, schema9/formats прежние; A10.2 нумерационная проекция/индексация отдельно.
+
+2026-11-15 A10.2 SC06–SC08 implemented locally: [TEMP indexes и numbering projection](../../docs/A10-SHIFT-READ-INDEX.md). Shared source для dashboard/owner/Telegram opened; hot path индексирован, cold/relevant mutation rebuild прежним алгоритмом. Main schema/backup unchanged. 18focused/356API36/548JVM+lint/build — passed; команды/ограничения в build-log, физическая/remote CI acceptance отдельно.
+
+2026-11-16 A17.1/AB01–AB03 implemented locally: [read admission и coherent analytics capture](../../docs/A17-CRITICAL-SECTIONS.md), pure report compute после Room transaction, final generation guard, suspend preparation сменного/owner Telegram report. Мутации/денежная авторизация/исторические правила прежние. Evidence — build-log; A17.2 и physical traces не закрыты.

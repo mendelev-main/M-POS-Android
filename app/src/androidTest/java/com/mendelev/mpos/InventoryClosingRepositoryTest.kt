@@ -61,7 +61,7 @@ class InventoryClosingRepositoryTest {
         val db=memory()
         try {
             val r=prepare(db);val c=close(r);val docs=db.workspace().documents();val b=db.catalog().balance("p-closing")
-            for(n in 1..3) {var writes=0;assertTrue(runCatching {InventoryRepository(db,afterWrite={if(++writes==n) error("fail")}).commit(c)}.isFailure);assertEquals(docs,db.workspace().documents());assertNull(db.catalog().result(c.commandId));assertEquals(b,db.catalog().balance("p-closing"))}
+            for(n in 1..4) {var writes=0;assertTrue(runCatching {InventoryRepository(db,afterWrite={if(++writes==n) error("fail")}).commit(c)}.isFailure);assertEquals(docs,db.workspace().documents());assertNull(db.catalog().result(c.commandId));assertEquals(b,db.catalog().balance("p-closing"))}
             db.openHelper.writableDatabase.execSQL("CREATE TRIGGER fail_close BEFORE INSERT ON audit_events WHEN NEW.action='inventory.complete' BEGIN SELECT RAISE(ABORT,'test'); END")
             assertTrue(runCatching {r.commit(c)}.isFailure);assertEquals(docs,db.workspace().documents());db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_close")
             assertTrue(runCatching {InventoryRepository(db,afterCommit={error("reply")}).commit(c)}.isFailure)
@@ -84,8 +84,8 @@ class InventoryClosingRepositoryTest {
         try {
             val r=prepare(db);val doc=db.workspace().document(InventoryCodec.KEY)!!;val v2=JSONObject(doc.payload).put("version",2);v2.remove("history");db.workspace().put(doc.copy(payload=v2.toString()))
             assertTrue(r.snapshot().document.history.isEmpty());assertNotNull(r.snapshot().document.draft!!.counts.single().fixed)
-            r.commit(close(r));val closed=db.workspace().document(InventoryCodec.KEY)!!;val bad=JSONObject(closed.payload);bad.getJSONArray("history").getJSONObject(0).put("lossMinor",1)
-            db.workspace().put(closed.copy(payload=bad.toString()));assertTrue(runCatching {r.snapshot()}.isFailure);assertEquals(bad.toString(),db.workspace().document(InventoryCodec.KEY)!!.payload)
+            r.commit(close(r));val closed=db.workspace().inventoryRecordDocuments().single();val bad=JSONObject(closed.payload);bad.getJSONArray("history").getJSONObject(0).put("lossMinor",1)
+            db.workspace().put(closed.copy(payload=bad.toString()));assertTrue(runCatching {r.snapshot()}.isFailure);assertEquals(bad.toString(),db.workspace().document(closed.id)!!.payload)
         } finally {db.close()}
     }
     @Test fun adhocCompletionDoesNotSuppressScheduledReminder(): Unit=runBlocking {

@@ -30,7 +30,7 @@ internal object NativeRestoreValidator {
                 target.execSQL("PRAGMA foreign_keys=OFF")
                 target.beginTransaction()
                 try {
-                    for(t in NativeSnapshotDatabase.tables) target.execSQL("DELETE FROM "+quote(t))
+                    for(t in NativeSnapshotDatabase.tables.filter {it!="room_master_table"}) target.execSQL("DELETE FROM "+quote(t))
                     var rowCount=0L
                     for(t in NativeSnapshotDatabase.tables) {
                         val columns=target.query("SELECT * FROM "+quote(t)+" LIMIT 0").use {it.columnNames}
@@ -50,7 +50,8 @@ internal object NativeRestoreValidator {
                                     android.database.Cursor.FIELD_TYPE_BLOB->statement.bindBlob(i+1,rows.getBlob(i))
                                     else->error("unexpected float")
                                 }}
-                                statement.executeInsert()
+                                // Validate all source types, including metadata, but keep current scratch identity.
+                                if(t!="room_master_table") statement.executeInsert()
                             }}
                         }
                     }
@@ -117,7 +118,7 @@ internal object NativeRestoreValidator {
         WebCandidateValidation.validate(db,validationSource)
         for(d in docs.values) {
             currentCoroutineContext().ensureActive()
-            require(d.revision>=0 && (d.id in known || d.id.startsWith(com.mendelev.mpos.data.backup.NativeRuntimeSnapshot.PREFIX) || d.id.startsWith(WebReceiptIndex.PREFIX) || d.id.startsWith(WebShiftSummary.PREFIX) || LoyaltyEffectCodec.owns(d.id) || OnlineOrderCodec.owns(d.id) || ProductDetailsCodec.owns(d.id) || CategoryChannelsCodec.owns(d.id) || d.id.startsWith("parked:") || WebLegacyHistoryDocuments.owns(d.id) || WebImportedPaymentDocuments.owns(d.id) || WebSourceDocuments.owns(d.id) || WebProductMetadataDocuments.owns(d.id) || d.id in setOf(WebCandidateDatabase.BASELINE,WebCandidateDatabase.BASIS,WebOrderDefaults.KEY)))
+            require(d.revision>=0 && (d.id in known || d.id.startsWith(InventoryRecordStore.PREFIX) || d.id.startsWith(PostedReceivingRecordStore.PREFIX) || d.id.startsWith(ShiftCashRecordStore.PREFIX) || d.id.startsWith(com.mendelev.mpos.data.backup.NativeRuntimeSnapshot.PREFIX) || d.id.startsWith(WebReceiptIndex.PREFIX) || d.id.startsWith(WebShiftSummary.PREFIX) || LoyaltyEffectCodec.owns(d.id) || OnlineOrderCodec.owns(d.id) || ProductDetailsCodec.owns(d.id) || CategoryChannelsCodec.owns(d.id) || d.id.startsWith("parked:") || WebLegacyHistoryDocuments.owns(d.id) || WebImportedPaymentDocuments.owns(d.id) || WebSourceDocuments.owns(d.id) || WebProductMetadataDocuments.owns(d.id) || d.id in setOf(WebCandidateDatabase.BASELINE,WebCandidateDatabase.BASIS,WebOrderDefaults.KEY)))
             if(WebLegacyHistoryDocuments.owns(d.id) || WebImportedPaymentDocuments.owns(d.id) || WebProductMetadataDocuments.owns(d.id))require(d.revision==1L)
             // Part envelopes contain only integer version + escaped text. Fractional source facts are validated by the dedicated codec above.
             strict(d.payload)
@@ -151,8 +152,8 @@ internal object NativeRestoreValidator {
         docs[PurchaseDraftCodec.KEY]?.let {PurchaseDraftCodec.decode(it.payload)}
         WebPendingPurchaseValidation.validate(db,docs[PurchaseOrderCodec.KEY]?.let {PurchaseOrderCodec.decode(it.payload)}.orEmpty(),validationSource)
         docs[ReceivingCodec.KEY]?.let {ReceivingCodec.decode(it.payload)}
-        docs[PostedReceivingCodec.KEY]?.let {PostedReceivingCodec.decode(it.payload)}
-        docs[InventoryCodec.KEY]?.let {InventoryCodec.decode(it.payload)}
+        PostedReceivingStore(db).all()
+        InventoryRecordStore(db).state()
         docs["checkout"]?.let {val j=JSONObject(it.payload);number(j,"version");if(j.has("discarded")) require(j.get("discarded") is Boolean);if(!j.optBoolean("discarded",false)) checkoutShape(j)}
         docs["split-progress"]?.let {
             val j=JSONObject(it.payload);number(j,"version");require(j.get("completed") is Boolean)

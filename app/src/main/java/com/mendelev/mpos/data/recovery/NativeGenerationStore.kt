@@ -95,4 +95,6 @@ object AppDataset {
     fun store(context: Context): NativeGenerationStore {initialize(context);return store!!}
     fun paths(context: Context): DatasetPaths {initialize(context);return chosen!!.getOrThrow()}
     fun mediaRoot(original: File): File=if(originalFiles?.absolutePath==original.absolutePath) chosen!!.getOrThrow().mediaRoot else original
+    @Synchronized internal fun storageObservation(): StorageProcessObservation =
+        StorageProcessObservation(chosen != null, chosen?.getOrNull()?.id, runtime.blocking.value != null)
 }

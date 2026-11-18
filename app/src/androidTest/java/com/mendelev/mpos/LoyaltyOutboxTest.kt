@@ -7,11 +7,11 @@ import com.mendelev.mpos.backend.*
 import com.mendelev.mpos.data.local.*
 import com.mendelev.mpos.domain.loyalty.*
 import com.mendelev.mpos.domain.workspace.*
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.*
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
-import okio.Buffer
+import okio.*
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -78,4 +78,26 @@ class LoyaltyOutboxTest {
             assertEquals("http_409",outbox.read(receipt.id)!!.blocked)
         } finally {db.close()}
     }
+    @Test fun cancelledHttpKeepsDurableIntentAndOriginalIdempotencyBody(): Unit=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
+        val pipe=Pipe(4096);val entered=CompletableDeferred<Unit>();val cancelled=CompletableDeferred<Unit>()
+        val bodies=mutableListOf<String>()
+        val client=OkHttpClient.Builder().eventListener(object:EventListener() {override fun canceled(call:Call) {runCatching {pipe.sink.close()};cancelled.complete(Unit)}})
+            .addInterceptor {chain->
+                val sink=Buffer();chain.request().body!!.writeTo(sink);bodies+=sink.readUtf8();entered.complete(Unit)
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                    .body(object:ResponseBody() {private val stream=pipe.source.buffer();override fun contentType()="application/json".toMediaType();override fun contentLength()=-1L;override fun source()=stream}).build()
+            }.build()
+        try {
+            val outbox=LoyaltyOutbox(db);db.withTransaction {seed(db,outbox)}
+            val original=outbox.read(receipt.id)!!
+            val job=launch {LoyaltyDelivery.deliver(outbox,settings,BackendHttp(client)) {}}
+            withTimeout(5000) {entered.await()};withTimeout(1000) {job.cancelAndJoin();cancelled.await()}
+            val saved=LoyaltyOutbox(db).read(receipt.id)!!
+            assertEquals(original,saved);assertFalse(saved.saleDone);assertEquals(listOf(original.body),bodies)
+            assertEquals(receipt,db.sales().receipt(receipt.id))
+            assertEquals(original,LoyaltyOutbox(db).pending(settings.loyaltyTarget(),"fixture").single())
+        } finally {runCatching {pipe.sink.close()};runCatching {pipe.source.close()};client.dispatcher.executorService.shutdownNow();client.connectionPool.evictAll();db.close()}
+    }
+
 }

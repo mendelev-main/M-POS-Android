@@ -12,19 +12,24 @@ import java.util.UUID
 
 data class InventoryInlineCount(val draftId: String,val product: InventoryProduct,val generation: String,val raw: String)
 data class InventoryCountForm(val draftId: String,val product: InventoryProduct,val generation: String,val raw: String="",val discarding: Boolean=false)
-data class InventoryUi(val snapshot: InventorySnapshot?=null,val form: InventoryConfig?=null,val pending: Boolean=false,val autosaving: Boolean=false,val blocked: Boolean=true,val unresolved: InventoryCommand?=null,val message: String?=null,val countForm: InventoryCountForm?=null,val closedId: String?=null,val canEdit: Boolean=false,val inlineInputs: Map<String,InventoryInlineCount> = emptyMap()) {
+data class InventoryUi(val snapshot: InventorySnapshot?=null,val form: InventoryConfig?=null,val pending: Boolean=false,val autosaving: Boolean=false,val blocked: Boolean=true,val unresolved: InventoryCommand?=null,val message: String?=null,val countForm: InventoryCountForm?=null,val closedId: String?=null,val canEdit: Boolean=false,val inlineInputs: Map<String,InventoryInlineCount> = emptyMap(),val configurationSaving: Boolean=false) {
     val dirty get()=(form!=null && form!=snapshot?.document?.config) || countForm!=null
 }
 class InventoryViewModel(private val access: InventoryAccess): ViewModel() {
     private val mutable=MutableStateFlow(InventoryUi());val state=mutable.asStateFlow()
     private val forms=AdminForms(viewModelScope)
     // Configuration is administrative; the active stock count is operational.
-    private fun revoke() {mutable.update {it.copy(form=it.snapshot?.document?.config)}}
+    private var configurationRequest: InventoryConfig?=null
+    private var configurationJob: Job?=null
+    // Only one autosave can be unresolved; retain its first authority without adding every
+    // checkbox click to the long-lived administrative form's command registry.
+    private var configurationAuthority: Pair<String,com.mendelev.mpos.core.access.AdminAuthorization>?=null
+    private fun revoke() {configurationRequest=null;mutable.update {it.copy(form=it.snapshot?.document?.config,configurationSaving=false)}}
     private fun update(change: (InventoryUi)->InventoryUi) {mutable.update {change(it).copy(canEdit=true)}}
     init {forms.watch(::revoke);refresh()}
     private fun available()=!state.value.pending && !state.value.blocked && state.value.unresolved==null
     fun refresh() {
-        if(state.value.pending || state.value.unresolved!=null || state.value.dirty) return
+        if(state.value.pending || state.value.unresolved!=null || state.value.dirty || state.value.configurationSaving) return
         forms.reopen(::revoke)
         update {it.copy(pending=true,message=null)}
         viewModelScope.launch {
@@ -35,14 +40,66 @@ class InventoryViewModel(private val access: InventoryAccess): ViewModel() {
         }
     }
     fun change(edit: (InventoryConfig)->InventoryConfig) {if(forms.current() && available() && state.value.countForm==null) update {it.copy(form=it.form?.let(edit),message=null)}}
+    /** Latest desired config is retained while the previous revision is being committed. */
+    fun configure(edit: (InventoryConfig)->InventoryConfig) {
+        val ui=state.value
+        val writingConfig=ui.pending && ui.autosaving && ui.configurationSaving && (ui.unresolved==null || ui.unresolved.action is InventoryAction.Configure)
+        if(!forms.current() || ui.blocked || ui.countForm!=null || ui.pending && !writingConfig || ui.unresolved!=null && !writingConfig) return
+        val base=ui.form ?: ui.snapshot?.document?.config ?: return
+        val next=edit(base).let {it.copy(enabled=it.productIds.isNotEmpty(),productIds=it.productIds.toSet())}
+        try {InventoryRules.validate(next)} catch(e:Exception) {update {it.copy(message=e.message)};return}
+        configurationRequest=next
+        update {it.copy(form=next,configurationSaving=true,message=null)}
+        drainConfiguration()
+    }
+    private fun drainConfiguration() {
+        if(configurationJob?.isActive==true) return
+        configurationJob=viewModelScope.launch {
+            try {
+                while(true) {
+                    state.first {!it.pending}
+                    if(!forms.current() || state.value.blocked || state.value.unresolved!=null) break
+                    val desired=configurationRequest ?: break
+                    val snapshot=state.value.snapshot ?: break
+                    if(desired==snapshot.document.config) {configurationRequest=null;break}
+                    val command=InventoryCommand(UUID.randomUUID().toString(),snapshot.ownerId,snapshot.revision,InventoryAction.Configure(desired))
+                    submit(command,autosaving=true,configurationAutosave=true)?.join()
+                    if(state.value.blocked || state.value.unresolved!=null || state.value.snapshot?.document?.config!=desired) {
+                        // A known rejection rolls back the selection. Unknown outcomes retain the
+                        // same command for retry and do not admit another configuration write.
+                        if(state.value.unresolved==null) {configurationRequest=null;update {it.copy(form=it.snapshot?.document?.config)}}
+                        break
+                    }
+                    if(configurationRequest==desired) configurationRequest=null
+                }
+            } finally {update {it.copy(configurationSaving=configurationRequest!=null)}}
+        }
+    }
+    fun flushConfiguration(done: ()->Unit) {
+        viewModelScope.launch {
+            configurationJob?.join()
+            if(configurationRequest==null && available() && !state.value.dirty) done()
+        }
+    }
     fun discard() {if(!state.value.pending && state.value.unresolved==null) update {it.copy(form=it.snapshot?.document?.config,message=null)}}
     fun save() {if(!forms.current() || state.value.countForm!=null) return;state.value.form?.let {submitAction(InventoryAction.Configure(it.copy(enabled=true)))}}
     fun start(type: String) {
         if(state.value.dirty) {update {it.copy(message="Сначала сохраните настройки")};return}
         submitAction(InventoryAction.Start(UUID.randomUUID().toString(),type))
     }
+    /** Top-bar reminder uses the saved schedule, never the administrative configuration page. */
+    fun openScheduledWork(today: java.time.LocalDate=java.time.LocalDate.now()) {
+        if(state.value.configurationSaving) {flushConfiguration {openScheduledWork(today)};return}
+        viewModelScope.launch {
+            state.first { !it.pending }
+            if(!available() || state.value.dirty) return@launch
+            val snapshot=state.value.snapshot ?: return@launch
+            if(InventoryEntryRules.startScheduled(snapshot.document.config,snapshot.document.draft!=null,today)) start("scheduled")
+        }
+    }
     fun explainIncomplete() {update {it.copy(message="Сначала зафиксируйте остаток каждого товара")}}
     fun startConfigured(type: String) {
+        if(state.value.configurationSaving) {flushConfiguration {startConfigured(type)};return}
         if(!available()) return
         if(!state.value.dirty) {start(type);return}
         val snapshot=state.value.snapshot ?: return
@@ -155,9 +212,17 @@ class InventoryViewModel(private val access: InventoryAccess): ViewModel() {
             }
         }
     }
-    fun retry() {if(!state.value.pending) state.value.unresolved?.let(::submit)}
-    private fun submit(c: InventoryCommand,autosaving: Boolean=false): Job? {
-        val permit=try {if(c.action is InventoryAction.Configure) forms.command(c.commandId) else null} catch(e:CatalogFailure) {update {it.copy(message=e.message)};return null}
+    fun retry() {
+        if(!state.value.pending) state.value.unresolved?.let {command->
+            val job=submit(command,autosaving=command.action is InventoryAction.Configure)
+            if(command.action is InventoryAction.Configure) viewModelScope.launch {job?.join();drainConfiguration()}
+        }
+    }
+    private fun submit(c: InventoryCommand,autosaving: Boolean=false,configurationAutosave: Boolean=false): Job? {
+        val permit=try {if(c.action is InventoryAction.Configure) {
+            configurationAuthority?.takeIf {it.first==c.commandId}?.second
+                ?: if(configurationAutosave) forms.permit().also {configurationAuthority=c.commandId to it} else forms.command(c.commandId)
+        } else null} catch(e:CatalogFailure) {update {it.copy(message=e.message)};return null}
         update {it.copy(pending=true,autosaving=autosaving,unresolved=c,message=null)}
         return viewModelScope.launch {
             try {withContext(Dispatchers.IO) {access.outcome(c) ?: if(permit!=null) permit.write {access.commit(c)} else access.commit(c)};saved(c)}
@@ -174,7 +239,7 @@ class InventoryViewModel(private val access: InventoryAccess): ViewModel() {
     private suspend fun saved(c: InventoryCommand) {
         // Keep the current form and rows mounted until the fresh snapshot is ready.
         update {it.copy(unresolved=null,countForm=null,closedId=(c.action as? InventoryAction.Finish)?.draftId,message=null)}
-        try {val s=withContext(Dispatchers.IO) {access.snapshot()};update {it.copy(snapshot=s,form=s.document.config,blocked=false)}}
+        try {val s=withContext(Dispatchers.IO) {access.snapshot()};update {it.copy(snapshot=s,form=if(c.action is InventoryAction.Configure && configurationRequest!=null) it.form else s.document.config,blocked=false)}}
         catch(e:CancellationException) {throw e}
         catch(_:Exception) {update {it.copy(blocked=true,form=null,message="Изменение сохранено. Повторите чтение")}}
     }

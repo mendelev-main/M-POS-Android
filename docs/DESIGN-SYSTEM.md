@@ -193,3 +193,7 @@ TransientMessages(viewModelScope) отделён от validation errors: пов�
 13.11.2026 SF13 заменяет прежний боковой gutter28dp у MposFolderPanel: вкладки от края до края панели, равные доли/gap20dp, внешний край активной первой/последней вкладки соединён с боком панели. Контракт SUPPLIES-FOLDER-UI.md.
 
 13.11.2026 SF14: подложка MposFolderPanel остаётся от края до края, цветная кнопка внутри —88% ширины доли/minHeight34, font13/icon16; hit target56. SHC11: общая высота колонок кассы, кнопка закрытия220dp по центру строки заголовка, без второстепенных подписей.
+
+18.11.2026 IV14: admin Inventory переиспользует вариант кассовой смены: surface cards r20/border1/padding18, actions r14/44–48dp, product rows r13/border1, selected soft-green light#E3F3EB/dark#233E34 + ink light#167451/dark#8FE0BE. Operational work screen не перекрашивается этим admin вариантом; поиск/checkbox catalogue — keyed lazy rows. Контракт INVENTORY-UI-PARITY.md.
+
+18.11.2026 CPW/PCW: карточки клиента и принтера используют текущий cash-shift вариант r20/outline1/padding18; action44/r14 и operation rows r13. Модальные width720(checkout)/980(printer), padding24/gap18; admin profile content max1240 с gap18. Контракт CUSTOMER-PRINTER-WINDOWS.md. Shared CustomerAppearance поверх Mpos controls, без отдельных бизнес-расчётов.

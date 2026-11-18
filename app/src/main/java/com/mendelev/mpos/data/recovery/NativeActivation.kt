@@ -2,6 +2,8 @@ package com.mendelev.mpos.data.recovery
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import androidx.room.Room
+import androidx.room.RoomDatabase
 import androidx.room.withTransaction
 import com.mendelev.mpos.core.access.*
 import com.mendelev.mpos.core.operations.InstallationGate
@@ -39,7 +41,7 @@ internal object NativeWriteSeal {
         }
     }
 }
-/** The old process never opens the new generation, even after the pointer commit. */
+/** No repositories use the new generation; an isolated legacy clone may be opened for schema migration before admission. */
 internal class NativeActivation(private val context: Context,private val db: CatalogDatabase,private val photos: ProductPhotoStore,
     private val store: NativeGenerationStore,private val runtime: RecoveryRuntime,private val checkpoint: (String)->Unit={}) {
     suspend fun apply(prepared: PreparedNativeRestore,source: NativeBackupFiles,sourceFingerprint: String,work: File,p: AdminAuthorization,confirmed: Boolean,activeConfirmed: Boolean): NativeActivationResult {
@@ -54,6 +56,14 @@ internal class NativeActivation(private val context: Context,private val db: Cat
         var journalStarted=false
         try {
             NativeGenerationStore.durableCopy(source.database,next.database)
+            if(source.schemaVersion==9) {
+                val candidate=Room.databaseBuilder(context,CatalogDatabase::class.java,next.database.absolutePath)
+                    .addMigrations(CatalogDatabase.MIGRATION_9_10).setJournalMode(RoomDatabase.JournalMode.TRUNCATE).build()
+                try {candidate.openHelper.writableDatabase.execSQL("PRAGMA synchronous=FULL")} finally {candidate.close()}
+                java.io.RandomAccessFile(next.database,"rw").use {it.fd.sync()}
+                NativeGenerationStore.sync(next.mediaRoot)
+                checkpoint("candidateMigrated");p.requireCurrent();currentCoroutineContext().ensureActive()
+            }
             source.photos.forEach {(id,file)->p.requireCurrent();currentCoroutineContext().ensureActive();NativeGenerationStore.durableCopy(file,File(File(next.mediaRoot,"product-photos"),id))}
             NativeGenerationStore.sync(File(next.mediaRoot,"product-photos"));NativeGenerationStore.sync(next.mediaRoot)
             val nextFiles=NativeSnapshotDatabase.activeFiles(next.database,next.mediaRoot)

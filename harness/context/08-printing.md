@@ -7,3 +7,5 @@
 Не запускать реальные принтеры ради проверки. JVM/fake transport + compile instrumented; D05 требует бумажных образцов владельца. Модули06/09, Telegram, printer backup/import не включены. Локальная сетка настроек и модальный редактор сохранены по последнему решению владельца.
 
 2026-11-10: по запросу текущего Web исправлены row geometry, bitmap margins, split/cash, loyalty и LF перед cut. Источники/нюансы/проверки: ../../docs/PRINT-CATEGORIES-TOPBAR-PARITY.md. D05 физическая приёмка pending. Без remote.
+
+18.11.2026 PCW01/02: grouped printer editor/advanced collapse, все PrinterConfiguration поля retained, categories transform актуальной формы, footer44/r14, compact delete confirmation с возвращением в editor; preview renderer не менялся. Контракт ../../docs/CUSTOMER-PRINTER-WINDOWS.md; local checks — build-log, не реальная печать/UI. Без push.

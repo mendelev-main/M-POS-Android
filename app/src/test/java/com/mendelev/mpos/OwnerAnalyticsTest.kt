@@ -3,6 +3,7 @@ package com.mendelev.mpos
 import com.mendelev.mpos.telegram.*
 import com.mendelev.mpos.domain.report.ReportDetailLine
 import org.junit.Assert.*
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import java.math.BigDecimal
 import java.math.BigInteger
@@ -81,7 +82,7 @@ class OwnerAnalyticsTest {
         assertNotEquals(OwnerStatsRouting.key(OwnerStatsKind.MONTH,"first",at,zone,0),OwnerStatsRouting.key(OwnerStatsKind.MONTH,"second",at+8*3600000,zone,0))
         assertEquals(OwnerStatsRouting.key(OwnerStatsKind.SHIFT,"first",at,zone,0),OwnerStatsRouting.key(OwnerStatsKind.SHIFT,"first",at,zone,0))
     }
-    @Test fun groupFailureDoesNotPreventOwnerDeliveryAndRepeatIsSuppressed() {
+    @Test fun groupFailureDoesNotPreventOwnerDeliveryAndRepeatIsSuppressed(): Unit=runBlocking {
         val states=mutableMapOf<String,String>();val recipients=mutableListOf<String>()
         val journal=object: TelegramDeliveryJournal {override fun state(key: String)=states[key];override fun put(key: String,state: String) {states[key]=state}}
         val delivery=TelegramDelivery(journal,TelegramTransport {s,_->recipients+=s.chatId;if(s.chatId==settings.chatId) throw TelegramFailure("group denied",true)})

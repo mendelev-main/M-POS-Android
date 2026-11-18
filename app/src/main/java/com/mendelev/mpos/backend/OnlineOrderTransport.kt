@@ -5,11 +5,11 @@ import org.json.JSONObject
 
 /** Web protocol: these commands also drive server-side customer notifications. */
 internal class OnlineOrderTransport(private val http: BackendHttp=BackendHttp()) {
-    fun accept(settings: BackendSettings,id: String,estimate: String): JSONObject {
+    suspend fun accept(settings: BackendSettings,id: String,estimate: String): JSONObject {
         require(OnlineOrderCodec.estimate(estimate)) {"Выберите время готовности"}
         return http.json(settings,path(settings,id,"accept"),"POST",JSONObject().put("readyEstimate",estimate))
     }
-    fun ready(settings: BackendSettings,id: String) {
+    suspend fun ready(settings: BackendSettings,id: String) {
         val result=http.json(settings,path(settings,id,"ready"),"POST",JSONObject())
         check(result.opt("ok")==true) {"Backend не подтвердил готовность"}
         result.optJSONObject("order")?.let {order->
@@ -17,7 +17,7 @@ internal class OnlineOrderTransport(private val http: BackendHttp=BackendHttp())
         }
     }
     /** Reviewed backend status route only updates SQL; unlike accept/ready it sends no notification. */
-    fun cancelSilently(settings: BackendSettings,id: String) {
+    suspend fun cancelSilently(settings: BackendSettings,id: String) {
         val result=http.json(settings,path(settings,id,"status"),"PATCH",JSONObject().put("status","cancelled"))
         val order=result.optJSONObject("order")
         check(result.opt("ok")==true && order?.optString("id")==id && order.optString("status")=="cancelled") {"Backend не подтвердил удаление заказа"}

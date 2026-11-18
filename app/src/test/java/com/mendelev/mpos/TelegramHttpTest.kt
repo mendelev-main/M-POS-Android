@@ -4,12 +4,13 @@ import com.mendelev.mpos.telegram.*
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import java.util.concurrent.TimeUnit
 
 class TelegramHttpTest {
     private val s=TelegramSettings(botToken="123456:"+"B".repeat(32),chatId="-1001234567890",threadId="12")
-    @Test fun multiplePagesUseOneAlbumRequestWithOneCaptionAndOrderedAttachments() {
+    @Test fun multiplePagesUseOneAlbumRequestWithOneCaptionAndOrderedAttachments(): Unit=runBlocking {
         val server=MockWebServer();server.start()
         try {
             server.enqueue(MockResponse().setBody("{\"ok\":true,\"result\":[]}"))
@@ -23,14 +24,14 @@ class TelegramHttpTest {
             assertTrue(body.contains("message_thread_id"))
         } finally {server.shutdown()}
     }
-    @Test fun reportFormatPreservesEveryPageAndNeverSplitsLargeReportIntoRequests() {
+    @Test fun reportFormatPreservesEveryPageAndNeverSplitsLargeReportIntoRequests(): Unit=runBlocking {
         val rendered=mutableListOf<Int>();var pdfs=0
         fun message(count: Int)=OwnerReportBundle.message("Report",count,{rendered+=it;byteArrayOf(1)},{pdfs++;byteArrayOf(2)})
         assertEquals("image/png",message(1).attachment!!.mediaType)
         rendered.clear();assertEquals(10,message(10).album.size);assertEquals((0..9).toList(),rendered)
         rendered.clear();assertEquals("application/pdf",message(11).attachment!!.mediaType);assertTrue(rendered.isEmpty());assertEquals(1,pdfs)
     }
-    @Test fun failedAlbumIsNotRetriedByPageOrAfterDispatcherReopen() {
+    @Test fun failedAlbumIsNotRetriedByPageOrAfterDispatcherReopen(): Unit=runBlocking {
         val states=mutableMapOf<String,String>();var sends=0;var renders=0
         val journal=object: TelegramDeliveryJournal {override fun state(key: String)=states[key];override fun put(key: String,state: String) {states[key]=state}}
         val transport=TelegramTransport {_,m->sends++;assertEquals(3,m.album.size);throw TelegramFailure("unknown")}
@@ -39,7 +40,7 @@ class TelegramHttpTest {
         assertTrue(TelegramDelivery(journal,transport).send("bundle",s) {payload()}.skipped)
         assertEquals(1,sends);assertEquals(3,renders);assertEquals("unknown",states["bundle"])
     }
-    @Test fun textPhotoAndPdfUseExpectedMethodsAndTopic() {
+    @Test fun textPhotoAndPdfUseExpectedMethodsAndTopic(): Unit=runBlocking {
         val server=MockWebServer();server.start()
         try {
             val transport=TelegramHttpTransport(baseUrl=server.url("/"))
@@ -53,7 +54,7 @@ class TelegramHttpTest {
             assertEquals(3,server.requestCount)
         } finally {server.shutdown()}
     }
-    @Test fun redirectIsNotFollowedAndTelegramErrorIsSanitized() {
+    @Test fun redirectIsNotFollowedAndTelegramErrorIsSanitized(): Unit=runBlocking {
         val server=MockWebServer();server.start()
         try {
             val transport=TelegramHttpTransport(baseUrl=server.url("/"))

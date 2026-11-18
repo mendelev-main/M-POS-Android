@@ -40,7 +40,7 @@ data class ModifierOptionEntity(val ownerId: String, val id: String, val groupId
 @Entity(tableName = "stock_balances", foreignKeys = [ForeignKey(entity = ProductEntity::class, parentColumns = ["id"], childColumns = ["productId"], onDelete = ForeignKey.RESTRICT)])
 data class BalanceEntity(@PrimaryKey val productId: String, val quantity: String, val revision: Long)
 
-@Entity(tableName = "stock_movements", foreignKeys = [ForeignKey(entity = ProductEntity::class, parentColumns = ["id"], childColumns = ["productId"], onDelete = ForeignKey.RESTRICT)], indices = [Index("productId"), Index(value = ["commandId"], unique = true)])
+@Entity(tableName = "stock_movements", foreignKeys = [ForeignKey(entity = ProductEntity::class, parentColumns = ["id"], childColumns = ["productId"], onDelete = ForeignKey.RESTRICT)], indices = [Index("productId"), Index(value = ["commandId"], unique = true), Index(value=["productId","createdAt","id"],orders=[Index.Order.ASC,Index.Order.DESC,Index.Order.DESC])])
 data class MovementEntity(@PrimaryKey val id: String, val productId: String, val delta: String, val source: String,
     val commandId: String, val createdAt: Long, val reason: String? = null, val unit: String? = null)
 
@@ -60,11 +60,24 @@ data class WorkspaceRevision(val id: String,val revision: Long)
 
 @Dao
 interface WorkspaceDao {
+    @Query("SELECT * FROM workspace_documents WHERE id >= 'cash-entry:' AND id < 'cash-entry;' ORDER BY id")
+    suspend fun cashRecordDocuments(): List<WorkspaceDocument>
+    @Query("SELECT * FROM workspace_documents WHERE id >= 'receiving-entry:' AND id < 'receiving-entry;' ORDER BY id")
+    suspend fun postedReceivingRecordDocuments(): List<WorkspaceDocument>
+    @Query("SELECT * FROM workspace_documents WHERE id >= 'inventory-entry:' AND id < 'inventory-entry;' ORDER BY id")
+    suspend fun inventoryRecordDocuments(): List<WorkspaceDocument>
     @Query("SELECT revision FROM workspace_documents WHERE id=:id") suspend fun documentRevision(id: String): Long?
     @Query("SELECT * FROM workspace_documents WHERE id >= 'backend-online:' AND id < 'backend-online;' AND (json_extract(payload, '$.records[0].settled')=0 OR json_extract(payload, '$.records[0].readyConfirmed')=0) AND json_extract(payload, '$.records[0].cancelled')=0")
     suspend fun activeOnlineOrders(): List<WorkspaceDocument>
-    @Query("SELECT id, revision FROM workspace_documents WHERE (id < 'web-receipt:' OR id >= 'web-receipt;') AND (id < 'backend-online:' OR id >= 'backend-online;') AND (id < 'loyalty-pending:' OR id >= 'loyalty-pending;') AND (id < 'loyalty-result:' OR id >= 'loyalty-result;') ORDER BY id") fun observeRevisions(): Flow<List<WorkspaceRevision>>
-    @Query("SELECT * FROM workspace_documents WHERE id >= :prefix AND id < (:prefix || char(1114111)) ORDER BY id LIMIT :limit OFFSET :offset") suspend fun prefixPage(prefix: String,limit: Int,offset: Int): List<WorkspaceDocument>
+    @Query("SELECT id, revision FROM workspace_documents WHERE (id < 'inventory-entry:' OR id >= 'inventory-entry;') AND (id < 'receiving-entry:' OR id >= 'receiving-entry;') AND (id < 'cash-entry:' OR id >= 'cash-entry;') AND (id < 'web-receipt:' OR id >= 'web-receipt;') AND (id < 'backend-online:' OR id >= 'backend-online;') AND (id < 'loyalty-pending:' OR id >= 'loyalty-pending;') AND (id < 'loyalty-result:' OR id >= 'loyalty-result;') ORDER BY id") fun observeRevisions(): Flow<List<WorkspaceRevision>>
+    @Query("SELECT * FROM workspace_documents WHERE id IN ('current','layout','orders','home','checkout','web-order-defaults') OR (id>='parked:' AND id<'parked;') ORDER BY id")
+    suspend fun workspaceDocuments(): List<WorkspaceDocument>
+    @Query("SELECT * FROM workspace_documents WHERE id='web-catalog-basis' OR (id>='catalog-product:' AND id<'catalog-product;') OR (id>='web-product-metadata:' AND id<'web-product-metadata;') ORDER BY id")
+    suspend fun workspaceMetadata(): List<WorkspaceDocument>
+    @Query("SELECT * FROM workspace_documents WHERE id >= 'web-receipt:' AND id < 'web-receipt;' ORDER BY id LIMIT :limit")
+    suspend fun webReceiptFirst(limit: Int): List<WorkspaceDocument>
+    @Query("SELECT * FROM workspace_documents WHERE id>:after AND id < 'web-receipt;' ORDER BY id LIMIT :limit")
+    suspend fun webReceiptAfter(after: String,limit: Int): List<WorkspaceDocument>
     @Query("SELECT * FROM workspace_documents WHERE id=:id") fun observeDocument(id: String): Flow<WorkspaceDocument?>
     @Query("SELECT * FROM workspace_documents WHERE id >= :prefix AND id < (:prefix || char(1114111)) ORDER BY id") suspend fun documentsByPrefix(prefix: String): List<WorkspaceDocument>
     @Query("SELECT * FROM workspace_documents WHERE id >= :prefix AND id < (:prefix || char(1114111)) ORDER BY id LIMIT :limit") suspend fun documentsByPrefixLimited(prefix: String,limit: Int): List<WorkspaceDocument>
@@ -114,6 +127,12 @@ interface CatalogDao {
     @Query("SELECT COUNT(*) FROM categories") suspend fun categoryCount(): Int
     @Query("SELECT COUNT(*) FROM products WHERE categoryId=:id") suspend fun categoryUses(id: String): Int
     @Query("SELECT * FROM stock_movements WHERE source IN ('sale','refund') ORDER BY createdAt,id") suspend fun financialStock(): List<MovementEntity>
+    // One ledger scan; IN subqueries use event-time indexes and do not multiply scans by ID batches.
+    @Query("""SELECT m.* FROM stock_movements m WHERE m.source IN ('sale','refund') AND (
+        (:includePeriod AND m.createdAt>=:periodStart AND m.createdAt<:periodEnd) OR
+        (m.source='sale' AND m.reason IN (SELECT r.id FROM receipts r WHERE r.createdAt>=:selectedStart AND r.createdAt<=:cutoff AND (:shift IS NULL OR r.shiftId=:shift))) OR
+        (m.source='refund' AND m.reason IN (SELECT f.id FROM refunds f WHERE f.createdAt>=:selectedStart AND f.createdAt<=:cutoff AND (:shift IS NULL OR f.shiftId=:shift))))""")
+    suspend fun financialStockForReport(periodStart: Long,periodEnd: Long,selectedStart: Long,cutoff: Long,shift: String?,includePeriod: Boolean): List<MovementEntity>
     @Query("SELECT * FROM stock_movements WHERE id=:id") suspend fun stockMovement(id: String): MovementEntity?
     @Query("SELECT * FROM stock_movements WHERE productId=:id ORDER BY createdAt DESC, id DESC") suspend fun stockHistory(id: String): List<MovementEntity>
     @Query("SELECT COUNT(*) FROM stock_movements WHERE productId=:id") suspend fun movementCount(id: String): Int
@@ -141,7 +160,7 @@ interface CatalogDao {
 }
 
 @Database(entities = [CategoryEntity::class, ProductEntity::class, BalanceEntity::class, MovementEntity::class,
-    ResultEntity::class, AuditEntity::class, DraftEntity::class, ConfigEntity::class, RecipeComponentEntity::class, ModifierGroupEntity::class, ModifierOptionEntity::class, WorkspaceDocument::class, ShiftEntity::class, ShiftRegisterEntity::class, ReceiptEntity::class, ReceiptProductEntity::class, RefundEntity::class], version = 9, exportSchema = true)
+    ResultEntity::class, AuditEntity::class, DraftEntity::class, ConfigEntity::class, RecipeComponentEntity::class, ModifierGroupEntity::class, ModifierOptionEntity::class, WorkspaceDocument::class, ShiftEntity::class, ShiftRegisterEntity::class, ReceiptEntity::class, ReceiptProductEntity::class, RefundEntity::class], version = 10, exportSchema = true, autoMigrations = [AutoMigration(from=9,to=10)])
 abstract class CatalogDatabase : RoomDatabase() {
     abstract fun catalog(): CatalogDao
     abstract fun workspace(): WorkspaceDao
@@ -215,10 +234,13 @@ abstract class CatalogDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE stock_movements ADD COLUMN unit TEXT")
             }
         }
+        val MIGRATION_9_10 = object : Migration(9,10) {
+            override fun migrate(db: SupportSQLiteDatabase) {CatalogIndexes.statements.forEach(db::execSQL)}
+        }
         @Volatile private var instance: CatalogDatabase? = null
         fun get(context: Context): CatalogDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, CatalogDatabase::class.java, com.mendelev.mpos.data.recovery.AppDataset.paths(context).database.absolutePath)
-                .addMigrations(MIGRATION_1_2,MIGRATION_2_3,MIGRATION_3_4,MIGRATION_4_5,MIGRATION_5_6,MIGRATION_6_7,MIGRATION_7_8,MIGRATION_8_9).build().also { instance = it }
+                .addMigrations(MIGRATION_1_2,MIGRATION_2_3,MIGRATION_3_4,MIGRATION_4_5,MIGRATION_5_6,MIGRATION_6_7,MIGRATION_7_8,MIGRATION_8_9,MIGRATION_9_10).build().also { instance = it }
         }
     }
 }

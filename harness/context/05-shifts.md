@@ -112,3 +112,7 @@
 13.11.2026 SHC10: дата/время открытия также перенесены в карточку продаж под кассира; верхняя строка — номер смены и закрытие. Данные/временная зона прежние.
 
 13.11.2026 SHC11: общий верх/низ cash и правой стопки на планшете через intrinsic row/fillMaxHeight; кнопки наличных снизу. Закрытие220dp по центру заголовка, удалены подписи «Сейчас ожидается»/«Кассир». Сами суммы/сотрудник/дата открытия сохранены.
+
+2026-11-15 A10.1/SC01–SC05: SQL cash выборки только нужных смен и PK replay; root/count/selected proof/непропуск unroutable records, readonly legacy fallback. Snapshot закрытой смены без журнала, открытой — inShifts; dashboard10+active, номера по прежним source chains. Schema9/formats/financial writers неизменны. Контракт docs/A10-SCOPED-CASH-READS.md; sequence global/SQL scan пока остаются, A10 целиком не закрыт. Evidence — build-log, без push.
+
+2026-11-15 A10.2/SC06–SC08: ShiftReadIndex с TEMP route/bad indexes+trigger-maintained count и TEMP numbers по прежнему source-chain алгоритму. Только primary Room transaction; main.data_version invalidates foreign commits, missing TEMP state rebuilds after reopen/restore. Main schema9/identity/archive и financial facts не меняются; миграция business data не нужна. Кэш номеров общий для dashboard, owner readers и Telegram opened; cold/relevant mutation строит sequence один раз. Контракт docs/A10-SHIFT-READ-INDEX.md; evidence — build-log, без push.

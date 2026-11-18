@@ -40,7 +40,7 @@ class StockDocumentReader(private val db: CatalogDatabase) {
                 StockDocument("Приёмка · ${r.draft.invoiceNumber.ifBlank {"Без номера"}}",r.at,r.result.lines.map {"${it.name}: получено ${it.actual} ${unitLabel(r.draft.lines.single {l->l.product.id==it.productId}.product.unit)} · ${money(it.totalMinor)}"}+"Итого: ${money(r.result.totalMinor)}",r.draft.lines.single {it.product.id==m.productId}.product.unit)
             }
             "inventory"->{
-                val d=InventoryCodec.decode(checkNotNull(db.workspace().document(InventoryCodec.KEY)).payload)
+                val d=InventoryRecordStore(db).state().document
                 val record=d.history.singleOrNull {it.id==link};val draft=record?.draft ?: checkNotNull(d.draft?.takeIf {it.id==link})
                 val count=draft.counts.single {it.fixed?.movementId==m.id || it.corrections.any {x->x.movementId==m.id}}
                 val fixed=count.fixed!!

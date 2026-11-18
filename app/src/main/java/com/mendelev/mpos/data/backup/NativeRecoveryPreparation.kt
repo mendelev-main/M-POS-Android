@@ -5,9 +5,9 @@ import android.net.Uri
 import android.system.Os
 import android.system.OsConstants
 import com.mendelev.mpos.core.access.*
-import com.mendelev.mpos.core.operations.InstallationGate
 import com.mendelev.mpos.data.local.CatalogDatabase
 import com.mendelev.mpos.data.media.ProductPhotoStore
+import com.mendelev.mpos.data.media.PhotoPinKind
 import com.mendelev.mpos.domain.backup.*
 import com.mendelev.mpos.domain.catalog.CatalogFailure
 import kotlinx.coroutines.*
@@ -28,6 +28,7 @@ interface NativeRecoveryAccess {
     suspend fun prepareProtection(id: String): PreparedNativeRestore = throw BackupFailure("unsupported","Подготовка защиты не подключена")
     suspend fun prepare(uri: String): PreparedNativeRestore
     suspend fun inventory(): NativeRecoveryInventory
+    suspend fun storageInventory(): com.mendelev.mpos.data.recovery.ManagedStorageReport = throw BackupFailure("unsupported","Диагностика хранилища не подключена")
 }
 /** Durable preparation only. No application database/photo replacement and no activation authority. */
 class NativeRecoveryPreparation(context: Context,private val db: CatalogDatabase=CatalogDatabase.get(context),
@@ -37,6 +38,8 @@ class NativeRecoveryPreparation(context: Context,private val db: CatalogDatabase
     private val context=context.applicationContext
     private val resolver=context.applicationContext.contentResolver
     override val activationEnabled=true
+    override suspend fun storageInventory(): com.mendelev.mpos.data.recovery.ManagedStorageReport =
+        com.mendelev.mpos.data.recovery.NativeStorageDiagnostics(context).inspect(permit())
     private companion object {
         val mutex=Mutex()
         val idPattern=Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -53,7 +56,7 @@ class NativeRecoveryPreparation(context: Context,private val db: CatalogDatabase
         for(name in listOf("protections","prepared")) {val dir=File(root,name);if(!dir.isDirectory && !dir.mkdir()) throw BackupFailure("storage","Не удалось подготовить хранилище")}
         sync(root);root.parentFile?.let(::sync)
     }
-    private fun stage()=File(root,".stage-${UUID.randomUUID()}").also {if(!it.mkdir()) throw BackupFailure("storage","Не удалось подготовить хранилище")}
+    private fun stage()=File(root,".stage-${UUID.randomUUID()}")
     private fun writeMeta(dir: File,json: String) {FileOutputStream(File(dir,"record.json")).use {it.write(json.toByteArray(Charsets.UTF_8));it.fd.sync()};sync(dir)}
     private fun publish(stage: File,kind: String,id: String) {
         val parent=File(root,kind);val dest=File(parent,id)
@@ -62,7 +65,11 @@ class NativeRecoveryPreparation(context: Context,private val db: CatalogDatabase
         sync(parent);sync(root)
     }
     private suspend fun <T> temporary(block: suspend (File)->T): T {
-        val dir=stage();return try {block(dir)} finally {dir.deleteRecursively()}
+        val dir=stage()
+        return com.mendelev.mpos.data.recovery.StorageOperations.live.register(dir,com.mendelev.mpos.data.recovery.StorageOperationKind.RECOVERY).use {
+            if(!dir.mkdir()) throw BackupFailure("storage","Не удалось подготовить хранилище")
+            try {block(dir)} finally {dir.deleteRecursively()}
+        }
     }
     private class Checked(val report: NativeBackupReport,val fingerprint: String,val activity: NativeSnapshotActivity,val createdAt: Long)
     private suspend fun checkArchive(file: File,p: AdminAuthorization): Checked=temporary {dir->
@@ -76,7 +83,7 @@ class NativeRecoveryPreparation(context: Context,private val db: CatalogDatabase
     }
     private suspend fun protection(p: AdminAuthorization): ProtectedNativeCopy=temporary {dir->
         val coroutine=currentCoroutineContext();val snapshot=File(dir,"snapshot").apply {mkdir()}
-        val files=InstallationGate.write {Administration.session.authorized(p) {NativeSnapshotDatabase.capture(db,photos,snapshot,context)}}
+        val files=NativeSnapshotCapture.capture(db,photos,snapshot,context,p,purpose=PhotoPinKind.PROTECTION)
         checkpoint("protectionCaptured");coroutine.ensureActive();p.requireCurrent()
         val archive=File(dir,"backup.mposnative")
         NativeBackupArchive.write(archive,files) {p.requireCurrent();coroutine.ensureActive()};checkpoint("protectionArchived")

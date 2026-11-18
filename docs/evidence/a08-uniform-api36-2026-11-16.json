@@ -1,0 +1,113 @@
+{
+  "sdk": 36,
+  "sqliteVersion": "3.44.3",
+  "journal": "WAL\/NORMAL",
+  "results": [
+    {
+      "rowsPerTable": 10000,
+      "beforeReads": {
+        "receiptPage": {
+          "p95ms": 4.332709,
+          "plan": "SCAN receipts; USE TEMP B-TREE FOR ORDER BY"
+        },
+        "refundRange": {
+          "p95ms": 1.950792,
+          "plan": "SCAN refunds; USE TEMP B-TREE FOR ORDER BY"
+        },
+        "productStock": {
+          "p95ms": 0.029084,
+          "plan": "SEARCH stock_movements USING INDEX index_stock_movements_productId (productId=?); USE TEMP B-TREE FOR ORDER BY"
+        },
+        "shiftPage": {
+          "p95ms": 1.201334,
+          "plan": "SCAN shifts; USE TEMP B-TREE FOR ORDER BY"
+        }
+      },
+      "afterReads": {
+        "receiptPage": {
+          "p95ms": 0.089292,
+          "plan": "SCAN receipts USING INDEX index_receipts_createdAt_id"
+        },
+        "refundRange": {
+          "p95ms": 1.401375,
+          "plan": "SEARCH refunds USING INDEX index_refunds_createdAt_id (createdAt>? AND createdAt<?)"
+        },
+        "productStock": {
+          "p95ms": 0.026833,
+          "plan": "SEARCH stock_movements USING INDEX index_stock_movements_productId_createdAt_id (productId=?)"
+        },
+        "shiftPage": {
+          "p95ms": 0.270292,
+          "plan": "SEARCH shifts USING INDEX index_shifts_closedAt_id (closedAt>?)"
+        }
+      },
+      "beforeWrite": {
+        "transactionP95ms": 1.344709,
+        "dbBytes": 6361088,
+        "observedWriteWalPeakBytes": 524288,
+        "walBeforeCheckpointBytes": 524288
+      },
+      "afterWrite": {
+        "transactionP95ms": 1.778125,
+        "dbBytes": 7331840,
+        "observedWriteWalPeakBytes": 531512,
+        "walBeforeCheckpointBytes": 524288
+      },
+      "indexBuildMs": 9.262542,
+      "indexBuildWalBytes": 1054752
+    },
+    {
+      "rowsPerTable": 100000,
+      "beforeReads": {
+        "receiptPage": {
+          "p95ms": 46.622833,
+          "plan": "SCAN receipts; USE TEMP B-TREE FOR ORDER BY"
+        },
+        "refundRange": {
+          "p95ms": 5.545208,
+          "plan": "SCAN refunds; USE TEMP B-TREE FOR ORDER BY"
+        },
+        "productStock": {
+          "p95ms": 0.262334,
+          "plan": "SEARCH stock_movements USING INDEX index_stock_movements_productId (productId=?); USE TEMP B-TREE FOR ORDER BY"
+        },
+        "shiftPage": {
+          "p95ms": 12.718208,
+          "plan": "SCAN shifts; USE TEMP B-TREE FOR ORDER BY"
+        }
+      },
+      "afterReads": {
+        "receiptPage": {
+          "p95ms": 0.06625,
+          "plan": "SCAN receipts USING INDEX index_receipts_createdAt_id"
+        },
+        "refundRange": {
+          "p95ms": 1.455625,
+          "plan": "SEARCH refunds USING INDEX index_refunds_createdAt_id (createdAt>? AND createdAt<?)"
+        },
+        "productStock": {
+          "p95ms": 0.2585,
+          "plan": "SEARCH stock_movements USING INDEX index_stock_movements_productId_createdAt_id (productId=?)"
+        },
+        "shiftPage": {
+          "p95ms": 1.873084,
+          "plan": "SEARCH shifts USING INDEX index_shifts_closedAt_id (closedAt>?)"
+        }
+      },
+      "beforeWrite": {
+        "transactionP95ms": 2.085125,
+        "dbBytes": 62259200,
+        "observedWriteWalPeakBytes": 524288,
+        "walBeforeCheckpointBytes": 524288
+      },
+      "afterWrite": {
+        "transactionP95ms": 1.890917,
+        "dbBytes": 71303168,
+        "observedWriteWalPeakBytes": 576832,
+        "walBeforeCheckpointBytes": 524288
+      },
+      "indexBuildMs": 94.669709,
+      "indexBuildWalBytes": 9117592
+    }
+  ]
+}

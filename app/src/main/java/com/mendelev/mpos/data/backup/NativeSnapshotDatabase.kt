@@ -6,6 +6,8 @@ import android.graphics.BitmapFactory
 import androidx.room.withTransaction
 import com.mendelev.mpos.data.local.CatalogDatabase
 import com.mendelev.mpos.data.media.ProductPhotoStore
+import com.mendelev.mpos.data.media.PhotoPinOwner
+import com.mendelev.mpos.data.media.PhotoPinLease
 import com.mendelev.mpos.domain.backup.*
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -14,10 +16,31 @@ import java.io.File
 
 internal object NativeSnapshotDatabase {
     internal val tables=setOf("categories","products","stock_balances","stock_movements","operation_results","audit_events","editor_drafts","app_config","recipe_components","modifier_groups","modifier_options","workspace_documents","shifts","shift_register","receipts","receipt_products","refunds","room_master_table")
-    private const val IDENTITY="9bb6667a9d85501c211c4629dbdaa2d2"
+    internal val identities=mapOf(9 to "9bb6667a9d85501c211c4629dbdaa2d2",10 to "4246aa71fa90a4d2aeef1414489abbbc")
     private fun quoted(name: String)="\""+name.replace("\"","\"\"")+"\""
-    /** Clone committed tables, exact SQLite types and schema under one source transaction, including WAL data. */
-    suspend fun capture(db: CatalogDatabase,photos: ProductPhotoStore,directory: File,deviceContext: android.content.Context?=null): NativeBackupFiles=db.withTransaction {
+    internal class PinnedSnapshot(val database:File,val directory:File,val refs:Set<String>,val photoBytes:Long,
+        private val lease:PhotoPinLease): java.io.Closeable {
+        override fun close()=lease.close()
+    }
+    /** Activation's final comparison must remain atomic; this trusted compatibility path retains Room. */
+    suspend fun capture(db:CatalogDatabase,photos:ProductPhotoStore,directory:File,deviceContext:android.content.Context?=null,
+        trace:NativeCaptureTrace?=null,pinOwner:PhotoPinOwner=PhotoPinOwner.direct()):NativeBackupFiles = db.withTransaction {
+        cloneAndPin(db,photos,directory,deviceContext,trace,pinOwner).use {copyPinned(it,photos,{},trace)}
+    }
+    /** Export/protection handoff: own the lease even if cancellation wins while Room returns its value. */
+    suspend fun pinSnapshot(db:CatalogDatabase,photos:ProductPhotoStore,directory:File,deviceContext:android.content.Context?,
+        trace:NativeCaptureTrace?,pinOwner:PhotoPinOwner):PinnedSnapshot {
+        var pinned:PinnedSnapshot?=null
+        try {
+            val result=db.withTransaction {cloneAndPin(db,photos,directory,deviceContext,trace,pinOwner).also {pinned=it}}
+            currentCoroutineContext().ensureActive()
+            return result
+        } catch(e:Throwable) {try {pinned?.close()} catch(close:Throwable) {e.addSuppressed(close)};throw e}
+    }
+    /** Caller holds the coherent source Room transaction. No live source file escapes except pinned JPEGs. */
+    private suspend fun cloneAndPin(db:CatalogDatabase,photos:ProductPhotoStore,directory:File,deviceContext:android.content.Context?,
+        trace:NativeCaptureTrace?,pinOwner:PhotoPinOwner):PinnedSnapshot {
+        trace?.enteredRoom()
         val context=currentCoroutineContext();val source=db.openHelper.writableDatabase
         if(source.version!=NativeBackupArchive.SCHEMA_VERSION) throw BackupFailure("version","Версия базы не поддерживается")
         val schema=mutableListOf<Triple<String,String,String>>()
@@ -27,12 +50,12 @@ internal object NativeSnapshotDatabase {
         val actual=schema.filter {it.first=="table"}.map {it.second}.toSet()
         if(actual-tables-setOf("android_metadata")!=emptySet<String>() || !actual.containsAll(tables) || schema.any {it.first !in setOf("table","index")}) throw BackupFailure("schema","Структура базы не поддерживается")
         val file=File(directory,"database.sqlite")
+        var rows=0L
         SQLiteDatabase.openOrCreateDatabase(file,null).use {target->
             target.execSQL("PRAGMA foreign_keys=OFF");target.execSQL("DROP TABLE IF EXISTS android_metadata")
             target.beginTransaction()
             try {
                 schema.filter {it.first=="table"}.forEach {target.execSQL(it.third)}
-                var rows=0L
                 for(name in actual.sorted()) {
                     context.ensureActive()
                     source.query("SELECT * FROM ${quoted(name)}").use {cursor->
@@ -62,20 +85,40 @@ internal object NativeSnapshotDatabase {
                 target.version=NativeBackupArchive.SCHEMA_VERSION;target.setTransactionSuccessful()
             } finally {target.endTransaction()}
         }
+        // Isolated target only. Never open a raw fd on the live Room/WAL database.
+        java.io.RandomAccessFile(file,"rw").use {it.fd.sync()}
+        com.mendelev.mpos.data.recovery.NativeGenerationStore.sync(directory)
+        trace?.cloned(rows,file.length())
         val refs=referencedPhotos(file)
         if(file.length()>NativeBackupArchive.MAX_DATABASE || refs.size>5000) throw BackupFailure("limit","Копия превышает ограничения")
         var total=file.length()
         refs.forEach {id->photos.requirePrepared(id);total+=photos.file(id).length();if(total>NativeBackupArchive.MAX_TOTAL) throw BackupFailure("limit","Копия превышает ограничения")}
-        val copies=refs.associateWith {id->
-            context.ensureActive();photos.requirePrepared(id)
-            val copy=File(directory,id);photos.file(id).inputStream().use {input->java.io.FileOutputStream(copy).use {out->
+        val lease=photos.pin(refs,pinOwner)
+        return PinnedSnapshot(file,directory,refs.toSet(),total-file.length(),lease)
+    }
+    /** Only immutable target/source IDs captured above; never reads live catalogue/balances/settings again. */
+    suspend fun copyPinned(snapshot:PinnedSnapshot,photos:ProductPhotoStore,guard:()->Unit,trace:NativeCaptureTrace?=null,
+        checkpoint:suspend (String)->Unit={}):NativeBackupFiles {
+        val context=currentCoroutineContext()
+        fun check() {context.ensureActive();guard()}
+        check();checkpoint("copying");check()
+        val copies=snapshot.refs.associateWith {id->
+            check();photos.requirePrepared(id)
+            val copy=File(snapshot.directory,id)
+            photos.file(id).inputStream().use {input->java.io.FileOutputStream(copy).use {out->
                 val buffer=ByteArray(32768);var count=0L
-                while(true) {context.ensureActive();val n=input.read(buffer);if(n<0) break;count+=n;if(count>NativeBackupArchive.MAX_PHOTO) throw BackupFailure("photo","Фото превышает ограничения");out.write(buffer,0,n)}
-                out.fd.sync()
-            }};copy
+                while(true) {check();val n=input.read(buffer);if(n<0) break;count+=n
+                    if(count>NativeBackupArchive.MAX_PHOTO) throw BackupFailure("photo","Фото превышает ограничения")
+                    out.write(buffer,0,n)
+                }
+                check();out.fd.sync()
+            }}
+            copy
         }
-        // CleanupPhotos also takes a Room transaction: references/files cannot disappear during capture.
-        NativeBackupFiles(file,copies,System.currentTimeMillis()).also {validate(it)}
+        trace?.copied(snapshot.refs.size,snapshot.photoBytes)
+        val files=NativeBackupFiles(snapshot.database,copies,System.currentTimeMillis())
+        check();checkpoint("validating");check();validate(files);check();trace?.validated()
+        return files
     }
     private fun open(file: File)=SQLiteDatabase.openDatabase(file.absolutePath,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS)
     internal fun referencedPhotos(file: File): Set<String> = open(file).use {db->
@@ -93,7 +136,7 @@ internal object NativeSnapshotDatabase {
     fun validate(files: NativeBackupFiles): Map<String,Long> {
         if(files.database.length() !in 1..NativeBackupArchive.MAX_DATABASE) throw BackupFailure("size","База превышает ограничения")
         val counts=open(files.database).use {db->
-            if(db.version!=NativeBackupArchive.SCHEMA_VERSION) throw BackupFailure("version","Версия базы не поддерживается")
+            if(db.version !in NativeBackupArchive.SUPPORTED_SCHEMAS || db.version!=files.schemaVersion) throw BackupFailure("version","Версия базы не поддерживается")
             db.rawQuery("PRAGMA integrity_check",null).use {if(!it.moveToFirst() || it.getString(0)!="ok" || it.moveToNext()) throw BackupFailure("database","База повреждена")}
             db.rawQuery("PRAGMA foreign_key_check",null).use {if(it.moveToFirst()) throw BackupFailure("database","Связи базы повреждены")}
             val actual=mutableSetOf<String>()
@@ -102,7 +145,7 @@ internal object NativeSnapshotDatabase {
                 else if(c.getString(0)!="index") throw BackupFailure("schema","Структура базы не поддерживается")
             }}
             if(actual-tables-setOf("android_metadata")!=emptySet<String>() || !actual.containsAll(tables)) throw BackupFailure("schema","Структура базы не поддерживается")
-            db.rawQuery("SELECT identity_hash FROM room_master_table WHERE id=42",null).use {if(!it.moveToFirst() || it.getString(0)!=IDENTITY || it.moveToNext()) throw BackupFailure("schema","Структура базы не поддерживается")}
+            db.rawQuery("SELECT identity_hash FROM room_master_table WHERE id=42",null).use {if(!it.moveToFirst() || it.getString(0)!=identities[db.version] || it.moveToNext()) throw BackupFailure("schema","Структура базы не поддерживается")}
             db.rawQuery("SELECT payload FROM workspace_documents WHERE id=?",arrayOf(WebSettingsMapping.DEVICE)).use {c->if(c.moveToFirst()) WebSettingsMapping.validate(c.getString(0))}
             val runtime=linkedMapOf<String,String>()
             db.rawQuery("SELECT id,payload FROM workspace_documents WHERE id LIKE ?",arrayOf(NativeRuntimeSnapshot.PREFIX+"%")).use {c->while(c.moveToNext()) runtime[c.getString(0)]=c.getString(1)}
@@ -141,8 +184,11 @@ internal object NativeSnapshotDatabase {
         },digest))
         fun bytes(b: ByteArray) {sink.writeInt(b.size);sink.write(b)}
         fun text(s: String)=bytes(s.toByteArray(Charsets.UTF_8))
-        text("mpos-target-v1");sink.writeInt(NativeBackupArchive.SCHEMA_VERSION);var rowCount=0L
+        text("mpos-target-v1");sink.writeInt(9) // Canonical index-only9/10 identity preserves pre-upgrade activation journals.
+        var rowCount=0L
         open(files.database).use {db->
+            require(db.version in NativeBackupArchive.SUPPORTED_SCHEMAS && db.version==files.schemaVersion)
+            db.rawQuery("SELECT identity_hash FROM room_master_table WHERE id=42",null).use {require(it.moveToFirst() && it.getString(0)==identities[db.version])}
             for(table in tables.sorted()) {
                 check();text(table)
                 db.rawQuery("SELECT * FROM ${quoted(table)} LIMIT 0",null).use {shape->
@@ -153,7 +199,7 @@ internal object NativeSnapshotDatabase {
                             for(i in columns.indices) {val type=rows.getType(i);sink.writeByte(type);when(type) {
                                 Cursor.FIELD_TYPE_NULL->Unit
                                 Cursor.FIELD_TYPE_INTEGER->sink.writeLong(rows.getLong(i))
-                                Cursor.FIELD_TYPE_STRING->text(rows.getString(i))
+                                Cursor.FIELD_TYPE_STRING->text(if(table=="room_master_table" && columns[i]=="identity_hash" && rows.getLong(rows.getColumnIndexOrThrow("id"))==42L) identities.getValue(9) else rows.getString(i))
                                 Cursor.FIELD_TYPE_BLOB->bytes(rows.getBlob(i))
                                 else->throw BackupFailure("schema","Неожиданный тип данных")
                             }}
@@ -187,6 +233,6 @@ internal object NativeSnapshotDatabase {
         } catch(_:Exception) {NativeSnapshotActivity(shifts,null,null)}
     }
 
-    fun activeFiles(database: File,mediaRoot: File): NativeBackupFiles = NativeBackupFiles(database,referencedPhotos(database).associateWith {File(File(mediaRoot,"product-photos"),it)},0)
+    fun activeFiles(database: File,mediaRoot: File): NativeBackupFiles = NativeBackupFiles(database,referencedPhotos(database).associateWith {File(File(mediaRoot,"product-photos"),it)},0,open(database).use {it.version})
 
 }

@@ -2,6 +2,7 @@ package com.mendelev.mpos
 
 import android.content.ContextWrapper
 import androidx.room.Room
+import androidx.room.withTransaction
 import androidx.test.platform.app.InstrumentationRegistry
 import com.mendelev.mpos.backend.*
 import com.mendelev.mpos.data.local.*
@@ -20,6 +21,39 @@ import java.util.UUID
 
 class BackendPublicationTest {
     private val app get()=InstrumentationRegistry.getInstrumentation().targetContext
+    @Test fun lostAvailabilityResponseCannotBeMistakenForPreviouslyConfirmedStock(): Unit=runBlocking {
+        val root=File(app.cacheDir,"availability-uncertain-${UUID.randomUUID()}").apply {mkdirs()}
+        val context=object: ContextWrapper(app) {override fun getNoBackupFilesDir()=root}
+        val db=Room.inMemoryDatabaseBuilder(app,CatalogDatabase::class.java).build()
+        try {
+            CatalogRepository(db).apply {initialize();saveProduct(ProductInput("p",null,"Товар",null,"2","1","10",null,true,"create"))}
+            WorkspaceRepository(db).initialize()
+            val s=BackendSettings(url="https://fixture.example.org",deviceKey="fixture-only-key",datasetId="fixture")
+            val delivery=com.mendelev.mpos.backend.AvailabilityDelivery()
+            val initialToken=db.withTransaction {BackendReadIndex(db).availabilityToken()};delivery.success(initialToken,0)
+            var lost=true;var serverQuantity=-1;var mutateDuringResponse=false
+            val client=OkHttpClient.Builder().addInterceptor {chain->
+                val request=chain.request();val body=Buffer();request.body!!.writeTo(body)
+                serverQuantity=JSONObject(body.readUtf8()).getJSONArray("items").getJSONObject(0).getInt("quantity")
+                if(lost) {lost=false;throw java.io.IOException("response lost after applying snapshot")}
+                if(mutateDuringResponse) {mutateDuringResponse=false;runBlocking {db.catalog().updateBalance(db.catalog().balance("p")!!.copy(quantity="9"))}}
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                    .body("""{"ok":true,"applied":true}""".toResponseBody("application/json".toMediaType())).build()
+            }.build()
+            val publication=BackendPublication(context,BackendHttp(client),db,availabilityStarted={delivery.begin()},verify={})
+            db.catalog().updateBalance(db.catalog().balance("p")!!.copy(quantity="9"))
+            assertTrue(runCatching {publication.availability(s,emptyList())}.isFailure);assertEquals(9,serverQuantity)
+            db.catalog().updateBalance(db.catalog().balance("p")!!.copy(quantity="10"))
+            assertFalse(delivery.isCurrent(initialToken));assertTrue(delivery.due(initialToken,1))
+            mutateDuringResponse=true
+            val sent=publication.availability(s,emptyList());delivery.success(sent,1)
+            assertEquals(10,serverQuantity);assertEquals(initialToken,sent)
+            val latest=db.withTransaction {BackendReadIndex(db).availabilityToken()}
+            assertFalse(delivery.isCurrent(latest));assertTrue(delivery.due(latest,2))
+            val resent=publication.availability(s,emptyList());delivery.success(resent,2)
+            assertEquals(9,serverQuantity);assertTrue(delivery.isCurrent(latest))
+        } finally {db.close();root.deleteRecursively()}
+    }
     @Test fun alwaysAvailableSendsNullThenRestoresPhysicalStockWithoutChangingBalance()=runBlocking {
         val root=File(app.cacheDir,"online-unlimited-${UUID.randomUUID()}").apply {mkdirs()}
         val context=object: ContextWrapper(app) {override fun getNoBackupFilesDir()=root}
