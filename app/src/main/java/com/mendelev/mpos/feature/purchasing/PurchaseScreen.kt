@@ -64,7 +64,7 @@ import com.mendelev.mpos.domain.warehouse.*
     BackHandler {back()}
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding().semantics {testTagsAsResourceId=true}) {
-        MposAppBar("Заказы поставщикам",navigationEnabled=!locked && dialog==null && ui.editing==null && ttnUi.target==null) {}
+        MposAppBar("Заказы поставщикам",navigationEnabled=!locked && dialog==null && ui.editing==null && ttnUi.target==null && ttnUi.error==null) {}
         PurchasePanels(snapshot?.orders.orEmpty(),history,expanded,locked,!ui.blocked && ui.canEdit,ui.canEdit,
             {history=true;expanded=false;onSection(MposFolderTab.History)},{expanded=true;history=false;onSection(MposFolderTab.New)},{dialog="order:${it.id}"},{model.openEdit(it)},
             onSupplies={history=false;expanded=false;onSection(MposFolderTab.Supplies)},onReceive=onReceive,
@@ -156,6 +156,11 @@ import com.mendelev.mpos.domain.warehouse.*
             MposButton("Отмена",ttn::dismiss,Modifier.weight(1f),style=ActionStyle.Secondary)
             MposButton("Отправить",ttn::submit,Modifier.weight(1f),enabled=!ttnUi.sending)
         }
+    }}
+    ttnUi.error?.let {error->MposDialog("ТТН не отправлена",ttn::dismiss,maxWidth=520.dp,contentPadding=24.dp) {
+        Text(error,fontSize=14.sp)
+        Text("Приёмка сохранена. Перед повторной отправкой проверьте рабочую группу.",fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        MposButton("Понятно",ttn::dismiss,Modifier.fillMaxWidth(),style=ActionStyle.Secondary)
     }}
     PurchaseOrderEditDialog(ui,model)
     }

@@ -11,7 +11,7 @@ import java.util.UUID
 
 internal data class TtnShareTarget(val id:String,val dataset:String,val number:String,val date:String,val supplier:String)
 internal class ReceivingTtnShareViewModel(private val send:suspend(String,String,String)->TelegramDeliveryResult):ViewModel() {
-    data class Ui(val target:TtnShareTarget?=null,val sending:Boolean=false)
+    data class Ui(val target:TtnShareTarget?=null,val sending:Boolean=false,val error:String?=null)
     private val mutable=MutableStateFlow(Ui());val state=mutable.asStateFlow()
     private val feedback=TransientMessages(viewModelScope);val notices=feedback.state
     fun prepare(target:TtnShareTarget) {if(!state.value.sending) mutable.value=Ui(target)}
@@ -23,10 +23,12 @@ internal class ReceivingTtnShareViewModel(private val send:suspend(String,String
         val request=UUID.randomUUID().toString()
         feedback.show("Отправка ТТН в Telegram…")
         viewModelScope.launch {
-            try {val result=withContext(Dispatchers.IO) {send(target.id,target.dataset,request)};feedback.show(result.message)}
+            try {val result=withContext(Dispatchers.IO) {send(target.id,target.dataset,request)}
+                if(result.sent) feedback.show(result.message) else mutable.value=state.value.copy(error=result.message)
+            }
             catch(e:CancellationException) {throw e}
-            catch(_:Exception) {feedback.show("Не удалось подтвердить отправку ТТН. Проверьте рабочую группу")}
-            finally {mutable.value=Ui()}
+            catch(_:Exception) {mutable.value=state.value.copy(error="Не удалось подтвердить отправку ТТН. Проверьте рабочую группу")}
+            finally {mutable.value=state.value.copy(sending=false)}
         }
     }
 }

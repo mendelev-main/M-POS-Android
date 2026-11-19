@@ -30,6 +30,8 @@ class TelegramFailure(val safeMessage: String,val definite: Boolean=false,val re
                 code==403->"Боту запрещено писать в чат. Добавьте его в группу или нажмите Start в личном чате"
                 code==400 && "thread" in description->"Тема Telegram не найдена. Проверьте ID темы"
                 code==400 && "chat" in description->"Чат Telegram не найден. Проверьте ID группы и участие бота"
+                code==400 && ("photo" in description || "image" in description || "media" in description)->"Telegram отклонил изображение (HTTP400). Отправка не подтверждена"
+                code==400 && ("caption" in description || "entities" in description || "text" in description)->"Telegram отклонил формат подписи (HTTP400). Отправка не подтверждена"
                 code==429->"Telegram ограничил отправку. Повторите позже${p?.optJSONObject("parameters")?.optInt("retry_after",0)?.takeIf {it>0}?.let {": через $it с"}.orEmpty()}"
                 else->"Telegram не подтвердил отправку. Проверьте чат перед повтором"
             }
@@ -106,6 +108,6 @@ class TelegramDelivery(private val journal: TelegramDeliveryJournal,private val 
             catch(e:CancellationException) {runCatching {journal.put(key,"unknown")};throw e}
             catch(e:Exception) {runCatching {journal.put(key,if(e is TelegramFailure && e.retryAfterSeconds!=null) "retry:${now()+e.retryAfterSeconds*1000L}" else if(e is TelegramFailure && e.definite) "rejected" else "unknown")};return@withLock TelegramDeliveryResult(false,TelegramFailure.safe(e))}
         } catch(e:CancellationException) {throw e}
-        catch(_:Exception) {return@withLock TelegramDeliveryResult(false,"Не удалось подготовить или сохранить задание Telegram; отправка не запускалась")}
+        catch(e:Exception) {return@withLock TelegramDeliveryResult(false,if(e is TelegramFailure) e.safeMessage else "Не удалось подготовить или сохранить задание Telegram; отправка не запускалась")}
     }
 }

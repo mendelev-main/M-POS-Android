@@ -649,3 +649,5 @@ AN01–AN09 local verification: 506JVM +26API36 business tests via ADB, lint/bui
 
 
 19.11.2026 TG-TTN08 implemented locally: [ожидание подтверждения Telegram после приёмки](TELEGRAM-TTN.md). Сначала commit склада, затем ожидание всех сообщений ТТН; retry/close без повторного прихода, строгая проверка HTTP200/Message/chat и canonical batch retry. Evidence — build-log; UI/реальный Telegram pending owner verification.
+
+19.11.2026 TG-TTN09 diagnostics implemented locally: [коды этапов отправки ТТН](TELEGRAM-TTN.md) и читаемое до закрытия окно ошибки истории. Причина сбоя конкретной ТТН на рабочем планшете pending; устранение сбоя не заявлено. Checks — build-log, без push.
