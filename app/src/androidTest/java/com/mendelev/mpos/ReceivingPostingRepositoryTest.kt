@@ -1,12 +1,16 @@
 package com.mendelev.mpos
 
+import androidx.lifecycle.*
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
 import com.mendelev.mpos.core.operations.InstallationGate
 import com.mendelev.mpos.data.local.*
 import com.mendelev.mpos.domain.catalog.*
 import com.mendelev.mpos.domain.warehouse.*
+import com.mendelev.mpos.feature.receiving.*
+import com.mendelev.mpos.telegram.TelegramDeliveryResult
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.UUID
@@ -20,6 +24,48 @@ class ReceivingPostingRepositoryTest {
         return ReceivingPostCommand("post-$key",seed.owner,1,d,overage)
     }
     private suspend fun reject(block: suspend ()->Unit) {try {block();fail("expected rejection")} catch(_:CatalogFailure) {}}
+    @Test fun telegramFailureAndRetryDoNotRepeatStockCostOrFinancialWrites(): Unit=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
+        val store=ViewModelStore()
+        try {
+            val command=prepare(db,"telegram-wait",qty="3",total="12")
+            val product=command.draft.lines.single().product.id
+            val entered=CompletableDeferred<Unit>();val release=CompletableDeferred<Unit>()
+            val flags=mutableListOf<Boolean>()
+            val model=withContext(Dispatchers.Main) {
+                ViewModelProvider(store,object:ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST") override fun <T:ViewModel> create(modelClass:Class<T>):T=
+                        ReceivingPostingViewModel(ReceivingPostingRepository(db)) {_,retry->
+                            flags+=retry
+                            if(!retry) {entered.complete(Unit);release.await()}
+                            TelegramDeliveryResult(retry,if(retry) "sent" else "timeout")
+                        } as T
+                })[ReceivingPostingViewModel::class.java]
+            }
+            withContext(Dispatchers.Main) {model.post(command.actorId,command.revision,command.draft,false)}
+            withTimeout(20_000) {entered.await()}
+            // SQL commit is complete before the network wait: no transaction is held by Telegram.
+            assertEquals("13",db.catalog().balance(product)!!.quantity)
+            assertEquals("4",db.catalog().product(product)!!.cost)
+            val saved=Triple(db.catalog().allBalances(),db.catalog().product(product),db.workspace().documents())
+            val record=ReceivingPostingRepository(db).history().single()
+            assertFalse(model.state.value.readyToClose)
+            release.complete(Unit)
+            withTimeout(20_000) {model.state.first {!it.pending}}
+            assertEquals(ReceivingTtnState.FAILED,model.state.value.ttnState)
+            withContext(Dispatchers.Main) {
+                model.post(command.actorId,command.revision,command.draft,false)
+                model.retry();model.retryTtn()
+            }
+            withTimeout(20_000) {model.state.first {!it.pending}}
+            assertEquals(listOf(false,true),flags)
+            assertEquals(ReceivingTtnState.SENT,model.state.value.ttnState)
+            assertTrue(model.state.value.readyToClose)
+            assertEquals(saved,Triple(db.catalog().allBalances(),db.catalog().product(product),db.workspace().documents()))
+            assertEquals(listOf(record),ReceivingPostingRepository(db).history())
+            assertEquals(2,db.catalog().movementCount(product))
+        } finally {withContext(Dispatchers.Main) {store.clear()};db.close()}
+    }
     @Test fun closedShiftRejectsWithoutWritesThenRecordsCashierAndReplayAfterClose(): Unit=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
         try {

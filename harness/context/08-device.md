@@ -1,0 +1,5 @@
+
+19.11.2026 TG-TTN07: по запросу владельца кнопка «Отправить в Telegram» в меню⋯ истории принятых поставок/standalone приёмок. Explicit manual request UUID и предупреждение о дубле, общий sender PNG/batches с автопутём, канонические marker обновляются после ручной попытки. Auto receivingSince/toggle не фильтруют явный запрос, global Telegram enabled/bot/group обязательны. Исторический snapshot/receivedBy изБД, read byID для normalized receiving format5. Никаких товарных/денежных записей и реального Telegram в тестах. Контракт docs/TELEGRAM-TTN.md.
+
+
+19.11.2026 TG-TTN08: владелец согласовал ожидание Telegram после сохранения приёмки. Отказ не отменяет приход: отдельные Retry TTN/Close, same saved receiving ID, canonical batches сохраняют ack. HTTP200 без всех Message/chat не успех. Auto TTN disabled — skip без сети; manual history остаётся полной новой копией. Никакой сети внутри SQL transaction, схема БД/backup неизменна, реальный Telegram не использовался. Подробный контракт docs/TELEGRAM-TTN.md; результаты build-log.

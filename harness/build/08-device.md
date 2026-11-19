@@ -54,3 +54,8 @@ Bluetooth/USB и production рассылка без задачи.
 2026-11-16 A17.2/AB06–AB08 implemented locally: Telegram HTTP suspend/cancellation, сохранён unknown marker и запрет автоматического повтора при неопределённом результате. Форматы сообщений/изображений/PDF/настройки и journal keys прежние. [Контракт](../../docs/A17-CRITICAL-SECTIONS.md), fake checks — build-log; реальные отправки не выполняются.
 
 18.11.2026 PCW01/02 implemented locally: [настройки принтера](../../docs/CUSTOMER-PRINTER-WINDOWS.md), группировка полей/advanced/actions без изменения хранимой конфигурации и печатного протокола. JVM/compile — build-log, физическая печать/manual UI pending. Без push.
+
+19.11.2026 TG-TTN07 implemented locally: [ручная отправка принятой ТТН из истории](../../docs/TELEGRAM-TTN.md). Dependencies05 receiving +08 Telegram, общий canonical/manual journal и прежний renderer. Адресные tests/build evidence — build-log; UI/планшет manual pending.
+
+
+19.11.2026 TG-TTN08 implemented locally: [подтверждение отправки ТТН в окне приёмки](../../docs/TELEGRAM-TTN.md), dependencies05/08. Финансовое проведение отделено от подтверждения Telegram; повторяется только неподтверждённая отправка, не склад. Адресные tests/build — build-log; UI/рабочий планшет pending.

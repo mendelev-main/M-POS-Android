@@ -61,6 +61,21 @@ internal class PostedReceivingRecordStore(private val db: CatalogDatabase) {
         if(rows.map {it.draft.id}.distinct().size!=rows.size || rows.mapNotNull {it.draft.order?.id}.distinct().size!=rows.count {it.draft.order!=null}) bad()
         rows
     }
+    /** Single immutable TTN read: never decodes the full normalized history for a manual send. */
+    suspend fun find(id:String):PostedReceiving? = db.withTransaction {
+        val h=header()
+        if(h.version==0) return@withTransaction null
+        if(h.version in 1..4) return@withTransaction all().singleOrNull {it.id==id}
+        val doc=db.workspace().document(PREFIX+id) ?: return@withTransaction null
+        try {
+            val json=JSONObject(doc.payload)
+            val rawOrdinal=json.get("ordinal");if(rawOrdinal !is Number) bad()
+            val ordinal=rawOrdinal.toString().toLongOrNull() ?: bad()
+            val row=PostedReceivingCodec.decodeObject(json).single()
+            if(doc.revision!=1L || row.id!=id || ordinal<0 || ordinal>=h.count) bad()
+            row
+        } catch(e:CatalogFailure) {throw e} catch(_:Exception) {bad()}
+    }
     /** Bounded report read. Legacy snapshots retain the complete validated fallback. */
     suspend fun between(from: Long,through: Long): List<PostedReceiving> = db.withTransaction {
         if(from>through) return@withTransaction emptyList()

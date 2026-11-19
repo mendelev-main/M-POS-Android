@@ -37,6 +37,7 @@ class PostedReceivingRecordMigrationTest {
                 val doc=db.workspace().document(PostedReceivingCodec.KEY)!!
                 if(version!=1) db.workspace().put(doc.copy(payload=JSONObject(PostedReceivingCodec.encode(listOf(original))).put("version",version).toString()))
                 val rows=PostedReceivingStore(db).all();assertEquals(1,rows.single().costPolicy)
+                assertEquals(rows.single(),PostedReceivingStore(db).find(original.id));assertNull(PostedReceivingStore(db).find("missing"))
                 val beforeDocs=db.workspace().documents();val balances=db.catalog().allBalances();val products=db.catalog().allProducts();val moves=db.catalog().movements()
                 val result=db.catalog().result(original.commandId)
                 assertEquals(original.id,ReceivingPostingRepository(db).commit(original.command()));assertEquals(beforeDocs,db.workspace().documents())
@@ -46,7 +47,7 @@ class PostedReceivingRecordMigrationTest {
                     assertEquals(beforeDocs,db.workspace().documents());assertEquals(balances,db.catalog().allBalances())
                 }
                 PostedReceivingRecordStore(db).upgradeOnStartup()
-                assertEquals(rows,PostedReceivingStore(db).all());assertEquals(balances,db.catalog().allBalances());assertEquals(products,db.catalog().allProducts());assertEquals(moves,db.catalog().movements());assertEquals(result,db.catalog().result(original.commandId))
+                assertEquals(rows,PostedReceivingStore(db).all());assertEquals(rows.single(),PostedReceivingStore(db).find(original.id));assertNull(PostedReceivingStore(db).find("missing"));assertEquals(balances,db.catalog().allBalances());assertEquals(products,db.catalog().allProducts());assertEquals(moves,db.catalog().movements());assertEquals(result,db.catalog().result(original.commandId))
                 val marker=db.workspace().document(PostedReceivingCodec.KEY)!!;assertEquals(doc.revision,marker.revision);assertEquals(5,JSONObject(marker.payload).getInt("version"))
                 val promoted=db.workspace().documents()
                 InstallationGate.prepare("receiving-migration-installer") {}

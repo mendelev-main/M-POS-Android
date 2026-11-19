@@ -75,7 +75,15 @@ class TelegramHttpTransport(
         val url=baseUrl.newBuilder().addPathSegment("bot${s.botToken}").addPathSegment(method).build()
         try {client.newCall(Request.Builder().url(url).post(body).build()).consumeResponse {r->
             val source=r.body?.source();val raw=source?.let {it.request(65537);it.readUtf8(minOf(it.buffer.size,65536))}.orEmpty()
-            if(!r.isSuccessful || !runCatching {JSONObject(raw).optBoolean("ok")}.getOrDefault(false)) throw TelegramFailure.response(r.code,raw)
+            val response=runCatching {JSONObject(raw)}.getOrNull()
+            if(r.code!=200 || response?.optBoolean("ok")!=true) throw TelegramFailure.response(r.code,raw)
+            val messages=if(method=="sendMediaGroup") response.optJSONArray("result")?.let {a->List(a.length()) {a.optJSONObject(it)}}
+                else listOf(response.optJSONObject("result"))
+            val expected=if(message.album.isEmpty()) 1 else message.album.size
+            val ids=messages?.map {m->(m?.opt("message_id") as? Number)?.toString()?.toLongOrNull()}
+            val valid=messages?.size==expected && ids?.all {it!=null && it>0}==true && ids.distinct().size==expected &&
+                messages.all {m->(m?.optJSONObject("chat")?.opt("id") as? Number)?.toString()==s.chatId}
+            if(!valid) throw TelegramFailure("Telegram не подтвердил создание всех сообщений в рабочем чате. Проверьте чат перед повтором")
         }} catch(e:CancellationException) {throw e} catch(e:TelegramFailure) {throw e} catch(e:Exception) {throw TelegramFailure(TelegramFailure.safe(e))}
     }
 }

@@ -48,19 +48,29 @@ import com.mendelev.mpos.domain.warehouse.*
     var selectedOrder by rememberSaveable {mutableStateOf<String?>(null)}
     LaunchedEffect(section) {expanded=section==MposFolderTab.New;history=section==MposFolderTab.History}
     val context=LocalContext.current
+    val ttnContext=context.applicationContext
+    val ttn:ReceivingTtnShareViewModel=androidx.lifecycle.viewmodel.compose.viewModel(factory=object:androidx.lifecycle.ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST") override fun <T:androidx.lifecycle.ViewModel> create(modelClass:Class<T>):T = ReceivingTtnShareViewModel {id,dataset,request->
+            com.mendelev.mpos.telegram.TelegramRuntime.get(ttnContext).resendReceivingTtn(id,dataset,request)
+        } as T
+    })
+    val ttnUi by ttn.state.collectAsStateWithLifecycle()
+    val ttnNotice by ttn.notices.collectAsStateWithLifecycle()
     val clipboard=LocalClipboardManager.current
     var dialog by rememberSaveable {mutableStateOf<String?>(null)}
     LaunchedEffect(model) {model.refresh();model.refreshOrders()}
     LaunchedEffect(ui.lastPlacedId) {ui.lastPlacedId?.let {selectedOrder=it;expanded=false;history=false;onSection(MposFolderTab.Supplies);model.dismissPlaced()}}
     fun back() {if(!locked) onBack()}
     BackHandler {back()}
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding().semantics {testTagsAsResourceId=true}) {
-        MposAppBar("Заказы поставщикам",navigationEnabled=!locked && dialog==null && ui.editing==null) {}
+        MposAppBar("Заказы поставщикам",navigationEnabled=!locked && dialog==null && ui.editing==null && ttnUi.target==null) {}
         PurchasePanels(snapshot?.orders.orEmpty(),history,expanded,locked,!ui.blocked && ui.canEdit,ui.canEdit,
             {history=true;expanded=false;onSection(MposFolderTab.History)},{expanded=true;history=false;onSection(MposFolderTab.New)},{dialog="order:${it.id}"},{model.openEdit(it)},
             onSupplies={history=false;expanded=false;onSection(MposFolderTab.Supplies)},onReceive=onReceive,
             onCopy={clipboard.setText(AnnotatedString(purchaseOrderViewText(it)))},onCancel={dialog="cancel:${it.id}"},canCancel=administration.active,
-            drafts=snapshot?.receivingRecords.orEmpty(),receipts=snapshot?.receipts.orEmpty(),initialOrder=selectedOrder,
+            drafts=snapshot?.receivingRecords.orEmpty(),receipts=snapshot?.receipts.orEmpty(),
+            onSendTtn={r->ttn.prepare(TtnShareTarget(r.id,com.mendelev.mpos.data.recovery.AppDataset.paths(context.applicationContext).id,r.draft.invoiceNumber,r.draft.invoiceDate,r.draft.supplierName))},ttnSending=ttnUi.sending,initialOrder=selectedOrder,
             notice={
                 if(ui.blocked) PurchaseAction("Перечитать",model::refresh,Modifier.testTag("purchaseReload"),!locked,ActionStyle.Secondary)
                 ui.message?.let {Text(it,fontSize=13.sp,color=if(ui.blocked || ui.unresolved!=null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)}
@@ -105,6 +115,8 @@ import com.mendelev.mpos.domain.warehouse.*
         }
 
     }
+    ttnNotice?.let {MposTransientNotice(it,Modifier.align(Alignment.TopCenter).padding(top=12.dp))}
+    }
     val order=if(ui.orderReloadNeeded) null else dialog?.takeIf {it.startsWith("order:")}?.substringAfter("order:")?.let {id->snapshot?.orders?.find {it.id==id}}
     val orderDialog=dialog?.startsWith("order:")==true
     if(orderDialog && order!=null) PurchaseOrderWindow(order,editable,locked,
@@ -136,6 +148,15 @@ import com.mendelev.mpos.domain.warehouse.*
 
         }
     }
+    ttnUi.target?.let {target->MposDialog("Отправить ТТН в Telegram?",ttn::dismiss,maxWidth=520.dp,contentPadding=24.dp) {
+        Text("ТТН № ${target.number} · ${target.date}",fontWeight=FontWeight.Bold)
+        Text(target.supplier,fontSize=14.sp)
+        Text("Документ будет отправлен в рабочую группу. Если он уже есть в группе, появится ещё одна копия.",fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+            MposButton("Отмена",ttn::dismiss,Modifier.weight(1f),style=ActionStyle.Secondary)
+            MposButton("Отправить",ttn::submit,Modifier.weight(1f),enabled=!ttnUi.sending)
+        }
+    }}
     PurchaseOrderEditDialog(ui,model)
     }
 }

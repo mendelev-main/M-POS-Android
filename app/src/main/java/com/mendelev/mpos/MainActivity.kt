@@ -203,8 +203,13 @@ fun FoundationScreen(fixtureUrl: String? = null) {
                                 com.mendelev.mpos.data.local.ReceivingRepository(com.mendelev.mpos.data.local.CatalogDatabase.get(context.applicationContext))) as T
                         })
                         val posting: com.mendelev.mpos.feature.receiving.ReceivingPostingViewModel = viewModel(factory=object: ViewModelProvider.Factory {
-                            @Suppress("UNCHECKED_CAST") override fun <T: ViewModel> create(modelClass: Class<T>): T = com.mendelev.mpos.feature.receiving.ReceivingPostingViewModel(
-                                com.mendelev.mpos.data.local.ReceivingPostingRepository(com.mendelev.mpos.data.local.CatalogDatabase.get(context.applicationContext),afterCommit={com.mendelev.mpos.telegram.TelegramRuntime.get(context.applicationContext).receivingCommitted()})) as T
+                            @Suppress("UNCHECKED_CAST") override fun <T: ViewModel> create(modelClass: Class<T>): T {
+                                val appContext=context.applicationContext
+                                val dataset=com.mendelev.mpos.data.recovery.AppDataset.paths(appContext).id
+                                return com.mendelev.mpos.feature.receiving.ReceivingPostingViewModel(
+                                    com.mendelev.mpos.data.local.ReceivingPostingRepository(com.mendelev.mpos.data.local.CatalogDatabase.get(appContext)),
+                                    sendTtn={id,retry->com.mendelev.mpos.telegram.TelegramRuntime.get(appContext).confirmReceivingTtn(id,dataset,retry)}) as T
+                            }
                         })
                         com.mendelev.mpos.feature.receiving.ReceivingScreen(model,posting,receivingOrder,{receivingOrder=null},onSection={supplySection=it;route="purchaseOrders"}) {supplySection=com.mendelev.mpos.core.ui.MposFolderTab.Supplies;route="purchaseOrders"}
                     }

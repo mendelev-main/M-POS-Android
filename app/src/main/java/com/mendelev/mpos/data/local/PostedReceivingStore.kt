@@ -42,6 +42,7 @@ object PostedReceivingCodec {
     }
 }
 class PostedReceivingStore(private val db: CatalogDatabase) {
+    suspend fun find(id:String):PostedReceiving? = PostedReceivingRecordStore(db).find(id)
     suspend fun all(): List<PostedReceiving> = PostedReceivingRecordStore(db).all()
 }
 interface ReceivingPostingAccess {

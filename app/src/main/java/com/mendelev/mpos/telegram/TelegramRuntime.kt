@@ -31,6 +31,7 @@ class TelegramRuntime private constructor(private val context: Context) {
     private val journal=FileTelegramJournal(File(context.noBackupFilesDir,"telegram-delivery-v1")) {com.mendelev.mpos.data.backup.NativeRuntimeSnapshot.journalKey(context,it)}
     private val transport: TelegramTransport=TelegramHttpTransport()
     private val delivery=TelegramDelivery(journal,transport)
+    private val ttnDelivery=ReceivingTtnDelivery(journal,delivery)
     private val mutable=MutableStateFlow<String?>(null);val status=mutable.asStateFlow()
     private val working=MutableStateFlow(0);val pending=working.asStateFlow()
     fun settingsStore(generation: Long?=null)=TelegramSettingsStore(File(context.noBackupFilesDir,"telegram-settings-v1.enc"),TelegramKeystoreCipher(),dataset={com.mendelev.mpos.data.recovery.AppDataset.paths(context).id}) {
@@ -106,20 +107,49 @@ class TelegramRuntime private constructor(private val context: Context) {
                 if(journal.state(key)=="sent") continue
                 val report=ReceivingTtn.from(record,record.receivedByName.ifBlank {"Не указан"},java.time.ZoneId.of(record.receivedZone.ifBlank {"UTC"}))
                 val image=ReceivingTtnImage(report,context.resources.getFont(com.mendelev.mpos.R.font.manrope))
-                var complete=true
-                for((batch,range) in TtnPages.batches(image.pages).withIndex()) {
-                    guard()
-                    val result=delivery.send("$key:batch:$batch",s,beforeSend=::guard) {
-                        guard()
-                        val attachments=range.map {page->TelegramAttachment("ttn-${page+1}.png","image/png",image.render(page))}
-                        guard()
-                        if(attachments.size==1) TelegramMessage(report.caption,attachments.single()) else TelegramMessage(report.caption,album=attachments)
-                    }
-                    if(!result.sent) {complete=false;mutable.value="ТТН: ${result.message}";break}
+                val result=ttnDelivery.send(key,s,image.pages,guard=::guard) {range->
+                    guard();ttnMessage(report,image,range)
                 }
-                if(complete) journal.put(key,"sent")
+                if(!result.sent) mutable.value="ТТН: ${result.message}"
             }
         } finally {receivingLock.unlock()}
+    }
+    /** Wait after the financial commit. Null means automatic TTN notifications are disabled. */
+    suspend fun confirmReceivingTtn(id:String,expectedDataset:String,retryFailed:Boolean=false):TelegramDeliveryResult? =
+        sendReceivingTtnRecord(id,expectedDataset,onlyIfAutomatic=!retryFailed,retryFailed=retryFailed)
+    /** Explicit history action sends the whole document, including previously acknowledged pages. */
+    suspend fun resendReceivingTtn(id:String,expectedDataset:String,requestId:String):TelegramDeliveryResult =
+        sendReceivingTtnRecord(id,expectedDataset,manualRequest=requestId)
+            ?: TelegramDeliveryResult(false,"Telegram отключён")
+    private suspend fun sendReceivingTtnRecord(id:String,expectedDataset:String,manualRequest:String?=null,
+        onlyIfAutomatic:Boolean=false,retryFailed:Boolean=false):TelegramDeliveryResult?=withContext(Dispatchers.IO) {
+        // The shared whole-document sender serializes HTTP; do not wait behind the entire auto backlog.
+        try {
+            val s=settingsStore().read()
+            if(onlyIfAutomatic && (!s.enabled || !s.receivingTtn)) return@withContext null
+            if(!s.enabled) return@withContext TelegramDeliveryResult(false,"Включите Telegram в сетевых настройках")
+            if(s.botToken.isBlank() || s.chatId.isBlank()) return@withContext TelegramDeliveryResult(false,"Укажите бота и рабочую группу в настройках Telegram")
+            if(onlyIfAutomatic && (s.receivingSince<=0 || s.receivingDataset!=expectedDataset))
+                return@withContext TelegramDeliveryResult(false,"Пересохраните настройки Telegram для текущей базы")
+            s.validated(test=true)
+            fun guard() {check(com.mendelev.mpos.data.recovery.AppDataset.paths(context).id==expectedDataset &&
+                com.mendelev.mpos.data.recovery.AppDataset.runtime.blocking.value==null && settingsStore().read()==s) {"Данные или настройки изменились. Откройте историю заново"}}
+            guard()
+            val record=PostedReceivingStore(CatalogDatabase.get(context)).find(id)
+                ?: return@withContext TelegramDeliveryResult(false,"Приёмка не найдена. Обновите историю")
+            val report=ReceivingTtn.from(record,record.receivedByName.ifBlank {"Не указан"},java.time.ZoneId.of(record.receivedZone.ifBlank {"UTC"}))
+            val image=ReceivingTtnImage(report,context.resources.getFont(com.mendelev.mpos.R.font.manrope))
+            val result=ttnDelivery.send("receiving-ttn:v1:$expectedDataset:${record.id}",s,image.pages,manualRequest=manualRequest,retryFailed=retryFailed,guard=::guard) {range->
+                guard();ttnMessage(report,image,range)
+            }.let {if(!it.sent && it.skipped) it.copy(message="Telegram не подтвердил отправку. Проверьте группу перед повтором") else it}
+            mutable.value=result.message
+            result
+        } catch(e:CancellationException) {throw e}
+        catch(_:Exception) {TelegramDeliveryResult(false,"Не удалось подготовить или подтвердить отправку ТТН. Проверьте группу перед повтором")}
+    }
+    private fun ttnMessage(report:ReceivingTtn,image:ReceivingTtnImage,range:IntRange):TelegramMessage {
+        val attachments=range.map {page->TelegramAttachment("ttn-${page+1}.png","image/png",image.render(page))}
+        return if(attachments.size==1) TelegramMessage(report.caption,attachments.single()) else TelegramMessage(report.caption,album=attachments)
     }
     fun clearStatus() {mutable.value=null}
     private fun destination(s: TelegramSettings)=MessageDigest.getInstance("SHA-256").digest("${s.botToken}:${s.chatId}:${s.threadId}".toByteArray()).joinToString("") {"%02x".format(it)}

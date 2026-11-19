@@ -25,7 +25,7 @@ private data class SupplyListEntry(val id: String,val at: Long,val order: Purcha
 @Composable internal fun PurchasePanels(orders: List<PurchaseOrder>,history: Boolean,expanded: Boolean,locked: Boolean,canCreate: Boolean,
     canEdit: Boolean,onHistory: ()->Unit,onNew: ()->Unit,onOpen: (PurchaseOrder)->Unit,onEdit: (PurchaseOrder)->Unit,
     onSupplies: ()->Unit,onReceive: (String)->Unit,onCopy: (PurchaseOrder)->Unit,onCancel: (PurchaseOrder)->Unit,canCancel: Boolean,
-    drafts: List<ReceivingRecord>,receipts: List<PostedReceiving>,initialOrder: String?=null,
+    drafts: List<ReceivingRecord>,receipts: List<PostedReceiving>,onSendTtn:(PostedReceiving)->Unit={},ttnSending:Boolean=false,initialOrder: String?=null,
     notice: @Composable ()->Unit,form: @Composable ColumnScope.()->Unit) {
     var expandedOrder by rememberSaveable {mutableStateOf<String?>(null)}
     LaunchedEffect(initialOrder) {if(initialOrder!=null) expandedOrder=initialOrder}
@@ -45,8 +45,8 @@ private data class SupplyListEntry(val id: String,val at: Long,val order: Purcha
                         val order=entry.order
                         if(order!=null) {
                         SupplyCard(order,drafts.find {it.orderId==order.id}?.draft,receipts.find {it.draft.order?.id==order.id},locked,canEdit,canCancel,expandedOrder==order.id,{expandedOrder=if(expandedOrder==order.id) null else order.id},
-                            {onEdit(order)},{onCopy(order)},{onCancel(order)},{onReceive(order.id)})
-                        } else entry.receipt?.let {receipt->StandaloneSupplyCard(receipt,locked,expandedOrder==entry.id,{expandedOrder=if(expandedOrder==entry.id) null else entry.id})}
+                            {onEdit(order)},{onCopy(order)},{onCancel(order)},{onReceive(order.id)},onSendTtn=if(history) receipts.find {it.draft.order?.id==order.id}?.let {r->{onSendTtn(r)}} else null,ttnSending=ttnSending)
+                        } else entry.receipt?.let {receipt->StandaloneSupplyCard(receipt,locked,expandedOrder==entry.id,{expandedOrder=if(expandedOrder==entry.id) null else entry.id},{onSendTtn(receipt)},ttnSending)}
                     }
                 }
             }
@@ -54,7 +54,7 @@ private data class SupplyListEntry(val id: String,val at: Long,val order: Purcha
     }
 }
 
-@Composable private fun StandaloneSupplyCard(record: PostedReceiving,locked: Boolean,details: Boolean,onDetails: ()->Unit) {
+@Composable private fun StandaloneSupplyCard(record: PostedReceiving,locked: Boolean,details: Boolean,onDetails: ()->Unit,onSendTtn:()->Unit,ttnSending:Boolean) {
     val clipboard=androidx.compose.ui.platform.LocalClipboardManager.current
     var menu by remember(record.id) {mutableStateOf(false)}
     Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.background,border=BorderStroke(1.dp,MaterialTheme.colorScheme.outline)) {
@@ -68,6 +68,7 @@ private data class SupplyListEntry(val id: String,val at: Long,val order: Purcha
                 Box {
                     MposSupplyAction("⋯",{menu=true},Modifier.size(44.dp),!locked,PosControl.Outline,height=44.dp,radius=12.dp)
                     DropdownMenu(menu,{menu=false},shape=RoundedCornerShape(16.dp)) {
+                        DropdownMenuItem(text={Text("Отправить в Telegram")},leadingIcon={MposPosIcon("send",Modifier.size(18.dp))},enabled=!locked && !ttnSending,onClick={menu=false;onSendTtn()})
                         DropdownMenuItem(text={Text("Скопировать")},leadingIcon={MposPosIcon("copy",Modifier.size(18.dp))},onClick={
                             menu=false;clipboard.setText(androidx.compose.ui.text.AnnotatedString(buildString {
                                 append(record.draft.supplierName+"\n"+purchaseDate(record.at)+"\n")
@@ -92,7 +93,7 @@ private data class SupplyListEntry(val id: String,val at: Long,val order: Purcha
 }
 
 @Composable private fun SupplyCard(order: PurchaseOrder,draft: ReceivingDraft?,receipt: PostedReceiving?,locked: Boolean,canEdit: Boolean,
-    canCancel: Boolean,details: Boolean,onDetails: ()->Unit,onEdit: ()->Unit,onCopy: ()->Unit,onCancel: ()->Unit,onReceive: ()->Unit) {
+    canCancel: Boolean,details: Boolean,onDetails: ()->Unit,onEdit: ()->Unit,onCopy: ()->Unit,onCancel: ()->Unit,onReceive: ()->Unit,onSendTtn:(()->Unit)?=null,ttnSending:Boolean=false) {
     var menu by remember(order.id) {mutableStateOf(false)}
     val pending=order.status=="pending"
     Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.background,
@@ -112,6 +113,7 @@ private data class SupplyListEntry(val id: String,val at: Long,val order: Purcha
                 Box {
                     MposSupplyAction("⋯",{menu=true},Modifier.size(44.dp),!locked,PosControl.Outline,height=44.dp,radius=12.dp)
                     DropdownMenu(menu,{menu=false},shape=RoundedCornerShape(16.dp)) {
+                        if(onSendTtn!=null) DropdownMenuItem(text={Text("Отправить в Telegram")},leadingIcon={MposPosIcon("send",Modifier.size(18.dp))},enabled=!locked && !ttnSending,onClick={menu=false;onSendTtn()})
                         DropdownMenuItem(text={Text("Изменить")},leadingIcon={MposPosIcon("edit",Modifier.size(18.dp))},enabled=pending && canEdit && !locked,onClick={menu=false;onEdit()})
                         DropdownMenuItem(text={Text("Скопировать")},leadingIcon={MposPosIcon("copy",Modifier.size(18.dp))},enabled=!locked,onClick={menu=false;onCopy()})
                         if(canCancel) DropdownMenuItem(text={Text("Отменить заказ",color=MaterialTheme.colorScheme.error)},leadingIcon={MposPosIcon("close",Modifier.size(18.dp))},enabled=pending && canEdit && !locked,onClick={menu=false;onCancel()})

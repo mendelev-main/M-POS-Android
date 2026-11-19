@@ -33,7 +33,7 @@ import java.math.BigDecimal
     // Capture nullable content before Dialog creates a separate composition.
     val preview=ui.preview
     val post by posting.state.collectAsStateWithLifecycle()
-    val locked=ui.pending || ui.unresolved!=null || post.pending || post.unresolved!=null
+    val locked=ui.pending || ui.unresolved!=null || post.pending || post.unresolved!=null || post.committed!=null
     var expanded by rememberSaveable {mutableStateOf(false)}
     var requestedSection by rememberSaveable {mutableStateOf<MposFolderTab?>(null)}
     LaunchedEffect(d?.id,requestedSection) {
@@ -43,8 +43,10 @@ import java.math.BigDecimal
     var showHistory by rememberSaveable {mutableStateOf(false)}
     var detail by rememberSaveable {mutableStateOf<String?>(null)}
     var search by rememberSaveable {mutableStateOf("")}
-    LaunchedEffect(post.committed,post.pending) {
-        if(post.committed!=null && !post.pending) {model.dismissPreview();model.refresh();expanded=false;posting.acknowledge();if(onSection!=null) onSection(MposFolderTab.History) else onBack()}
+    LaunchedEffect(post.committed,post.pending,post.readyToClose,post.ttnState) {
+        if(post.committed!=null && !post.pending && post.readyToClose) {
+            if(post.ttnState==ReceivingTtnState.SENT) kotlinx.coroutines.delay(2000)
+            model.dismissPreview();model.refresh();expanded=false;posting.acknowledge();if(onSection!=null) onSection(MposFolderTab.History) else onBack()}
     }
     val order=snapshot?.orders?.find {it.id==d?.order?.id}
     val editable=!locked && !ui.blocked && ui.canEdit && (d?.order==null || order?.status=="pending")
@@ -70,7 +72,7 @@ import java.math.BigDecimal
             Text(it,color=MaterialTheme.colorScheme.error,fontSize=13.sp)
             MposButton("Повторить сохранение",model::retryAutosave,enabled=!locked,style=ActionStyle.Secondary)
         }
-        if(ui.pending || post.pending) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if(ui.pending || post.pending && post.committed==null) LinearProgressIndicator(Modifier.fillMaxWidth())
         if(ui.blocked) MposButton("Перечитать",model::refresh,enabled=!locked)
         if(ui.unresolved!=null) MposButton("Проверить результат",model::retry,enabled=!ui.pending,modifier=Modifier.testTag("receivingRetry"))
         if(post.unresolved!=null) MposButton("Проверить проведение",posting::retry,enabled=!post.pending,modifier=Modifier.testTag("receivingPostRetry"))
@@ -97,9 +99,9 @@ import java.math.BigDecimal
     MposTopNotice(ui.transientNotice)
     }
     post.history.find {it.id==detail}?.let {ReceivingRecordWindow(it) {detail=null}}
-    if(preview!=null && dialog==null) ReceivingConfirmationWindow(preview,locked,ui.dirty,model::dismissPreview) {
-        posting.post(snapshot!!.ownerId,snapshot.records.single {it.orderId==d!!.key}.revision,d!!,preview.hasOverage)
-    }
+    if((preview!=null || post.committed!=null) && dialog==null) ReceivingConfirmationWindow(preview,locked,ui.dirty,model::dismissPreview,
+        onConfirm={if(preview!=null) posting.post(snapshot!!.ownerId,snapshot.records.single {it.orderId==d!!.key}.revision,d!!,preview.hasOverage)},
+        posting=post,onRetryTtn=posting::retryTtn,onCloseSaved=posting::closeSaved,onRetryPost=posting::retry)
     if(dialog!=null) MposDialog("Добавить товар",{if(!locked) dialog=null},!locked) {
         when(dialog) {
             "product" -> {

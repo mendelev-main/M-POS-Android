@@ -10,10 +10,14 @@ import java.util.concurrent.TimeUnit
 
 class TelegramHttpTest {
     private val s=TelegramSettings(botToken="123456:"+"B".repeat(32),chatId="-1001234567890",threadId="12")
+    private fun ack(count:Int=1,album:Boolean=false):String {
+        fun item(id:Int)=org.json.JSONObject().put("message_id",id).put("chat",org.json.JSONObject().put("id",s.chatId.toLong()))
+        return org.json.JSONObject().put("ok",true).put("result",if(album) org.json.JSONArray().also {a->repeat(count) {a.put(item(it+1))}} else item(1)).toString()
+    }
     @Test fun multiplePagesUseOneAlbumRequestWithOneCaptionAndOrderedAttachments(): Unit=runBlocking {
         val server=MockWebServer();server.start()
         try {
-            server.enqueue(MockResponse().setBody("{\"ok\":true,\"result\":[]}"))
+            server.enqueue(MockResponse().setBody(ack(3,true)))
             val message=OwnerReportBundle.message("<b>Аналитика</b>",3,{byteArrayOf((it+1).toByte())},{error("Unexpected PDF")})
             TelegramHttpTransport(baseUrl=server.url("/")).send(s,message)
             val request=checkNotNull(server.takeRequest(2,TimeUnit.SECONDS));val body=request.body.readUtf8()
@@ -45,7 +49,7 @@ class TelegramHttpTest {
         try {
             val transport=TelegramHttpTransport(baseUrl=server.url("/"))
             listOf(TelegramMessage("<b>Тест</b>"),TelegramMessage("Чек",TelegramAttachment("shift-report.png","image/png",byteArrayOf(1,2,3))),TelegramMessage("Склад",TelegramAttachment("warehouse.pdf","application/pdf",byteArrayOf(4,5,6)))).forEach {m->
-                server.enqueue(MockResponse().setBody("{\"ok\":true}"));transport.send(s,m)
+                server.enqueue(MockResponse().setBody(ack()));transport.send(s,m)
                 val request=checkNotNull(server.takeRequest(2,TimeUnit.SECONDS));val body=request.body.readUtf8()
                 assertEquals("POST",request.method)
                 assertTrue(request.path!!.endsWith(if(m.attachment==null) "/sendMessage" else if(m.attachment.mediaType=="image/png") "/sendPhoto" else "/sendDocument"))
@@ -66,4 +70,27 @@ class TelegramHttpTest {
             assertEquals(2,server.requestCount)
         } finally {server.shutdown()}
     }
+    @Test fun http200WithoutAllCreatedMessagesIsNotAConfirmedDelivery()=runBlocking {
+        val server=MockWebServer();server.start()
+        try {
+            val transport=TelegramHttpTransport(baseUrl=server.url("/"))
+            val album=TelegramMessage("ТТН",album=listOf(TelegramAttachment("1.png","image/png",byteArrayOf(1)),TelegramAttachment("2.png","image/png",byteArrayOf(2))))
+            val invalid=listOf("""{"ok":true}""",ack(0,true),ack(1,true),
+                ack(2,true).replace(s.chatId,"-100999"),ack(2,true).replace("\"message_id\":2","\"message_id\":1"),
+                ack(2,true).replace("\"message_id\":2","\"message_id\":0"))
+            for(body in invalid) {
+                server.enqueue(MockResponse().setBody(body))
+                try {transport.send(s,album);fail("Malformed acknowledgement accepted")}
+                catch(e:TelegramFailure) {assertFalse(e.definite);assertFalse(e.safeMessage.contains(s.botToken))}
+            }
+            val states=mutableMapOf<String,String>()
+            val journal=object:TelegramDeliveryJournal {override fun state(key:String)=states[key];override fun put(key:String,state:String) {states[key]=state}}
+            server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+            val delivery=TelegramDelivery(journal,transport)
+            assertFalse(delivery.send("ttn",s) {album}.sent);assertEquals("unknown",states["ttn"])
+            val calls=server.requestCount
+            assertTrue(delivery.send("ttn",s) {album}.skipped);assertEquals(calls,server.requestCount)
+        } finally {server.shutdown()}
+    }
+
 }

@@ -644,3 +644,8 @@ AN01–AN09 local verification: 506JVM +26API36 business tests via ADB, lint/bui
 19.11.2026 RD01 implemented locally: [круглый индикатор скидки в истории чеков](RECEIPTS-VISUAL.md),23dp рядом с получением/оплатой, по сохранённой сумме скидки native чека. Пагинация20 сохранена; data-test evidence — build-log, UI pending owner verification.
 
 19.11.2026 CP01–CP05 implemented locally: [разделение текущего чека на два заказа](CART-PARTITION.md), новый native сценарий владельца. Подготовка в wide modal, двусторонний перенос количества, атомарный current+parked, snapshots/связи оплаты защищены. Доступно кассиру; backend/paid history не меняются. Evidence — build-log, UI pending owner verification.
+
+19.11.2026 TG-TTN07 implemented locally: [ручная отправка ТТН из истории](TELEGRAM-TTN.md). Только сохранённая приёмка, прежний PNG/альбом в рабочую группу, UUID ручного запроса/защита double tap/canonical journal после успеха или неизвестного HTTP. Без изменения склада/повторного проведения. Data/transport evidence — build-log; UI/реальный планшет pending owner verification.
+
+
+19.11.2026 TG-TTN08 implemented locally: [ожидание подтверждения Telegram после приёмки](TELEGRAM-TTN.md). Сначала commit склада, затем ожидание всех сообщений ТТН; retry/close без повторного прихода, строгая проверка HTTP200/Message/chat и canonical batch retry. Evidence — build-log; UI/реальный Telegram pending owner verification.
