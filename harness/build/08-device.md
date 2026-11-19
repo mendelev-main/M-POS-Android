@@ -59,3 +59,5 @@ Bluetooth/USB и production рассылка без задачи.
 
 
 19.11.2026 TG-TTN08 implemented locally: [подтверждение отправки ТТН в окне приёмки](../../docs/TELEGRAM-TTN.md), dependencies05/08. Финансовое проведение отделено от подтверждения Telegram; повторяется только неподтверждённая отправка, не склад. Адресные tests/build — build-log; UI/рабочий планшет pending.
+
+19.11.2026 TG-TTN09/TG-TTN10: безопасные коды этапов и fix форматирования дробных raw quantity/packSize для Telegram ТТН; [контракт](../../docs/TELEGRAM-TTN.md). Regression воспроизводит CALC/VALUE до fix; финансовые документы не меняются, физический планшет manual pending.

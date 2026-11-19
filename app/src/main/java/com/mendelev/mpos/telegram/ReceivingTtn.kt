@@ -14,7 +14,9 @@ internal data class ReceivingTtn(val number: String,val invoiceDate: String,val 
     companion object {
         fun unit(raw: String)=when(raw) {"piece","pcs","шт"->"шт.";"kg"->"кг";"g"->"г";"l","liter"->"л";"ml"->"мл";"pack"->"уп.";"box"->"кор.";"bottle"->"бут.";else->raw}
         fun money(minor: Long)=BigDecimal.valueOf(minor,2).setScale(2).toPlainString().replace('.',',')
-        private fun quantity(raw: String)=if(raw.isBlank()) "—" else raw.toBigDecimal().stripTrailingZeros().toPlainString().replace('.',',')
+        // Historical invoice fields retain user input (comma/point and surrounding spaces).
+        // Use the same parser as posting; formatting must not reject an already valid receipt.
+        private fun quantity(raw: String)=PurchaseDraftRules.number(raw)?.stripTrailingZeros()?.toPlainString()?.replace('.',',') ?: "—"
         fun from(r: PostedReceiving,employee: String,zone: ZoneId): ReceivingTtn {
             val date=runCatching {LocalDate.parse(r.draft.invoiceDate).format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))}.getOrDefault(r.draft.invoiceDate)
             val rows=r.result.lines.map {result->
