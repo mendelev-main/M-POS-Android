@@ -17,11 +17,13 @@ class ProductDetailsStoreTest {
             val details=ProductDetails(description="Описание сайта",onlineOrder=false,onlineMenu=true,alwaysAvailableOnline=true)
             val input=ProductInput("online",null,"Товар",null,"2","1","0",null,true,"online-create",details=details)
             repo.saveProduct(input)
-            assertEquals(details,repo.editorSnapshot("online").details)
+            val stored = repo.editorSnapshot("online").details
+            assertTrue(stored.sku.isNotBlank())
+            assertEquals(details.copy(sku = stored.sku), stored)
             try {repo.saveProduct(input.copy(details=details.copy(onlineOrder=true)));fail()} catch(_:CatalogFailure) {}
             try {repo.saveProduct(input.copy(details=details.copy(alwaysAvailableOnline=false)));fail()} catch(_:CatalogFailure) {}
             repo.saveProduct(input.copy(expectedRevision=1,commandId="legacy-update",stockEdited=false,details=null))
-            assertEquals(details,repo.editorSnapshot("online").details)
+            assertEquals(stored, repo.editorSnapshot("online").details)
             assertEquals(details,ProductDraft.parse(ProductDraft(id="online",details=details).json()).details)
         } finally {db.close()}
     }
@@ -56,7 +58,9 @@ class ProductDetailsStoreTest {
         val db=Room.inMemoryDatabaseBuilder(InstrumentationRegistry.getInstrumentation().targetContext,CatalogDatabase::class.java).build()
         try {
             val repo=CatalogRepository(db);repo.initialize()
-            repo.saveProduct(ProductInput("p",null,"Чай",null,"2","1","0",null,true,"seed"))
+            // Imported products already exist in Room when their Web metadata is read.
+            db.catalog().insertProduct(ProductEntity("p", null, "Чай", CatalogRules.key("Чай"), "2", "1", 1))
+            db.catalog().insertBalance(BalanceEntity("p", "0", 1))
             val payload=org.json.JSONObject().put("version",1).put("values",org.json.JSONObject().put("sku","WEB-1").put("internalNote","Из Web").put("tileSymbol","Ч")).toString()
             val raw=org.json.JSONObject().put("version",1).put("sourceSha256","0".repeat(64)).put("productId","p").put("payload",payload).toString()
             val key=com.mendelev.mpos.domain.backup.WebProductMetadataDocuments.PREFIX+"p"
