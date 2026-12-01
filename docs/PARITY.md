@@ -1,5 +1,7 @@
 # Карта функционального переноса
 
+01.12.2026 PRICE-LABEL implemented locally: генерация артикула нового товара и печать ценника 60 × 40 мм из карточки. [Контракт и ограничения оборудования](../harness/context/price-label-printing.md).
+
 15.11.2026 SET06/PURCHASE-LOAD implemented locally: чистое окно пароля без внутреннего icon, компактные backup actions/результаты с сохранением recovery confirmations; индикатор Поставок только после600ms. Manual visual acceptance pending.
 
 15.11.2026 SET05 implemented locally: выбранные Свободные колонки/Товары по центру/backup icon/широкая тема/outlined modules. SETTINGS-VISUAL.md; manual acceptance pending.

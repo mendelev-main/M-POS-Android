@@ -8,12 +8,21 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mendelev.mpos.core.ui.*
+import com.mendelev.mpos.data.local.PrinterConfiguration
 import com.mendelev.mpos.data.local.recipeSnapshot
+import com.mendelev.mpos.print.PrintRuntime
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.mendelev.mpos.domain.catalog.*
 import java.math.BigDecimal
 import java.math.MathContext
@@ -102,7 +111,7 @@ private fun displayPrice(value: BigDecimal?)=value?.setScale(2,RoundingMode.HALF
             if(maxWidth>500.dp) Row(horizontalArrangement=Arrangement.spacedBy(16.dp)) {category(Modifier.weight(1f));symbol(Modifier.weight(1f))}
             else Column(verticalArrangement=Arrangement.spacedBy(22.dp)) {category(Modifier.fillMaxWidth());symbol(Modifier.fillMaxWidth())}
         }
-        ProductEditorField(d.details?.sku.orEmpty(),{v->model.change {it.copy(details=(it.details ?: ProductDetails()).copy(sku=v))}},"Артикул",Modifier.testTag("productSku"),enabled=enabled,placeholder="Внутренний код товара")
+        ProductSkuAndPrint(model, d, enabled)
         Column {
             ProductEditorField(d.details?.note.orEmpty(),{v->model.change {it.copy(details=(it.details ?: ProductDetails()).copy(note=v))}},"Внутренняя заметка",Modifier.testTag("productNote"),enabled=enabled,singleLine=false)
             ProductEditorNote("Для сотрудников. Не выводится в чек или онлайн-меню.",Modifier.padding(top=8.dp))
@@ -150,6 +159,75 @@ internal fun changeProductType(model: CatalogViewModel,type: String) {
             }
             ProductEditorNote("Для составного товара себестоимость рассчитывается по ингредиентам.",Modifier.padding(20.dp))
             Surface(color=MaterialTheme.colorScheme.background) {ProductEditorNote("Количество в составе указывается на одну продаваемую единицу товара.",Modifier.padding(horizontal=20.dp,vertical=18.dp))}
+        }
+    }
+}
+
+
+@Composable
+private fun ProductSkuAndPrint(model: CatalogViewModel, draft: ProductDraft, enabled: Boolean) {
+    val context = LocalContext.current
+    val runtime = remember(context) { PrintRuntime.get(context) }
+    val pending by runtime.pendingJobs.collectAsState()
+    val scope = rememberCoroutineScope()
+    var loading by remember { mutableStateOf(false) }
+    var printers by remember(draft.commandId) { mutableStateOf(emptyList<PrinterConfiguration>()) }
+    val colors = MaterialTheme.colorScheme
+    val sku = draft.details?.sku.orEmpty()
+    val revision = draft.expectedRevision
+
+    fun print(printer: PrinterConfiguration) {
+        printers = emptyList()
+        if (revision != null) runtime.printPriceLabel(draft.id, revision, printer.id, model::showNotice)
+    }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
+        Box(Modifier.weight(1f)) {
+            ProductEditorField(sku, { value ->
+                model.change { it.copy(details = (it.details ?: ProductDetails()).copy(sku = value)) }
+            }, "Артикул", Modifier.testTag("productSku"), enabled = enabled,
+                placeholder = if (revision == null) "Создаётся при сохранении" else "Внутренний код товара")
+        }
+        Box {
+            Surface(
+                onClick = {
+                    when {
+                        revision == null || draft.dirty -> model.showNotice("Сохраните товар перед печатью")
+                        sku.isBlank() -> model.showNotice("Укажите артикул и сохраните товар")
+                        else -> {
+                            loading = true
+                            scope.launch {
+                                try {
+                                    val available = withContext(Dispatchers.IO) { runtime.configurations().filter { it.enabled } }
+                                    when (available.size) {
+                                        0 -> model.showNotice("Подключите принтер в сетевых настройках")
+                                        1 -> print(available.single())
+                                        else -> printers = available
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    model.showNotice(e.message ?: "Не удалось открыть список принтеров")
+                                } finally {
+                                    loading = false
+                                }
+                            }
+                        }
+                    }
+                },
+                enabled = enabled && !loading && pending == 0,
+                modifier = Modifier.size(48.dp).semantics { contentDescription = "Печатать ценник" }.testTag("productPrintLabel"),
+                shape = RoundedCornerShape(10.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.outline),
+            ) {
+                Box(contentAlignment = Alignment.Center) { MposPosIcon("printer", Modifier.size(20.dp)) }
+            }
+            DropdownMenu(printers.isNotEmpty(), onDismissRequest = { printers = emptyList() }) {
+                printers.forEach { printer ->
+                    DropdownMenuItem(text = { Text(printer.name) }, onClick = { print(printer) })
+                }
+            }
         }
     }
 }

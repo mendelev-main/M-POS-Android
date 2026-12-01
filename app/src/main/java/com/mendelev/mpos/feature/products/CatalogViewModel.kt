@@ -72,6 +72,7 @@ class CatalogViewModel(private val repo: CatalogRepository) : ViewModel() {
     val state = mutable.asStateFlow()
     private val feedback=com.mendelev.mpos.core.ui.TransientMessages(viewModelScope)
     val notices=feedback.state
+    fun showNotice(message: String) = feedback.show(message)
     private val commands = Channel<suspend () -> Unit>(Channel.UNLIMITED)
     private val forms=AdminForms(viewModelScope)
     private fun revoke() {mutable.update {it.copy(draft=null)}}

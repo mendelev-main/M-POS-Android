@@ -2,6 +2,7 @@ package com.mendelev.mpos.print
 
 import android.content.Context
 import android.util.AtomicFile
+import androidx.room.withTransaction
 import com.mendelev.mpos.core.access.Administration
 import com.mendelev.mpos.data.local.*
 import com.mendelev.mpos.domain.shift.ShiftSummary
@@ -69,6 +70,41 @@ class PrintRuntime private constructor(private val context: Context) {
             }
         } catch(_:CancellationException) {throw CancellationException()} catch(e:Exception) {mutable.value=e.message ?: "Не удалось подготовить печать";if(feedback) notifyUser(mutable.value!!)} finally {pending.update {it-1}}}
     }
+    fun printPriceLabel(productId: String, revision: Long, printerId: String, feedback: (String) -> Unit) {
+        pending.update { it + 1 }
+        scope.launch {
+            try {
+                val printer = configurations().firstOrNull { it.id == printerId && it.enabled }?.validated()
+                    ?: error("Выбранный принтер недоступен")
+                val db = CatalogDatabase.get(context)
+                val label = db.withTransaction {
+                    val product = db.catalog().product(productId)
+                    check(product != null && product.revision == revision) { "Перечитайте карточку товара перед печатью" }
+                    val details = db.productDetails(productId)
+                    val company = db.workspace().document(com.mendelev.mpos.domain.backup.WebSettingsMapping.COMPANY)
+                        ?.let { org.json.JSONObject(it.payload) }
+                    fun companyText(key: String) = company?.takeUnless { it.isNull(key) }?.optString(key)?.trim().orEmpty()
+                    PriceLabel(product.name, product.price, details.sku, companyText("establishmentName"),
+                        companyText("legalName"), companyText("deliveryAddress").ifBlank { companyText("address") })
+                }
+                val result = locks.getOrPut(printer.ip) { Mutex() }.withLock {
+                    dispatcher.dispatch("price-label:${UUID.randomUUID()}", printer.ip) {
+                        PriceLabelRenderer.encode(label, printer)
+                    }
+                }
+                withContext(Dispatchers.Main) {
+                    feedback(if (result.sent) "Ценник отправлен на ${printer.name}" else result.message)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) { feedback(e.message ?: "Не удалось напечатать ценник") }
+            } finally {
+                pending.update { it - 1 }
+            }
+        }
+    }
+
     fun autoSale(value: Pair<ReceiptEntity,ReceiptSnapshot>) {
         scope.launch {try {
             val employee=CatalogDatabase.get(context).shifts().shift(value.first.shiftId)?.actorName ?: "Сотрудник"

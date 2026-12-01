@@ -88,7 +88,12 @@ class CatalogRepository(private val db: CatalogDatabase, val photos: ProductPhot
                 minimumStock=input.minimumStock?.let(::baseQuantity), purchaseLabel=input.purchaseLabel,
                 packSize=input.packSize?.let(::baseQuantity), recipeYield=input.recipeYield, photoId=input.photoId)
             if (old == null) dao.insertProduct(product) else dao.updateProduct(product)
-            input.details?.let {db.workspace().put(WorkspaceDocument(ProductDetailsCodec.PREFIX+input.id,product.revision,ProductDetailsCodec.encode(input.id,it)))}
+            val details = if (old == null && input.details?.sku.isNullOrBlank()) {
+                (input.details ?: ProductDetails()).copy(sku = UUID.randomUUID().toString().replace("-", "").takeLast(20))
+            } else input.details
+            details?.let {
+                db.workspace().put(WorkspaceDocument(ProductDetailsCodec.PREFIX + input.id, product.revision, ProductDetailsCodec.encode(input.id, it)))
+            }
             afterProductWrite?.invoke() // fault seam: rollback must be proved against the actual Room transaction.
             dao.clearRecipe(input.id)
             val nextComponents = input.components.mapIndexed { index, c ->

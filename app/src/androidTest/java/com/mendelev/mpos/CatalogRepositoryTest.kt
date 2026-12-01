@@ -19,6 +19,27 @@ class CatalogRepositoryTest {
     private suspend fun expectFailure(block: suspend () -> Unit) {
         try { block(); fail("Expected failure") } catch(_: CatalogFailure) { }
     }
+    @Test fun blankSkuIsGeneratedOnceAndCanBeReplaced() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        try {
+            val repo = CatalogRepository(db)
+            repo.initialize()
+            val draft = input().copy(details = ProductDetails(sku = "  ", note = "Заметка"))
+            repo.saveProduct(draft)
+            val generated = repo.editorSnapshot("p").details
+            assertTrue(generated.sku.matches(Regex("[0-9a-f]{20}")))
+            assertEquals("Заметка", generated.note)
+            repo.saveProduct(draft)
+            assertEquals(generated, repo.editorSnapshot("p").details)
+            repo.saveProduct(input(command = "edit", revision = 1).copy(details = generated.copy(sku = "  TEA-42  ")))
+            assertEquals("TEA-42", repo.editorSnapshot("p").details.sku)
+            repo.saveProduct(input(id = "coffee", command = "coffee", name = "Кофе").copy(details = ProductDetails(sku = "COFFEE")))
+            assertEquals("COFFEE", repo.editorSnapshot("coffee").details.sku)
+        } finally {
+            db.close()
+        }
+    }
+
     @Test fun cardCostEditPersistsWithoutStockMovementAndRejectsStaleOrInvalidInput() = runBlocking {
         val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
         try {
