@@ -29,12 +29,12 @@ class ReportTrendsTest {
         val rows=ReportTrends.build(SalesReports.build(period,period.endExclusive,listOf(sale),listOf(refund)),listOf(history("s",500)))
         assertEquals((-2000).toBigInteger(),rows.first().revenue);assertEquals((-1500).toBigInteger(),rows.first().profit)
     }
-    @Test fun longPeriodBinsRemainBoundedInclusiveAndReconcileExactlyBeyondLong() {
+    @Test fun longPeriodsRetainEveryDayAndReconcileExactlyBeyondLong() {
         val p=ReportPeriod(day.minusYears(10),day,period.zone)
         val sales=listOf(ReportSale("a",p.start,Long.MAX_VALUE,Long.MAX_VALUE,0,0,0),ReportSale("b",p.endExclusive-1,Long.MAX_VALUE,0,Long.MAX_VALUE,0,0))
         val report=SalesReports.build(p,p.endExclusive,sales,emptyList())
         val rows=ReportTrends.build(report,listOf(history("a",1),history("b",1)))
-        assertTrue(rows.size<=31);assertEquals(p.from,rows.first().from);assertEquals(p.through,rows.last().through)
+        assertEquals(java.time.temporal.ChronoUnit.DAYS.between(p.from,p.through)+1,rows.size.toLong());assertEquals(p.from,rows.first().from);assertEquals(p.through,rows.last().through)
         assertEquals(report.net.total,rows.fold(BigInteger.ZERO) {s,r->s+r.revenue})
         assertEquals(report.net.total-2.toBigInteger(),rows.fold(BigInteger.ZERO) {s,r->s+r.profit})
         rows.zipWithNext().forEach {(a,b)->assertEquals(a.through.plusDays(1),b.from)}
@@ -47,6 +47,19 @@ class ReportTrendsTest {
         val report=SalesReports.build(p,p.endExclusive,listOf(ReportSale("s",at,1,1,0,0,0)),emptyList())
         val rows=ReportTrends.build(report,listOf(history("s",0)))
         assertEquals(BigInteger.ZERO,rows[0].revenue);assertEquals(BigInteger.ONE,rows[1].revenue)
+    }
+    @Test fun singleDayUsesLocalHoursAndKeepsRepeatedHourSeparate() {
+        val day=LocalDate.parse("2026-10-25")
+        val p=ReportPeriod(day,day,ZoneId.of("Europe/Berlin"))
+        val hour=3_600_000L
+        val sales=listOf(ReportSale("a",p.start+2*hour,100,100,0,0),ReportSale("b",p.start+3*hour,200,200,0,0))
+        val report=SalesReports.build(p,p.endExclusive,sales,emptyList())
+        val rows=ReportTrends.build(report,listOf(history("a",20),history("b",60)))
+        assertEquals(25,rows.size)
+        assertEquals("02:00",rows[2].label(p))
+        assertEquals("02:00",rows[3].label(p))
+        assertEquals(100.toBigInteger(),rows[2].revenue)
+        assertEquals(140.toBigInteger(),rows[3].profit)
     }
     @Test fun missingHistoryAndMismatchedTotalsNeverBecomeFalseZeroGraphs() {
         val report=SalesReports.build(period,period.endExclusive,listOf(ReportSale("s",period.start,2000,2000,0,0,0)),emptyList())

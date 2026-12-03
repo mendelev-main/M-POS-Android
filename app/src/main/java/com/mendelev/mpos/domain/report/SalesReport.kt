@@ -26,7 +26,14 @@ data class ReportEvent(val kind: String,val id: String,val receiptId: String,val
 data class ReportAmounts(val total: BigInteger,val cash: BigInteger,val card: BigInteger,val delivery: BigInteger)
 data class SalesReport(val period: ReportPeriod,val generatedAt: Long,val events: List<ReportEvent>,
     val saleCount: Long,val refundCount: Long,val sales: ReportAmounts,val refunds: ReportAmounts,
-    val net: ReportAmounts,val averageSale: BigInteger,val details: ReportDetails?=null,val shifts: List<ShiftReportRow>?=null,val stock: StockReconciliation?=null,val warehouse: WarehouseReport?=null,val archivedWebReceipts: Int=0,val consumption: List<ConsumptionRow>?=null,val trend: List<ReportTrendPoint>?=null) {
+    val net: ReportAmounts,val averageSale: BigInteger,val details: ReportDetails?=null,val shifts: List<ShiftReportRow>?=null,val stock: StockReconciliation?=null,val warehouse: WarehouseReport?=null,val archivedWebReceipts: Int=0,val consumption: List<ConsumptionRow>?=null,val trend: List<ReportTrendPoint>?=null,val staffCosts: List<StaffCost> = emptyList(),
+    val operatingExpenses: List<OperatingExpense> = emptyList(),
+    val staffWithoutShiftAdmission: Set<String> = emptySet(),
+    val shiftExpenseContext: Boolean = false) {
+    val totalStaffCost: BigInteger get()=staffCosts.fold(BigInteger.ZERO) { total,row -> total+row.total }
+    val profitAfterStaff: BigInteger? get()=ReportAnalytics.grossProfit(this)?.minus(totalStaffCost)
+    val totalOperatingExpenses: BigInteger get()=operatingExpenses.fold(BigInteger.ZERO) { total,row -> total+row.amount }
+    val operatingProfit: BigInteger? get()=profitAfterStaff?.minus(totalOperatingExpenses)
     val currency: String get()="BYN"
     val policyVersion: Int get()=1
 }

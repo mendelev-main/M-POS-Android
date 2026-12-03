@@ -260,15 +260,20 @@ class TelegramRuntime private constructor(private val context: Context) {
     private val onlineSync=kotlinx.coroutines.sync.Mutex()
     private var onlineSignature: String?=null
     internal suspend fun syncOnline(backend: com.mendelev.mpos.backend.BackendSettings) {
+        val site = com.mendelev.mpos.backend.SiteConnection.get(context)
         onlineSync.lock()
         try {
+            if (!site.enabled.value) return
             val s=settingsStore().read()
             if(s.revision==0L || !com.mendelev.mpos.backend.DeviceTelegramSettings.shouldSync(s) || backend.url.isBlank() || backend.datasetId!=com.mendelev.mpos.data.recovery.AppDataset.paths(context).id || com.mendelev.mpos.data.recovery.AppDataset.runtime.blocking.value!=null) return
             val signature="${backend.target()}:${backend.datasetId}:${backend.telegramSettingsPath}:${s.revision}"
             if(signature==onlineSignature) return
             val store=com.mendelev.mpos.backend.BackendAccess(context,0).store
             check(store.read()==backend) {"Подключение изменилось"}
-            withContext(Dispatchers.IO) {com.mendelev.mpos.backend.DeviceTelegramSettings().sync(backend,s)}
+            withContext(Dispatchers.IO) {
+                site.requireEnabled()
+                com.mendelev.mpos.backend.DeviceTelegramSettings().sync(backend,s)
+            }
             check(store.read()==backend && settingsStore().read()==s) {"Настройки изменились; синхронизация будет повторена"}
             onlineSignature=signature
             mutable.value=if(s.enabled && s.onlineOrders) "Уведомления рабочего устройства подключены на backend" else "Уведомления рабочего устройства отключены на backend"

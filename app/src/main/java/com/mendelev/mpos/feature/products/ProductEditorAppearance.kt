@@ -25,6 +25,7 @@ internal val productEditorSections=listOf("main" to "Основное","stock" t
 @Composable internal fun ProductEditorFrame(name: String,type: String,dirty: Boolean,editing: Boolean,busy: Boolean,
     section: String,onSection: (String)->Unit,onBack: ()->Unit,onSave: ()->Unit,onDelete: ()->Unit,
     summary: @Composable ()->Unit,content: @Composable ColumnScope.()->Unit) {
+    val sections = if (com.mendelev.mpos.core.ui.LocalMposTopNavigation.current?.siteEnabled != false) productEditorSections else productEditorSections.filterNot { it.first == "web" }
     BoxWithConstraints(Modifier.fillMaxSize().testTag("productEditor")) {
         val small=maxWidth<=700.dp;val desktop=maxWidth>1100.dp
         Column(Modifier.fillMaxSize()) {
@@ -47,10 +48,10 @@ internal val productEditorSections=listOf("main" to "Основное","stock" t
             @Composable fun nav(modifier: Modifier) {
                 Surface(modifier,color=MaterialTheme.colorScheme.surface) {
                     if(small) Row(Modifier.horizontalScroll(rememberScrollState()).padding(8.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                        productEditorSections.forEach {(id,label)->ProductSectionTab(id,label,section,!busy,onSection)}
+                        sections.forEach {(id,label)->ProductSectionTab(id,label,section,!busy,onSection)}
                         if(editing) ProductEditorButton("Удалить товар",onDelete,enabled=!busy,style=ActionStyle.Danger)
                     } else Column(Modifier.fillMaxHeight().padding(horizontal=16.dp,vertical=28.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                        productEditorSections.forEach {(id,label)->ProductSectionTab(id,label,section,!busy,onSection,Modifier.fillMaxWidth())}
+                        sections.forEach {(id,label)->ProductSectionTab(id,label,section,!busy,onSection,Modifier.fillMaxWidth())}
                         Spacer(Modifier.weight(1f))
                         if(editing) ProductEditorButton("Удалить товар",onDelete,Modifier.fillMaxWidth().padding(top=28.dp).testTag("productDelete"),!busy,ActionStyle.Danger)
                     }

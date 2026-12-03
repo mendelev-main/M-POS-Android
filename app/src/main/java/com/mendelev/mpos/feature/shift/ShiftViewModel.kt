@@ -59,7 +59,7 @@ class ShiftViewModel(private val repo: ShiftRepository,private val cash: ShiftCa
         staffJob?.cancel()
         mutable.update {it.copy(staffLoading=true,staffMessage=null)}
         staffJob=viewModelScope.launch {
-            try {val rows=withContext(Dispatchers.IO) {repo.employeeAccess().snapshot().employees.filter {it.selectable}};mutable.update {it.copy(cashiers=rows,staffLoading=false)}}
+            try {val rows=withContext(Dispatchers.IO) {repo.employeeAccess().snapshot().employees.filter {it.cashierEligible}};mutable.update {it.copy(cashiers=rows,staffLoading=false)}}
             catch(e:CancellationException) {throw e}
             catch(_:Exception) {mutable.update {it.copy(staffLoading=false,cashiers=emptyList(),staffMessage="Не удалось прочитать сотрудников. Повторите чтение")}}
         }

@@ -4,8 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -60,27 +58,39 @@ import com.mendelev.mpos.core.ui.*
         MposNotice(ui.message ?: "Не удалось прочитать сотрудников",true)
         MposButton("Повторить чтение",model::refresh)
     }
-    if(form!=null && admin.active) MposDialog(if(form.discarding) "Закрыть без сохранения?" else if(form.deleting) "Удалить сотрудника?" else if(form.revision==null) "Новый сотрудник" else "Сотрудник",close,!locked,maxWidth=560.dp) {
-        Column(Modifier.heightIn(max=520.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(16.dp)) {
-            if(ui.message!=null) MposNotice(ui.message!!,true)
-            if(form.discarding) {
-                Text("Изменения сотрудника ещё не сохранены.")
-                MposPosControl("Продолжить редактирование",{model.change {it.copy(discarding=false)}},Modifier.fillMaxWidth(),!locked,PosControl.Secondary,height=48.dp,radius=16.dp)
-                MposPosControl("Закрыть без сохранения",model::discard,Modifier.fillMaxWidth(),!locked,PosControl.Delete,height=48.dp,radius=16.dp)
-            } else if(form.deleting) {
-                Text("Удалить сотрудника «${form.name}»? История смен и чеков сохранится.")
-                MposPosControl("Отмена",{model.change {it.copy(deleting=false)}},Modifier.fillMaxWidth(),!locked,PosControl.Secondary,height=48.dp,radius=16.dp)
-                MposPosControl("Удалить",model::save,Modifier.fillMaxWidth().testTag("employeeDeleteConfirm"),!locked,PosControl.Delete,height=48.dp,radius=16.dp)
-            } else {
-                MposWebField(form.name,{value->model.change {it.copy(name=value)}},"ФИО","employeeName",!locked,placeholder="Иванов Иван Иванович")
-                MposWebField(form.phone,{value->model.change {it.copy(phone=value)}},"Номер телефона","employeePhone",!locked,placeholder="+375 XX XXX-XX-XX")
-                Row(Modifier.fillMaxWidth().padding(top=4.dp),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                    if(form.revision!=null) MposPosControl("Удалить",{model.change {it.copy(deleting=true)}},Modifier.weight(1f).testTag("employeeDelete"),!locked,PosControl.Delete,height=48.dp,radius=16.dp,horizontalPadding=8.dp)
-                    MposPosControl("Отмена",model::dismiss,Modifier.weight(1f),!locked,PosControl.Secondary,height=48.dp,radius=16.dp,horizontalPadding=8.dp)
-                    MposPosControl(if(form.revision==null)"Добавить" else "Сохранить",model::save,Modifier.weight(1f).testTag("employeeSave"),!locked,PosControl.Cash,height=48.dp,radius=16.dp,horizontalPadding=8.dp)
+    if(form!=null && admin.active) {
+        if(form.discarding || form.deleting) {
+            val title=if(form.discarding) "Закрыть без сохранения?" else "Удалить сотрудника?"
+            MposWebModal(title,close,!locked,wide=true) {
+                ui.message?.let { MposNotice(it,true) }
+                Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    if(form.discarding) {
+                        Text("Изменения сотрудника ещё не сохранены.")
+                        MposPosControl("Продолжить редактирование",close,Modifier.fillMaxWidth(),!locked,PosControl.Secondary,height=48.dp,radius=16.dp)
+                        MposPosControl("Закрыть без сохранения",model::discard,Modifier.fillMaxWidth(),!locked,PosControl.Delete,height=48.dp,radius=16.dp)
+                    } else {
+                        Text("Удалить сотрудника «${form.name}»? История смен и чеков сохранится.")
+                        MposPosControl("Отмена",close,Modifier.fillMaxWidth(),!locked,PosControl.Secondary,height=48.dp,radius=16.dp)
+                        MposPosControl("Удалить",model::save,Modifier.fillMaxWidth().testTag("employeeDeleteConfirm"),!locked,PosControl.Delete,height=48.dp,radius=16.dp)
+                    }
+                    if(ui.unresolved!=null) MposButton("Проверить результат",model::retry,enabled=!ui.pending,modifier=Modifier.testTag("employeeRetry"))
                 }
             }
-            if(ui.unresolved!=null) MposButton("Проверить результат",model::retry,enabled=!ui.pending,modifier=Modifier.testTag("employeeRetry"))
+        } else {
+            EmployeeEditorDialog(
+                isNew=form.revision==null,
+                name=form.name,
+                phone=form.phone,
+                onNameChange={value->model.change {it.copy(name=value)}},
+                onPhoneChange={value->model.change {it.copy(phone=value)}},
+                onClose=model::dismiss,
+                onSave=model::save,
+                enabled=!locked,
+                error=ui.message,
+                onDelete=if(form.revision!=null) { {model.change {it.copy(deleting=true)}} } else null,
+            ) {
+                if(ui.unresolved!=null) MposButton("Проверить результат",model::retry,enabled=!ui.pending,modifier=Modifier.testTag("employeeRetry"))
+            }
         }
     }
 }

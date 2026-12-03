@@ -18,7 +18,10 @@ internal suspend fun CatalogDatabase.legacyWorkspaceOracle(): WorkspaceSnapshot 
             } else emptyMap()
         val products=entities.map { p -> WorkspaceProduct(p.id,p.name,p.categoryId ?: "",p.price,p.revision,p.unit,
             groups[p.id].orEmpty().map { g -> ModifierGroupInput(g.id,g.name,g.minimum.toString(),g.maximum.toString(),
-                options[p.id to g.id].orEmpty().map { ModifierOptionInput(it.id,it.productId,it.posName,it.quantity,it.priceDelta) }) },p.photoId,localMetadata[p.id]?.sellingBasis ?: if(p.type=="composite" && p.id in batchIds) "recipe-batch" else "stock-unit",localMetadata[p.id]?.symbol ?: sourceMetadata[p.id]?.tileSymbol.orEmpty()) }
+                options[p.id to g.id].orEmpty().map { ModifierOptionInput(it.id,it.productId,it.posName,it.quantity,it.priceDelta) }) },p.photoId,localMetadata[p.id]?.sellingBasis ?: if(p.type=="composite" && p.id in batchIds) "recipe-batch" else "stock-unit",localMetadata[p.id]?.symbol ?: sourceMetadata[p.id]?.tileSymbol.orEmpty(),
+            sku=localMetadata[p.id]?.sku ?: sourceMetadata[p.id]?.let { metadata ->
+                if("sku" in metadata.presentFields) ProductDetailsCodec.imported(metadata.payload).sku else ""
+            }.orEmpty()) }
         val categories=dao.categorySnapshot()
         val cart=work.document("current") ?: error("Рабочая зона не открыта")
         val layout=work.document("layout") ?: error("Раскладка не открыта")

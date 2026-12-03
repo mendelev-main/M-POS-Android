@@ -57,10 +57,15 @@ class SalesReportRepositoryTest {
             assertEquals(yd.employees.single().id,td.employees.single().id)
             assertEquals(BigInteger.valueOf(2500),td.employees.single().refunds)
             assertEquals(BigInteger.ZERO,requireNotNull(both.details).profit)
-            assertEquals(BigInteger.valueOf(2500),yesterday.trend!!.single().revenue)
-            assertEquals(BigInteger.valueOf(2400),yesterday.trend!!.single().profit)
-            assertEquals(BigInteger.valueOf(-2500),today.trend!!.single().revenue)
-            assertEquals(BigInteger.valueOf(-2400),today.trend!!.single().profit)
+            assertEquals(24,yesterday.trend!!.size)
+            assertEquals(24,today.trend!!.size)
+            assertEquals(2,both.trend!!.size)
+            val saleHour=yesterday.trend.single {it.revenue.signum()!=0}
+            val refundHour=today.trend.single {it.revenue.signum()!=0}
+            assertEquals(BigInteger.valueOf(2500),saleHour.revenue)
+            assertEquals(BigInteger.valueOf(2400),saleHour.profit)
+            assertEquals(BigInteger.valueOf(-2500),refundHour.revenue)
+            assertEquals(BigInteger.valueOf(-2400),refundHour.profit)
             assertEquals(BigInteger.valueOf(2400),ReportAnalytics.grossProfit(yesterday))
             assertEquals(BigInteger.valueOf(2500),ReportAnalytics.fulfillment(yesterday).single {it.label=="Доставка"}.amount)
             assertEquals(BigInteger.valueOf(-2500),ReportAnalytics.fulfillment(today).single {it.label=="Доставка"}.amount)
@@ -148,7 +153,8 @@ class SalesReportRepositoryTest {
             for(p in periods) for(window in listOf(null,ReportReadWindow(p.start,p.endExclusive-1),ReportReadWindow(p.start,p.endExclusive-1,shift),ReportReadWindow(p.start,p.start,shift))) {
                 val expected=db.withTransaction {db.legacySalesReportOracle(p,clock("2026-11-01"),window)}
                 val actual=db.withTransaction {db.readSalesReport(p,clock("2026-11-01"),window)}
-                assertEquals("$p / $window",expected,actual)
+                assertEquals(window?.shiftId!=null,actual.shiftExpenseContext)
+                assertEquals("$p / $window",expected,actual.copy(shiftExpenseContext=false))
             }
             assertEquals(before,tables(db))
             // A linked movement with a damaged timestamp must still be reconciled.

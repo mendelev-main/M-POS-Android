@@ -1,6 +1,7 @@
 package com.mendelev.mpos
 
 import com.mendelev.mpos.backend.*
+import com.mendelev.mpos.data.local.OnlineAcceptance
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.test.*
@@ -10,6 +11,45 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class BackendPollingTest {
     private fun settings()=BackendSettings(url="https://example.org",deviceKey="fixture-device-key",datasetId="first",receiveOrders=true)
+    @Test fun paidOrderStillBlocksUntilReadinessIsRecorded() {
+        val accepted = OnlineAcceptance("order", "125", "session", "target", "first", "15", accepted = true)
+        assertTrue(siteOrderBlocksDisconnect(accepted))
+        assertTrue(siteOrderBlocksDisconnect(accepted.copy(paid = true)))
+        assertFalse(siteOrderBlocksDisconnect(accepted.copy(paid = true, ready = true)))
+        assertFalse(siteOrderBlocksDisconnect(accepted.copy(cancelled = true)))
+    }
+
+    @Test fun siteToggleOnlyStopsThisTabletEvenWithSharedCredentials() = runTest {
+        val configuration = settings()
+        val saved = MutableStateFlow(BackendSettingsState(configuration))
+        val local = MutableStateFlow(true)
+        val other = MutableStateFlow(true)
+        val first = mutableListOf<BackendSettings?>()
+        val second = mutableListOf<BackendSettings?>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            backendConfigurations(saved, flowOf(false), "first", local).toList(first)
+        }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            backendConfigurations(saved, flowOf(false), "first", other).toList(second)
+        }
+        runCurrent()
+        local.value = false
+        runCurrent()
+        assertEquals(listOf(configuration, null), first)
+        assertEquals(listOf(configuration), second)
+        assertEquals(configuration, saved.value.settings)
+        local.value = true
+        runCurrent()
+        assertEquals(listOf(configuration, null, configuration), first)
+    }
+
+    @Test fun upgradeAutoconnectOnlyForAlreadyConfiguredCurrentDataset() {
+        assertTrue(siteInitiallyEnabled(settings(), "first"))
+        assertTrue(siteInitiallyEnabled(settings().copy(receiveOrders = false), "first"))
+        assertFalse(siteInitiallyEnabled(settings(), "restored"))
+        assertFalse(siteInitiallyEnabled(BackendSettings(), "first"))
+    }
+
     @Test fun settingsAndDatasetChangesCancelOldSessionAndForegroundStopsAllChildren()=runTest {
         val state=MutableStateFlow(BackendSettingsState(settings()));val blocked=MutableStateFlow(false)
         val started=mutableListOf<BackendSettings>();val ended=mutableListOf<BackendSettings>()

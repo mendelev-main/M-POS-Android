@@ -24,12 +24,13 @@ object ProductDetailsCodec {
         if(j.isNull("alwaysAvailableOnline")) null else j.getBoolean("alwaysAvailableOnline"))
     }
     fun encode(id: String,value: ProductDetails)=fields(value).put("version",if(value.alwaysAvailableOnline!=null) 4 else if(value.description!=null || value.onlineOrder!=null || value.onlineMenu!=null) 3 else if(value.sellingBasis!=null || value.recipeYieldManual!=null || value.purchaseContentUnit!=null) 2 else 1).put("productId",id).toString()
+    // Versions 5 and 6 included removed print-menu fields. Keep reading the shared catalog fields.
     fun decode(raw: String,id: String): ProductDetails {
-        val j=JSONObject(raw);val version=j.getInt("version");require(version in 1..4 && j.getString("productId")==id)
+        val j=JSONObject(raw);val version=j.getInt("version");require(version in 1..6 && j.getString("productId")==id)
         val row=value(j);require(row.validated()==row)
         require(version>=2 || row.sellingBasis==null && row.recipeYieldManual==null && row.purchaseContentUnit==null)
         require(version>=3 || row.description==null && row.onlineOrder==null && row.onlineMenu==null)
-        require(version==4 || row.alwaysAvailableOnline==null)
+        require(version>=4 || row.alwaysAvailableOnline==null)
         return row
     }
     fun imported(raw: String): ProductDetails {

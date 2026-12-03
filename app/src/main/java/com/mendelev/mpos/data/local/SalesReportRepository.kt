@@ -53,6 +53,8 @@ internal suspend fun CatalogDatabase.captureSalesReport(period: ReportPeriod,clo
     val actors=receipts.map {it.shiftId}.distinct().chunked(400).flatMap {db.shifts().byIds(it)}.associateBy {it.id}
     val archived=db.workspace().document(WebOrderDefaults.KEY)?.let {WebOrderDefaults.historyCount(it.payload)} ?: 0
     val warehouse=db.captureWarehouseReport(period,window?.fromInclusive,window?.throughInclusive)
+    val staff=EmployeeRepository(db).let { it.withPayHistory(it.rows()) }
+    val expenseRates=ManagementContactsRepository(db).reportExpenses()
     val generatedAt=clock.millis()
     return {
         val job=currentCoroutineContext()[Job]
@@ -107,7 +109,13 @@ internal suspend fun CatalogDatabase.captureSalesReport(period: ReportPeriod,clo
         }
         val history=buildReportHistory(receipts,snapshots,actors)
         val detailed=summary.copy(details=ReportGroups.build(summary,history))
-        detailed.copy(trend=ReportTrends.build(detailed,history),archivedWebReceipts=archived,
-            shifts=ShiftReports.build(period,reportShifts.map {it.domain()},shiftEvents),stock=StockReconciler.compare(expected,actual),warehouse=warehouse(),consumption=consumptionReport(summary.events,snapshots))
+        val shifts=reportShifts.map { it.domain() }
+        val reportCutoff=minOf(cutoff,generatedAt)
+        detailed.copy(staffCosts=StaffCosts.build(period,reportCutoff,staff,shifts,window?.shiftId),
+            shiftExpenseContext=window?.shiftId!=null,
+            staffWithoutShiftAdmission=staff.filterNot { it.canOpenCashShift }.map { it.id }.toSet(),
+            operatingExpenses=OperatingExpenses.build(period,reportCutoff,expenseRates,shifts,window?.shiftId),
+            trend=ReportTrends.build(detailed,history),archivedWebReceipts=archived,
+            shifts=ShiftReports.build(period,shifts,shiftEvents),stock=StockReconciler.compare(expected,actual),warehouse=warehouse(),consumption=consumptionReport(summary.events,snapshots))
 }
 }

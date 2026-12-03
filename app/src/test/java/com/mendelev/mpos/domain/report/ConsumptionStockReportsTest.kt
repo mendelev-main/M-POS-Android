@@ -10,6 +10,19 @@ class ConsumptionStockReportsTest {
     private val period=ReportPeriod(LocalDate.parse("2026-11-01"),LocalDate.parse("2026-11-01"),ZoneId.of("Europe/Minsk"))
     private fun n(value: String)=BigDecimal(value)
     private fun equal(value: String,actual: BigDecimal?)=assertEquals(0,n(value).compareTo(requireNotNull(actual)))
+    @Test fun dashboardRanksUsageAcrossUnitsAndSeparatesOnlyConfirmedZeros() {
+        fun row(id: String, unit: String, received: String?, consumed: String) =
+            ConsumptionStockRow(id, listOf(id), unit, received?.let(::n), n(consumed), null)
+
+        val (moving, stationary) = ConsumptionStockReports.dashboardSections(listOf(
+            row("inactive", "kg", "0.00", "0"), row("smaller", "kg", "0", "4"),
+            row("most-used", "piece", "0", "12"), row("received", "l", "2", "0"),
+            row("unknown", "piece", null, "0"),
+        ))
+        assertEquals(listOf("most-used", "smaller", "received", "unknown"), moving.map { it.productId })
+        assertEquals(listOf("inactive"), stationary.map { it.productId })
+    }
+
     @Test fun endOfSelectedDayNotCurrentBalanceAndGrossUsageDoesNotSubtractRefund() {
         val p=WarehouseProduct("p","Сыр","kg",n("9"),n("1"))
         fun move(id: String,delta: String,source: String,at: Long)=WarehouseMovement(id,"p",at,source,n(delta),"kg")

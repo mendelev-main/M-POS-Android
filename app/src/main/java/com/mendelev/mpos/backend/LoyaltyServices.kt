@@ -13,6 +13,7 @@ internal object LoyaltyServices {
         return db.catalog().allProducts().map {Product(imported[it.id] ?: it.id,it.name,categories[it.categoryId] ?: "Без категории")}.sortedBy {it.name.lowercase()}
     }
     fun settings(context: Context): BackendSettings {
+        SiteConnection.get(context).requireEnabled()
         check(AppDataset.runtime.blocking.value==null) {"Данные восстанавливаются. Повторите действие после завершения"}
         val s=BackendAccess(context,0).store.read().validated()
         check(s.datasetId==AppDataset.paths(context).id) {"После восстановления подтвердите подключение backend в настройках"}

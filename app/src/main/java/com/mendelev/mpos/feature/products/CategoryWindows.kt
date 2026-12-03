@@ -44,8 +44,10 @@ import androidx.compose.ui.semantics.Role
                             }
                             Text("${counts[c.id] ?: 0} товаров",Modifier.padding(top=3.dp),fontSize=12.sp,lineHeight=17.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        CategoryChannelToggle("МЕНЮ",channels[c.id]?.menu ?: true,enabled && admin) {onChannel(c,true)}
-                        CategoryChannelToggle("ЗАКАЗ",channels[c.id]?.order ?: true,enabled && admin) {onChannel(c,false)}
+                        if(LocalMposTopNavigation.current?.siteEnabled != false) {
+                            CategoryChannelToggle("МЕНЮ",channels[c.id]?.menu ?: true,enabled && admin) {onChannel(c,true)}
+                            CategoryChannelToggle("ЗАКАЗ",channels[c.id]?.order ?: true,enabled && admin) {onChannel(c,false)}
+                        }
                         MposPosControl("",{onEdit(c)},Modifier.width(44.dp).testTag("categoryEdit:${c.id}").semantics {contentDescription="Изменить категорию ${c.name}"},enabled && admin,height=44.dp,radius=10.dp,fontSize=18f,horizontalPadding=0.dp,icon="edit")
                         MposPosControl("",{onDelete(c)},Modifier.width(44.dp).testTag("categoryDelete:${c.id}").semantics {contentDescription="Удалить категорию ${c.name}"},enabled && admin,PosControl.Delete,height=44.dp,radius=10.dp,fontSize=22f,horizontalPadding=0.dp,icon="close")
                     }

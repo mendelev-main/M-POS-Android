@@ -31,7 +31,7 @@ object ShiftRules {
     }
     fun open(state: ShiftSnapshot,expectedRevision: Long,previousId: String?,employee: Employee,id: String,now: Long,zone: String): Shift {
         EmployeeRules.validate(employee)
-        if(!employee.selectable) throw CatalogFailure("employee","Выберите кассира")
+        if(!employee.cashierEligible) throw CatalogFailure("employee","Выберите кассира")
         if(state.revision!=expectedRevision || state.last?.id!=previousId || state.active!=null) conflict()
         if(state.carry<0 || now<0 || zone.isBlank() || id.isBlank()) throw CatalogFailure("shift","Некорректные данные смены")
         return Shift(id,state.registerId,employee.id,employee.name,now,zone,state.carry,state.last?.id)

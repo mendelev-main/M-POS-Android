@@ -48,9 +48,10 @@ private fun displayPrice(value: BigDecimal?)=value?.setScale(2,RoundingMode.HALF
 
 @Composable internal fun ProductEditorScreen(model: CatalogViewModel,state: CatalogUi,d: ProductDraft,onBack: ()->Unit,onDelete: ()->Unit,onOpenProduct: (String)->Unit={},onPhoto: ()->Unit) {
     val enabled=!state.busy
-    var section by rememberSaveable(d.sessionId) {mutableStateOf("main")}
+    var selectedSection by rememberSaveable(d.sessionId) {mutableStateOf("main")}
+    val section = if (selectedSection == "web" && LocalMposTopNavigation.current?.siteEnabled == false) "main" else selectedSection
     LaunchedEffect(d.sessionId,section) {if(section=="usage" && d.expectedRevision!=null) model.loadUsage()}
-    ProductEditorFrame(d.name,d.type,d.dirty,d.expectedRevision!=null,state.busy,section,{section=it},onBack,model::save,onDelete,
+    ProductEditorFrame(d.name,d.type,d.dirty,d.expectedRevision!=null,state.busy,section,{selectedSection=it},onBack,model::save,onDelete,
         summary={ProductEditorSummary(d,state)}) {
         if(state.error && state.message!=null) {MposNotice(state.message,true);Spacer(Modifier.height(16.dp))}
         if(state.field=="conflict") ProductEditorButton("Перечитать карточку",model::reloadProduct,enabled=!state.busy)

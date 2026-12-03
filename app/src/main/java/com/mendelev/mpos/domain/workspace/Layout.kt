@@ -8,16 +8,40 @@ data class FolderAppearance(val color: String="",val symbol: String="",val colum
         return copy(color=if(color.isBlank()) "" else CategoryAppearance.color(color),symbol=CategoryAppearance.symbol(symbol))
     }
 }
-data class LayoutItem(val type: String, val id: String, val categoryId: String, val folderId: String = "", val name: String = "",val appearance: FolderAppearance=FolderAppearance())
+data class LayoutItem(val type: String, val id: String, val categoryId: String, val folderId: String = "", val name: String = "",val appearance: FolderAppearance=FolderAppearance(), val slot: Int? = null)
 sealed interface LayoutAction {
-    data class SaveFolder(val id: String, val categoryId: String, val name: String,val appearance: FolderAppearance?=null): LayoutAction
+    data class SaveFolder(val id: String, val categoryId: String, val name: String,val appearance: FolderAppearance?=null, val slot: Int?=null): LayoutAction
     data class DeleteFolder(val id: String): LayoutAction
     data class MoveProduct(val productId: String, val folderId: String): LayoutAction
     data class ResetProduct(val productId: String): LayoutAction
+    data class Place(val type: String, val id: String, val slot: Int): LayoutAction
     data class Reorder(val type: String,val id: String,val index: Int): LayoutAction
     data class Step(val type: String, val id: String, val delta: Int): LayoutAction
 }
 object LayoutEngine {
+    const val LAST_SLOT = 99_999
+
+    /** Existing lists are compact. Once positioned, new tiles append beyond the assigned cells. */
+    fun positions(items: List<LayoutItem>): Map<Int, LayoutItem> {
+        val placed = items.mapNotNull { item -> item.slot?.let { it to item } }.toMap()
+        var next = (placed.keys.maxOrNull() ?: -1) + 1
+        return placed + items.filter { it.slot == null }.associateBy { next++ }
+    }
+
+    fun place(positions: Map<Int, LayoutItem>, from: Int, to: Int): Map<Int, LayoutItem> {
+        val tile = positions[from] ?: return positions
+        if (from == to) return positions
+        val destination = positions[to]
+        val remaining = positions - from + (to to tile)
+        return if (destination == null) remaining else remaining + (from to destination)
+    }
+
+    fun validatePositions(items: List<LayoutItem>) {
+        val explicit = items.filter { it.slot != null }
+        require(explicit.all { it.slot!! in 0..LAST_SLOT })
+        require(explicit.distinctBy { Triple(it.categoryId, it.folderId, it.slot) }.size == explicit.size)
+    }
+
     fun project(items: List<LayoutItem>, products: List<WorkspaceProduct>, categories: Set<String>): List<LayoutItem> {
         val byId=products.associateBy { it.id };val seen=mutableSetOf<String>()
         val valid=items.filter {
@@ -25,7 +49,7 @@ object LayoutEngine {
         }
         val folders=valid.filter { it.type=="folder" }.associateBy { it.id }
         val placed=valid.filter {it.type=="product"}.mapTo(hashSetOf()) {it.id}
-        return valid.map { if(it.type=="product" && folders[it.folderId]?.categoryId!=it.categoryId) it.copy(folderId="") else it } +
+        return valid.map { if(it.type=="product" && it.folderId.isNotEmpty() && folders[it.folderId]?.categoryId!=it.categoryId) it.copy(folderId="",slot=null) else it } +
             products.filter { p -> p.id !in placed }.map { LayoutItem("product",it.id,it.categoryId) }
     }
     fun apply(saved: List<LayoutItem>, products: List<WorkspaceProduct>, categories: Set<String>, action: LayoutAction): List<LayoutItem> {
@@ -39,37 +63,73 @@ object LayoutEngine {
                 if(items.any { it.type=="folder" && it.categoryId==action.categoryId && it.id!=action.id && CatalogRules.key(it.name)==CatalogRules.key(name) })
                     throw CatalogFailure("folder","Папка с таким названием уже есть")
                 val appearance=(action.appearance ?: old?.appearance ?: FolderAppearance()).validated()
-                if(old==null) items.add(LayoutItem("folder",action.id,action.categoryId,name=name,appearance=appearance))
+                if(old==null) {
+                    val siblings = positions(items.filter { it.categoryId == action.categoryId && it.folderId.isEmpty() })
+                    action.slot?.let { slot ->
+                        if (slot !in 0..LAST_SLOT || slot in siblings) throw CatalogFailure("layout", "Эта ячейка занята или недоступна")
+                    }
+                    if (action.slot != null) {
+                        val byId = siblings.entries.associate { ("${it.value.type}:${it.value.id}") to it.key }
+                        items.indices.forEach { index ->
+                            val item = items[index]
+                            if (item.categoryId == action.categoryId && item.folderId.isEmpty())
+                                items[index] = item.copy(slot = byId.getValue("${item.type}:${item.id}"))
+                        }
+                    }
+                    items.add(LayoutItem("folder",action.id,action.categoryId,name=name,appearance=appearance,slot=action.slot))
+                }
                 else items[items.indexOf(old)]=old.copy(name=name,appearance=appearance)
             }
             is LayoutAction.DeleteFolder -> {
                 val old=items.find { it.type=="folder" && it.id==action.id } ?: throw CatalogFailure("folder","Папка больше не существует")
                 items.remove(old)
-                items.indices.forEach { i -> if(items[i].folderId==old.id) items[i]=items[i].copy(folderId="") }
+                items.indices.forEach { i -> if(items[i].folderId==old.id) items[i]=items[i].copy(folderId="",slot=null) }
             }
             is LayoutAction.MoveProduct -> {
                 val old=items.find { it.type=="product" && it.id==action.productId } ?: throw CatalogFailure("reference","Товар больше не существует")
                 if(action.folderId.isNotEmpty() && items.none { it.type=="folder" && it.id==action.folderId && it.categoryId==old.categoryId })
                     throw CatalogFailure("folder","Выберите папку этой категории")
-                items.remove(old);items.add(old.copy(folderId=action.folderId))
+                if (old.folderId != action.folderId) {items.remove(old);items.add(old.copy(folderId=action.folderId,slot=null))}
             }
             is LayoutAction.ResetProduct -> return items.filterNot { it.type=="product" && it.id==action.productId }
-            is LayoutAction.Reorder -> {
-                val old=items.find {it.type==action.type && it.id==action.id} ?: throw CatalogFailure("layout","Плитка больше не существует")
-                val indexes=items.indices.filter {items[it].categoryId==old.categoryId && items[it].folderId==old.folderId}
-                if(action.index !in indexes.indices) throw CatalogFailure("layout","Некорректная позиция")
-                val siblings=indexes.map {items[it]}.toMutableList();siblings.remove(old);siblings.add(action.index,old)
-                indexes.forEachIndexed {i,index->items[index]=siblings[i]}
+            is LayoutAction.Place -> {
+                if (action.slot !in 0..LAST_SLOT) throw CatalogFailure("layout", "Некорректная ячейка")
+                val indexes = siblingIndexes(items, action.type, action.id)
+                val positioned = positions(indexes.map { items[it] })
+                val source = positioned.entries.single { it.value.type == action.type && it.value.id == action.id }.key
+                val result = place(positioned, source, action.slot).toSortedMap()
+                if (result.lastKey() > LAST_SLOT) throw CatalogFailure("layout", "Слишком много ячеек")
+                val siblings = result.map { (slot, tile) -> tile.copy(slot = slot) }
+                indexes.forEachIndexed { index, position -> items[position] = siblings[index] }
             }
+            is LayoutAction.Reorder -> reorder(items, action.type, action.id, action.index)
             is LayoutAction.Step -> {
-                if(action.delta !in listOf(-1,1)) throw CatalogFailure("layout","Некорректный шаг раскладки")
-                val old=items.find { it.type==action.type && it.id==action.id } ?: throw CatalogFailure("layout","Плитка больше не существует")
-                val indexes=items.indices.filter { items[it].categoryId==old.categoryId && items[it].folderId==old.folderId }
-                val index=indexes.indexOf(items.indexOf(old));val target=index+action.delta
-                if(target !in indexes.indices) throw CatalogFailure("layout","Плитка уже на краю списка")
-                val a=indexes[index];val b=indexes[target];val temp=items[a];items[a]=items[b];items[b]=temp
+                if (action.delta !in listOf(-1, 1)) throw CatalogFailure("layout", "Некорректный шаг раскладки")
+                reorder(items, action.type, action.id, null, action.delta)
             }
         }
         return items
     }
+
+    private fun siblingIndexes(items: List<LayoutItem>, type: String, id: String): List<Int> {
+        val tile = items.find { it.type == type && it.id == id } ?: throw CatalogFailure("layout", "Плитка больше не существует")
+        return items.indices.filter { items[it].categoryId == tile.categoryId && items[it].folderId == tile.folderId }
+    }
+
+    private fun reorder(items: MutableList<LayoutItem>, type: String, id: String, destination: Int?, delta: Int = 0) {
+        val indexes = siblingIndexes(items, type, id)
+        val positioned = positions(indexes.map { items[it] }).toSortedMap()
+        val slots = positioned.keys.toList()
+        val siblings = positioned.values.toMutableList()
+        val source = siblings.indexOfFirst { it.type == type && it.id == id }
+        val target = destination ?: source + delta
+        if (target !in siblings.indices) throw CatalogFailure("layout",
+            if (destination == null) "Плитка уже на краю списка" else "Некорректная позиция")
+        siblings.add(target, siblings.removeAt(source))
+        val explicit = siblings.any { it.slot != null }
+        indexes.forEachIndexed { index, position ->
+            items[position] = siblings[index].copy(slot = slots[index].takeIf { explicit })
+        }
+    }
+
 }

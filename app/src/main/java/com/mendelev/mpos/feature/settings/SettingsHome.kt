@@ -82,9 +82,9 @@ internal data class SettingsDirectory(val employees: List<Employee> = emptyList(
     }
     LaunchedEffect(admin.active) {if(!admin.active) {panel=false;network=false;loyalty=false}}
     if(company && admin.active) CompanySettingsWindow(admin.generation) {company=false}
-    if(loyalty && admin.active) {com.mendelev.mpos.feature.loyalty.LoyaltyAdminScreen({loyalty=false;panel=true});return}
+    if(loyalty && admin.active && navigation?.siteEnabled != false) {com.mendelev.mpos.feature.loyalty.LoyaltyAdminScreen({loyalty=false;panel=true});return}
     if(network && admin.permits(AdminCapability.NETWORK)) {NetworkSettingsScreen {network=false};return}
-    if(management && admin.permits(AdminCapability.MANAGEMENT)) {ManagementContactsScreen(admin.generation) {management=false};return}
+    if(management && admin.permits(AdminCapability.MANAGEMENT)) {ManagementContactsScreen(admin.generation) {management=false;employeeModel.refresh()};return}
     if(!(panel && admin.active)) Column(Modifier.fillMaxSize().safeDrawingPadding().semantics {testTagsAsResourceId=true}) {
         if(LocalMposTopNavigation.current!=null) MposAppBar {}
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(24.dp)) {
@@ -164,9 +164,12 @@ internal data class SettingsDirectory(val employees: List<Employee> = emptyList(
                     AdminModule("company","Реквизиты организации","Название заведения, юридическое лицо, адрес и адрес доставки.") {company=true},
                     AdminModule("inventory","Инвентаризация","График пересчёта, список товаров, проведение и история.","settingsInventory") {panel=false;onInventory?.invoke()},
                     AdminModule("analytics","Учёт и аналитика","Продажи, возвраты, прибыль, расход продукции и складские движения.","settingsAnalytics") {panel=false;navigation?.navigate?.invoke("analytics")},
-                    AdminModule("admin","Управление","Контакты руководителя и администраторов.","settingsManagement") {management=true}
+                    AdminModule("admin","Управление","Сотрудники, допуск к смене, ставки и контакты владельца.","settingsManagement") {management=true}
                 )
-                val allowedModules=modules.filter {module->admin.access!=AdminAccess.TEMPORARY || module.tag !in setOf("settingsNetwork","settingsAnalytics","settingsManagement")}
+                val allowedModules=modules.filter { module ->
+                    (navigation?.siteEnabled != false || module.tag != "settingsLoyalty") &&
+                        (admin.access != AdminAccess.TEMPORARY || module.tag !in setOf("settingsNetwork","settingsAnalytics","settingsManagement"))
+                }
                 if(admin.access==AdminAccess.TEMPORARY) Text("Временный доступ · осталось ${admin.remainingMinutes ?: 0} мин.")
                 BoxWithConstraints(Modifier.fillMaxWidth().widthIn(max=1080.dp)) {
                     val columns=if(maxWidth>760.dp) 2 else 1

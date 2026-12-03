@@ -52,10 +52,18 @@ class MainActivity : ComponentActivity() {
         val fixture = if (BuildConfig.DEBUG) intent.getStringExtra("mpos.testUpdateUrl")
             ?.takeIf(UpdatePolicy::isLocalUrl) else null
         setContent { com.mendelev.mpos.feature.backup.RecoveryStartupScreen(applicationContext,{finishAndRemoveTask();android.os.Process.killProcess(android.os.Process.myPid())}) {FoundationScreen(fixture)} }
+        val originalCallback = window.callback
+        // Consume scanner frames before the focused field, then use normal dispatch for other keyboards.
+        window.callback = object : android.view.Window.Callback by originalCallback {
+            override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean =
+                scanner.dispatch(event) || originalCallback.dispatchKeyEvent(event)
+        }
     }
+    private val scanner by lazy { com.mendelev.mpos.scanner.ScannerInput.get(this) }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if(hasFocus) window.hideMposStatusBar()
+        if(hasFocus) window.hideMposStatusBar() else scanner.clearFrame()
     }
     override fun onSaveInstanceState(outState: Bundle) {
         runCatching {com.mendelev.mpos.data.recovery.AppDataset.paths(this).id}.getOrNull()?.let {outState.putString(com.mendelev.mpos.data.recovery.DatasetSavedState.KEY,it)}
@@ -78,6 +86,10 @@ fun FoundationScreen(fixtureUrl: String? = null) {
         lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {com.mendelev.mpos.core.access.Administration.session.refreshExpiration();backend.foreground()}
     }
     val onlineOrders by backend.orders.collectAsStateWithLifecycle()
+    val siteEnabled by backend.siteEnabled.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(siteEnabled, route) {
+        if (!siteEnabled && route == "events") route = "workspace"
+    }
     val preferences = context.getSharedPreferences("debugUpdateFixture", MODE_PRIVATE)
     val fixture = if (BuildConfig.DEBUG) fixtureUrl ?: preferences.getString("url", null) else null
     if (BuildConfig.DEBUG && fixtureUrl != null) preferences.edit().putString("url", fixtureUrl).apply()
@@ -107,7 +119,7 @@ fun FoundationScreen(fixtureUrl: String? = null) {
     val updateUi by updateModel.state.collectAsStateWithLifecycle()
     val navigation = MposTopNavigation(route, shiftUi.snapshot?.active != null,
         shiftUi.loading, shiftUi.fatal, shiftUi.pending || shiftUi.cashForm!=null || shiftUi.cashUnresolved!=null, shiftUi.snapshot?.active?.actorName ?: "Кассир не выбран",
-        adminActive=admin.active,eventsCount=onlineOrders.size,updateAvailable=updateUi.candidate!=null,
+        adminActive=admin.active,siteEnabled=siteEnabled,eventsCount=onlineOrders.size,updateAvailable=updateUi.candidate!=null,
         inventoryReminder=!inventoryUi.blocked && inventoryUi.snapshot?.document?.let {it.draft!=null || com.mendelev.mpos.domain.warehouse.InventoryRules.due(it.config,calendarDay)}==true) {
             if(it in setOf("workspace","settings","settingsAdmin","settingsUpdates")) navigationRequest++
             if(it=="inventoryWork") inventoryModel.openScheduledWork(calendarDay)
@@ -184,9 +196,9 @@ fun FoundationScreen(fixtureUrl: String? = null) {
                         })
                         val photos=androidx.compose.runtime.remember(context) { com.mendelev.mpos.data.media.ProductPhotoStore(context.applicationContext.filesDir) }
                         androidx.compose.runtime.key(navigationRequest) {
-                        com.mendelev.mpos.feature.workspace.WorkspaceScreen(model,photos,{route="catalog"},{route="settings"},{route="shift"},{route="checkout"},{route="history"})
+                        com.mendelev.mpos.feature.workspace.WorkspaceScreen(model,photos,{route="catalog"},{route="settings"},{route="shift"},{route="checkout"},{route="history"}, scannersEnabled = route=="workspace")
                         }
-                        if(route=="events") com.mendelev.mpos.feature.workspace.OnlineOrdersScreen {route="workspace"}
+                        if(route=="events" && siteEnabled) com.mendelev.mpos.feature.workspace.OnlineOrdersScreen {route="workspace"}
                     }
                     "gallery" -> com.mendelev.mpos.feature.products.ComponentGallery { route = "catalog" }
                     "purchaseOrders" -> {

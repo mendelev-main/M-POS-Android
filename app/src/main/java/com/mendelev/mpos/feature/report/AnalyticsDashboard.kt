@@ -54,19 +54,24 @@ import java.math.RoundingMode
         PanoramaCard(modifier) {
             Text(label,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             Text(value,fontSize=28.sp,fontWeight=FontWeight.ExtraBold,color=if(accent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-            FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalArrangement=Arrangement.spacedBy(6.dp)) {
+            if(right.isEmpty()) {
+                Text(left,Modifier.fillMaxWidth(),maxLines=1,softWrap=false,
+                    fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            } else FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalArrangement=Arrangement.spacedBy(6.dp)) {
                 Text(left,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(right,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
     @Composable fun revenue(m: Modifier)=metric("Выручка",reportMoney(report.net.total),"Продажи ${reportNumber(report.sales.total)}","Возвраты −${reportNumber(report.refunds.total)}",m,true)
-    @Composable fun profit(m: Modifier)=metric("Валовая прибыль",ReportAnalytics.grossProfit(report)?.let(::reportMoney) ?: "—","Себестоимость ${report.details?.netCost?.let(::reportNumber) ?: "—"}","Рентабельность ${ReportAnalytics.margin(report)?.let {"$it %"} ?: "—"}",m)
+    @Composable fun profit(m: Modifier)=metric("Валовая прибыль",ReportAnalytics.grossProfit(report)?.let(::reportMoney) ?: "—","Себестоимость ${report.details?.netCost?.let(::reportNumber) ?: "—"}","",m)
+    @Composable fun income(m: Modifier)=metric("Доход",report.operatingProfit?.let(::reportMoney) ?: "—",
+        incomeMarginLabel(report),"",m,true)
     @Composable fun average(m: Modifier)=metric("Средний чек",reportMoney(report.averageSale),"Чеков: ${report.saleCount}","Возвратов: ${report.refundCount}",m)
     if(wide) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(14.dp)) {
-        revenue(Modifier.weight(1f));profit(Modifier.weight(1f));average(Modifier.weight(1f))
+        revenue(Modifier.weight(1f));profit(Modifier.weight(1f));income(Modifier.weight(1f));average(Modifier.weight(1f))
     } else Column(verticalArrangement=Arrangement.spacedBy(14.dp)) {
-        revenue(Modifier.fillMaxWidth());profit(Modifier.fillMaxWidth());average(Modifier.fillMaxWidth())
+        revenue(Modifier.fillMaxWidth());profit(Modifier.fillMaxWidth());income(Modifier.fillMaxWidth());average(Modifier.fillMaxWidth())
     }
 }
 internal fun reportNumber(value: BigInteger)=java.text.NumberFormat.getNumberInstance(java.util.Locale.forLanguageTag("ru-RU")).apply {
@@ -133,15 +138,19 @@ internal fun reportNumber(value: BigInteger)=java.text.NumberFormat.getNumberIns
         ShareRows(rows,colors,true)
     }
 }
-@Composable internal fun AnalyticsPanorama(report: SalesReport,wide: Boolean,profitChart: Boolean,onProfitChart: (Boolean)->Unit) {
-    @Composable fun left(m: Modifier) {Column(m,verticalArrangement=Arrangement.spacedBy(16.dp)) {AnalyticsTrendChart(report,profitChart,onProfitChart);Categories(report)}}
-    @Composable fun right(m: Modifier) {Column(m,verticalArrangement=Arrangement.spacedBy(16.dp)) {Payments(report);Fulfillment(report);Employees(report)}}
+@Composable internal fun AnalyticsPanorama(report: SalesReport,wide: Boolean) {
+    @Composable fun left(m: Modifier) {Column(m,verticalArrangement=Arrangement.spacedBy(16.dp)) {AnalyticsTrendChart(report);Categories(report)}}
+    @Composable fun right(m: Modifier) {Column(m,verticalArrangement=Arrangement.spacedBy(16.dp)) {Payments(report);Fulfillment(report)}}
     if(wide) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(16.dp)) {
         left(Modifier.weight(1.7f));right(Modifier.weight(1f))
     } else Column(verticalArrangement=Arrangement.spacedBy(16.dp)) {left(Modifier.fillMaxWidth());right(Modifier.fillMaxWidth())}
 }
-internal fun reportQuantities(values: Map<String,BigDecimal>)=values.entries.joinToString("; ") {(unit,q)->
-    (if(unit=="kg" || unit=="l") q.setScale(2,RoundingMode.HALF_UP).toPlainString() else q.stripTrailingZeros().toPlainString()).replace('.',',')+" "+when(unit) {"batch"->"порц.";"piece"->"шт.";"kg"->"кг";"g"->"г";"l"->"л";"ml"->"мл";else->unit}
+internal fun reportQuantities(
+    values: Map<String, BigDecimal>,
+    fractionalDigits: Int = 2,
+    rounding: RoundingMode = RoundingMode.HALF_UP,
+) = values.entries.joinToString("; ") { (unit, q) ->
+    (if(unit=="kg" || unit=="l") q.setScale(fractionalDigits,rounding).toPlainString() else q.stripTrailingZeros().toPlainString()).replace('.',',')+" "+when(unit) {"batch"->"порц.";"piece"->"шт.";"kg"->"кг";"g"->"г";"l"->"л";"ml"->"мл";else->unit}
 }.ifEmpty {"0"}
 internal fun netQuantities(row: ReportGroup)=(row.sold.keys+row.returned.keys).associateWith {(row.sold[it] ?: BigDecimal.ZERO)-(row.returned[it] ?: BigDecimal.ZERO)}
 @Composable private fun Table(headers: List<String>,rows: List<List<String>>,minimumWidth: androidx.compose.ui.unit.Dp) {
@@ -183,33 +192,17 @@ internal fun netQuantities(row: ReportGroup)=(row.sold.keys+row.returned.keys).a
         },600.dp)
     }
 }
-@Composable private fun Employees(report: SalesReport) {
-    var expanded by remember(report.period) {mutableStateOf<String?>(null)}
-    PanoramaCard(Modifier.fillMaxWidth(),"Сотрудники") {
-        val rows=report.details?.employees.orEmpty()
-        if(rows.isEmpty()) Text("Нет данных",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        rows.forEachIndexed {index,row->
-            if(index>0) HorizontalDivider(color=MaterialTheme.colorScheme.outline)
-            Surface(onClick={expanded=if(expanded==row.id) null else row.id},color=Color.Transparent,
-                modifier=Modifier.fillMaxWidth().semantics {contentDescription="${row.names.joinToString()}. Показать продажи и возвраты"}) {
-                Column(Modifier.padding(vertical=8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                        val name=row.names.first();val words=name.split(Regex("\\s+")).filter {it.isNotBlank()}
-                        Surface(Modifier.size(32.dp),shape=RoundedCornerShape(10.dp),color=MaterialTheme.colorScheme.primaryContainer) {
-                            Box(contentAlignment=Alignment.Center) {Text(words.take(2).joinToString("") {it.take(1)}.uppercase(),fontSize=11.sp,color=MaterialTheme.colorScheme.primary)}
-                        }
-                        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                            Text(row.names.joinToString(" / ") {full->val parts=full.split(Regex("\\s+")).filter {it.isNotBlank()};parts.firstOrNull().orEmpty()+parts.drop(1).take(2).joinToString("",prefix=if(parts.size>1) " " else "") {it.first().uppercaseChar().toString()+"."}},fontSize=13.sp)
-                            Text("Чеков: ${row.checks} · средний ${reportNumber(row.average)}",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Text(reportNumber(row.net),fontSize=13.sp,fontWeight=FontWeight.Bold)
-                    }
-                    if(expanded==row.id) Text("Продажи: ${reportMoney(row.sales)}\nВозвраты: ${reportMoney(row.refunds)}",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
+internal fun staffEfficiencyText(value: BigInteger?): String =
+    value?.let { "${if(it.signum()>0) "+" else ""}$it %" } ?: "—"
+
+internal fun staffAccrualText(row: StaffAccrual): String {
+    val rate = reportMoney(row.rate.amountMinor.toBigInteger())
+    return when(row.rate.period) {
+        com.mendelev.mpos.domain.staff.EmployeePayPeriod.SHIFT -> "Смен: ${row.count} × $rate"
+        com.mendelev.mpos.domain.staff.EmployeePayPeriod.MONTH -> "$rate в месяц · Дней: ${row.count}"
     }
 }
+
 @Composable private fun CollapsiblePanoramaCard(title: String,content: @Composable ColumnScope.()->Unit) {
     var expanded by rememberSaveable {mutableStateOf(true)}
     PanoramaCard(Modifier.fillMaxWidth()) {
@@ -229,16 +222,143 @@ internal fun netQuantities(row: ReportGroup)=(row.sold.keys+row.returned.keys).a
     Column(verticalArrangement=Arrangement.spacedBy(20.dp)) {
         CollapsiblePanoramaCard("Товары") {
             Table(listOf("Товар","Продано","Возвращено","Итого","Себестоимость","Выручка"),ReportAnalytics.products(details.products,"",true).map {
-                listOf(it.names.joinToString(" / "),reportQuantities(it.sold),reportQuantities(it.returned),reportQuantities(netQuantities(it)),reportNumber(it.netCost),reportNumber(it.net))
+                productTableCells(it)
             },900.dp)
         }
         CollapsiblePanoramaCard("Движение товаров") {
             val rows=report.consumption
-            fun quantity(value: BigDecimal?,unit: String)=value?.let {reportQuantities(mapOf(unit to it))} ?: "—"
             if(rows==null) Text("Исторические данные расхода недоступны",fontSize=12.sp)
-            else Table(listOf("Товар","Поступило","Израсходовано"),ConsumptionStockReports.build(rows,report.warehouse).map {
-                listOf(it.names.joinToString(" / "),quantity(it.received,it.unit),quantity(it.consumed,it.unit))
-            },420.dp)
+            else {
+                val (moving, stationary) = remember(rows, report.warehouse) {
+                    ConsumptionStockReports.dashboardSections(ConsumptionStockReports.build(rows, report.warehouse))
+                }
+                val headers = listOf("Товар", "Поступило", "Израсходовано")
+                if (moving.isNotEmpty() || stationary.isEmpty()) Table(headers, moving.map(::movementTableCells), 420.dp)
+                if (stationary.isNotEmpty()) {
+                    val dark = isMposDarkTheme()
+                    val yellow = seriesColors().last()
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(movementHighlight(dark)),
+                        border = BorderStroke(1.dp, yellow.copy(alpha = .45f)),
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Товары без движения", color = yellow, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Table(headers, stationary.map(::movementTableCells), 420.dp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+internal fun movementHighlight(dark: Boolean) = if (dark) 0xFF393124.toInt() else 0xFFFFF4D6.toInt()
+
+internal fun movementTableCells(row: ConsumptionStockRow): List<String> {
+    fun quantity(value: BigDecimal?) = value?.let {
+        reportQuantities(mapOf(row.unit to it), fractionalDigits = 3, rounding = RoundingMode.DOWN)
+    } ?: "—"
+    return listOf(row.names.joinToString(" / "), quantity(row.received), quantity(row.consumed))
+}
+
+internal fun productTableCells(row: ReportGroup): List<String> {
+    val net = netQuantities(row)
+    fun quantities(values: Map<String, BigDecimal>): String {
+        val units = values.ifEmpty { net.mapValues { BigDecimal.ZERO }.ifEmpty { mapOf("piece" to BigDecimal.ZERO) } }
+        val pieces = units["batch"] ?: return reportQuantities(units)
+        return reportQuantities((units - "batch") + ("piece" to (pieces + (units["piece"] ?: BigDecimal.ZERO))))
+    }
+    return listOf(row.names.joinToString(" / "), quantities(row.sold), quantities(row.returned), quantities(net),
+        reportNumber(row.netCost), reportNumber(row.net))
+}
+
+internal fun incomeMarginLabel(report: SalesReport): String {
+    val margin=report.operatingProfit?.takeIf {report.net.total.signum()>0}?.let {
+        (it*100.toBigInteger()).toBigDecimal().divide(report.net.total.toBigDecimal(),2,RoundingMode.HALF_UP)
+            .stripTrailingZeros().toPlainString().replace('.',',')+" %"
+    }
+    return "Рентабельность ${margin ?: "—"}"
+}
+
+internal data class ExpenseCard(val title: String,val amount: String,val lines: List<String>,val staff: Boolean,
+    val metrics: List<Pair<String,String>> = emptyList())
+
+internal fun expenseCardRows(report: SalesReport): List<List<ExpenseCard>> {
+    val (staff,indirect)=expenseCards(report).partition { it.staff }
+    return staff.map { listOf(it) }+indirect.chunked(2)
+}
+
+private fun expenseCards(report: SalesReport): List<ExpenseCard> =
+    report.staffRows().map { row ->
+        val sales=row.sales
+        val metrics=if(row.id in report.staffWithoutShiftAdmission) emptyList() else listOf(
+            "Выручка после возвратов" to reportNumber(sales?.net ?: BigInteger.ZERO),
+            "Возвраты" to reportNumber(sales?.refunds ?: BigInteger.ZERO),
+            "Чеки" to (sales?.checks ?: 0).toString(),
+            "Средний чек" to (sales?.average?.let(::reportNumber) ?: "—"),
+            "Эффективность" to staffEfficiencyText(row.efficiency)
+        )
+        ExpenseCard(row.names.joinToString(" / ",transform=com.mendelev.mpos.domain.staff.EmployeeRules::displayName),
+            row.cost?.total?.let(::reportMoney) ?: "—",row.cost?.accruals.orEmpty().map(::staffAccrualText),true,metrics)
+    }+report.operatingExpenses.map { row ->
+        val period=when(row.expense.period) {
+            com.mendelev.mpos.domain.management.IndirectExpensePeriod.SHIFT -> "за смену"
+            com.mendelev.mpos.domain.management.IndirectExpensePeriod.MONTH -> "за месяц"
+        }
+        ExpenseCard(row.expense.name,reportMoney(row.amount),
+            listOf("${reportMoney(row.expense.amountMinor.toBigInteger())} $period"),false)
+    }
+
+@Composable
+internal fun AnalyticsOperatingProfit(report: SalesReport) {
+    val rows=expenseCardRows(report)
+    PanoramaCard(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp),
+            verticalAlignment=Alignment.CenterVertically) {
+            Text("Расходы",Modifier.weight(1f),fontSize=16.sp,fontWeight=FontWeight.Bold)
+            Text(reportMoney(report.totalStaffCost+report.totalOperatingExpenses),fontSize=22.sp,fontWeight=FontWeight.Bold)
+        }
+        if(rows.isEmpty()) Text("Нет данных",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        rows.forEach { row ->
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                row.forEach { ExpenseTile(it,Modifier.weight(1f).fillMaxHeight()) }
+                if(row.size==1 && !row.first().staff) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExpenseTile(card: ExpenseCard,modifier: Modifier) {
+    val colors=MaterialTheme.colorScheme
+    Surface(modifier,shape=RoundedCornerShape(12.dp),
+        color=if(card.staff) colors.primaryContainer else colors.background,
+        border=BorderStroke(1.dp,if(card.staff) colors.primary.copy(alpha=.45f) else colors.outline)) {
+        Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                    Text(card.title,fontSize=14.sp,fontWeight=FontWeight.Bold)
+                    if(card.staff) card.lines.forEach {Text(it,fontSize=12.sp,color=colors.onSurfaceVariant)}
+                }
+                Column(Modifier.widthIn(max=140.dp),horizontalAlignment=Alignment.End) {
+                    if(card.staff) Text("Начислено",fontSize=12.sp,color=colors.onSurfaceVariant)
+                    Text(card.amount,fontSize=14.sp,fontWeight=FontWeight.Bold,textAlign=TextAlign.End)
+                }
+            }
+            if(card.metrics.isNotEmpty()) {
+                HorizontalDivider(color=colors.primary.copy(alpha=.30f))
+                FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    card.metrics.forEach { (label,value)->
+                        Column(Modifier.widthIn(min=88.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                            Text(label,fontSize=12.sp,color=colors.onSurfaceVariant)
+                            Text(value,fontSize=13.sp,fontWeight=FontWeight.Bold)
+                        }
+                    }
+                }
+            } else card.lines.forEach {Text(it,fontSize=12.sp,color=colors.onSurfaceVariant)}
         }
     }
 }

@@ -23,7 +23,7 @@ import androidx.compose.ui.unit.dp
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable fun MposColorPicker(colors: List<String>, selected: String, onSelect: (String) -> Unit, enabled: Boolean = true) {
+@Composable fun MposColorPicker(colors: List<String>, selected: String, onSelect: (String) -> Unit, enabled: Boolean = true, colorDescription: String = "Цвет категории") {
     FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
         colors.forEachIndexed { index,color ->
             Surface(color=Color(android.graphics.Color.parseColor(color)),shape=MaterialTheme.shapes.medium,
@@ -31,7 +31,7 @@ import androidx.compose.ui.unit.dp
                     if(color==selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
                 modifier=Modifier.size(48.dp).testTag("categoryColor:$color")
                     .selectable(selected=color==selected,enabled=enabled,role=Role.RadioButton,onClick={onSelect(color)})
-                    .semantics { contentDescription="Цвет категории ${index+1}: $color" }) {
+                    .semantics { contentDescription="$colorDescription ${index+1}: $color" }) {
                 Box(contentAlignment=Alignment.Center) {
                     if(color==selected) Text("✓",color=Color(0xFF202631),style=MaterialTheme.typography.titleMedium)
                 }

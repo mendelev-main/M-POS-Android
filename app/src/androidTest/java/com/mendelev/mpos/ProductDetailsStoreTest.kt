@@ -6,10 +6,33 @@ import com.mendelev.mpos.data.local.*
 import com.mendelev.mpos.domain.catalog.*
 import com.mendelev.mpos.feature.products.ProductDraft
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
 class ProductDetailsStoreTest {
+    @Test fun obsoletePrintMenuMetadataKeepsOnlineFieldsAndWritesCurrentFormat() {
+        val details = ProductDetails(sku = "TEA-1", description = "Описание сайта",
+            onlineMenu = true, alwaysAvailableOnline = true)
+        val old = JSONObject(ProductDetailsCodec.encode("tea", details))
+            .put("version", 5)
+            .put("paperMenu", true)
+            .put("paperMenuDescription", "Описание для печати")
+
+        val offline = JSONObject(ProductDetailsCodec.encode("tea", details))
+            .put("version", 6)
+            .put("offlineMenu", false)
+        for (legacy in listOf(old, offline)) {
+            val decoded = ProductDetailsCodec.decode(legacy.toString(), "tea")
+            assertEquals(details, decoded)
+            val saved = JSONObject(ProductDetailsCodec.encode("tea", decoded))
+            assertEquals(4, saved.getInt("version"))
+            assertFalse(saved.has("paperMenu"))
+            assertFalse(saved.has("paperMenuDescription"))
+            assertFalse(saved.has("offlineMenu"))
+        }
+    }
+
     @Test fun onlineFieldsAreDurableAndCommandCannotReplayDifferentPublicationFlags(): Unit=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(InstrumentationRegistry.getInstrumentation().targetContext,CatalogDatabase::class.java).build()
         try {

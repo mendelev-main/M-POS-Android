@@ -3,8 +3,13 @@ package com.mendelev.mpos.backend
 import kotlinx.coroutines.flow.*
 
 /** Shared settings feed plus dataset admission; no credentials in an auxiliary signature/log. */
-internal fun backendConfigurations(settings: Flow<BackendSettingsState>,blocked: Flow<Boolean>,dataset: String): Flow<BackendSettings?> =
-    combine(settings,blocked) {state,stop->state.settings?.takeIf {!state.failed && !stop && it.url.isNotBlank() && it.datasetId==dataset}}.distinctUntilChanged()
+internal fun backendConfigurations(
+    settings: Flow<BackendSettingsState>, blocked: Flow<Boolean>, dataset: String,
+    siteEnabled: Flow<Boolean> = flowOf(true),
+): Flow<BackendSettings?> =
+    combine(settings, blocked, siteEnabled) { state, stop, enabled ->
+        state.settings?.takeIf { enabled && !state.failed && !stop && it.url.isNotBlank() && it.datasetId == dataset }
+    }.distinctUntilChanged()
 
 internal class BackendRetry(private val interval: Long=5000) {
     private var next=0L;private var failures=0

@@ -24,9 +24,19 @@ fun Window.hideMposStatusBar() {
     val window=(view.parent as? DialogWindowProvider)?.window ?: return
     DisposableEffect(window,view) {
         window.hideMposStatusBar()
+        val original = window.callback
+        val scanner = com.mendelev.mpos.scanner.ScannerInput.get(view.context)
+        val callback = object : Window.Callback by original {
+            override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean =
+                scanner.dispatch(event, dialog = true) || original.dispatchKeyEvent(event)
+        }
+        window.callback = callback
         val observer=view.viewTreeObserver
         val listener=ViewTreeObserver.OnWindowFocusChangeListener {focused->if(focused) window.hideMposStatusBar()}
         observer.addOnWindowFocusChangeListener(listener)
-        onDispose {if(observer.isAlive) observer.removeOnWindowFocusChangeListener(listener)}
+        onDispose {
+            if (window.callback === callback) window.callback = original
+            if (observer.isAlive) observer.removeOnWindowFocusChangeListener(listener)
+        }
     }
 }

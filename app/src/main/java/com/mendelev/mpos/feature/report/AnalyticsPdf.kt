@@ -13,7 +13,6 @@ import androidx.core.content.res.ResourcesCompat
 import com.mendelev.mpos.R
 import com.mendelev.mpos.domain.report.*
 import java.io.File
-import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.RoundingMode
 import java.time.format.DateTimeFormatter
@@ -26,7 +25,7 @@ internal object AnalyticsPdf {
     private data class Palette(val bg: Int,val panel: Int,val ink: Int,val sub: Int,val line: Int,val green: Int,val blue: Int,val yellow: Int,val soft: Int,val red: Int)
     private fun palette(dark: Boolean)=if(dark) Palette(0xff171a21.toInt(),0xff222731.toInt(),0xffeef1f5.toInt(),0xffa5adbb.toInt(),0xff363e4b.toInt(),0xff32c99f.toInt(),0xff79a9ec.toInt(),0xffe5bd66.toInt(),0xff1e3a32.toInt(),0xffed8b8b.toInt())
         else Palette(0xfff3f4f6.toInt(),Color.WHITE,0xff202633.toInt(),0xff616b7a.toInt(),0xffdce0e6.toInt(),0xff087c60.toInt(),0xff3474bb.toInt(),0xff986b19.toInt(),0xffe2f4ec.toInt(),0xffb54549.toInt())
-    data class Options(val dark: Boolean,val width: Int=1280,val profitChart: Boolean=false,val title: String="Учёт и аналитика",val subtitle: String?=null)
+    data class Options(val dark: Boolean,val width: Int=1280,val title: String="Учёт и аналитика",val subtitle: String?=null)
     fun newFile(context: Context,report: SalesReport): File {
         val dir=File(context.cacheDir,"analytics-share");check(dir.isDirectory || dir.mkdirs())
         val oldest=System.currentTimeMillis()-7L*24*60*60*1000
@@ -76,6 +75,19 @@ internal object AnalyticsPdf {
             canvas?.let {val save=it.save();it.translate(x,y);layout.draw(it);it.restoreToCount(save)}
             return layout.height.toFloat()
         }
+        fun centeredText(value: String, x: Float, y: Float, width: Float, size: Float, bold: Boolean, color: Int) {
+            val target = canvas ?: return
+            val weight = if (bold) 700 else 400
+            val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = size
+                this.color = color
+                typeface = fonts.getOrPut(weight) { Typeface.create(font, weight, false) }
+                textAlign = Paint.Align.CENTER
+                val measured = measureText(value)
+                if (measured > width) textScaleX = width / measured
+            }
+            target.drawText(value, x, y - (paint.ascent() + paint.descent()) / 2f, paint)
+        }
         fun rect(x: Float,y: Float,w: Float,h: Float,color: Int,r: Float=0f,stroke: Boolean=false) {
             canvas?.drawRoundRect(x,y,x+w,y+h,r,r,Paint(Paint.ANTI_ALIAS_FLAG).apply {this.color=color;style=if(stroke) Paint.Style.STROKE else Paint.Style.FILL;strokeWidth=1f})
         }
@@ -97,11 +109,32 @@ internal object AnalyticsPdf {
             if(rows.isEmpty()) top+=text("Нет данных",x+7,top+12,w-14,12f,color=c.sub)+24
             return top-y
         }
-        fun tableCard(x: Float,y: Float,w: Float,title: String,headers: List<String>,rows: List<List<String>>): Float {
-            val measure=measuring()
-            val h=20+measure.text(title,0f,0f,w-40,16f,true)+12+measure.table(0f,0f,w-40,headers,rows)+20
-            card(x,y,w,h);val header=text(title,x+20,y+20,w-40,16f,true)
-            table(x+20,y+20+header+12,w-40,headers,rows)
+        fun tableCard(x: Float, y: Float, w: Float, title: String, headers: List<String>, rows: List<List<String>>,
+                      stationary: List<List<String>> = emptyList(), highlight: Int = c.panel): Float {
+            val measure = measuring()
+            val innerWidth = w - 40
+            val titleHeight = measure.text(title, 0f, 0f, innerWidth, 16f, true)
+            val showMainTable = rows.isNotEmpty() || stationary.isEmpty()
+            val mainHeight = if (showMainTable) measure.table(0f, 0f, innerWidth, headers, rows) else 0f
+            val subsectionTitle = "Товары без движения"
+            val subsectionWidth = innerWidth - 24
+            val subsectionHeight = if (stationary.isEmpty()) 0f else {
+                12 + measure.text(subsectionTitle, 0f, 0f, subsectionWidth, 13f, true) + 4 +
+                    measure.table(0f, 0f, subsectionWidth, headers, stationary) + 12
+            }
+            val gap = if (showMainTable && stationary.isNotEmpty()) 12f else 0f
+            val h = 20 + titleHeight + 12 + mainHeight + gap + subsectionHeight + 20
+            card(x, y, w, h)
+            text(title, x + 20, y + 20, innerWidth, 16f, true)
+            val tableY = y + 20 + titleHeight + 12
+            if (showMainTable) table(x + 20, tableY, innerWidth, headers, rows)
+            if (stationary.isNotEmpty()) {
+                val top = tableY + mainHeight + gap
+                rect(x + 20, top, innerWidth, subsectionHeight, highlight, 12f)
+                rect(x + 20, top, innerWidth, subsectionHeight, c.yellow, 12f, true)
+                val labelHeight = text(subsectionTitle, x + 32, top + 12, subsectionWidth, 13f, true, c.yellow)
+                table(x + 32, top + 16 + labelHeight, subsectionWidth, headers, stationary)
+            }
             return h
         }
     }
@@ -119,64 +152,88 @@ internal object AnalyticsPdf {
         y+=max(titleHeight,dateHeight)
         options.subtitle?.let {y+=8;y+=d.text(it,24f,y,available,12f,color=c.sub)}
         y+=20
-        val summaryWidth=(available-28)/3
+        val summaryWidth=(available-42)/4
         val metrics=listOf(
             listOf("Выручка",reportMoney(report.net.total),"Продажи ${reportNumber(report.sales.total)}","Возвраты −${reportNumber(report.refunds.total)}"),
-            listOf("Валовая прибыль",ReportAnalytics.grossProfit(report)?.let(::reportMoney) ?: "—","Себестоимость ${reportNumber(details.netCost)}","Рентабельность ${ReportAnalytics.margin(report)?.let {"$it %"} ?: "—"}"),
+            listOf("Валовая прибыль",ReportAnalytics.grossProfit(report)?.let(::reportMoney) ?: "—","Себестоимость ${reportNumber(details.netCost)}",""),
+            listOf("Доход",report.operatingProfit?.let(::reportMoney) ?: "—",incomeMarginLabel(report),""),
             listOf("Средний чек",reportMoney(report.averageSale),"Чеков: ${report.saleCount}","Возвратов: ${report.refundCount}"))
-        val metricHeight=metrics.maxOf {v->20+m.text(v[0],0f,0f,summaryWidth-40,12f)+12+m.text(v[1],0f,0f,summaryWidth-40,28f,true)+12+max(m.text(v[2],0f,0f,(summaryWidth-52)/2,12f),m.text(v[3],0f,0f,(summaryWidth-52)/2,12f))+20}
-        metrics.forEachIndexed {i,m->
+        val metricHeight=metrics.maxOf {v->
+            val footerWidth=if(v[3].isEmpty()) summaryWidth-40 else (summaryWidth-52)/2
+            20+m.text(v[0],0f,0f,summaryWidth-40,12f)+12+m.text(v[1],0f,0f,summaryWidth-40,28f,true)+12+
+                max(m.text(v[2],0f,0f,footerWidth,12f),m.text(v[3],0f,0f,footerWidth,12f))+20
+        }
+        metrics.forEachIndexed {i,metric->
             val x=24+i*(summaryWidth+14);d.card(x,y,summaryWidth,metricHeight)
-            var top=y+20;top+=d.text(m[0],x+20,top,summaryWidth-40,12f,color=c.sub)+12
-            top+=d.text(m[1],x+20,top,summaryWidth-40,28f,true,if(i==0) c.green else c.ink)+12
-            d.text(m[2],x+20,top,(summaryWidth-52)/2,12f,color=c.sub);d.text(m[3],x+summaryWidth/2+6,top,(summaryWidth-52)/2,12f,color=c.sub,right=true)
+            var top=y+20;top+=d.text(metric[0],x+20,top,summaryWidth-40,12f,color=c.sub)+12
+            top+=d.text(metric[1],x+20,top,summaryWidth-40,28f,true,if(i==0 || i==2) c.green else c.ink)+12
+            if(metric[3].isEmpty()) d.text(metric[2],x+20,top,summaryWidth-40,12f,color=c.sub)
+            else {
+                d.text(metric[2],x+20,top,(summaryWidth-52)/2,12f,color=c.sub)
+                d.text(metric[3],x+summaryWidth/2+6,top,(summaryWidth-52)/2,12f,color=c.sub,right=true)
+            }
         }
         y+=metricHeight+20
         val leftWidth=(available-16)*1.7f/2.7f;val rightWidth=available-16-leftWidth;val rightX=24+leftWidth+16
         var leftY=y;var rightY=y
-        leftY+=trend(d,report,24f,leftY,leftWidth,options.profitChart)+16
+        leftY+=trend(d,report,24f,leftY,leftWidth)+16
         leftY+=categories(d,report,24f,leftY,leftWidth)
         rightY+=payments(d,report,rightX,rightY,rightWidth)+16
         rightY+=fulfillment(d,report,rightX,rightY,rightWidth)+16
-        rightY+=employees(d,report,rightX,rightY,rightWidth)
         y=max(leftY,rightY)+20
-        val products=ReportAnalytics.products(details.products,"",true).map {listOf(it.names.joinToString(" / "),reportQuantities(it.sold),reportQuantities(it.returned),reportQuantities(netQuantities(it)),reportNumber(it.netCost),reportNumber(it.net))}
-        y+=d.tableCard(24f,y,available,"Товары",listOf("Товар","Продано","Возвращено","Итого","Себестоимость","Выручка"),products)+20
-        val usage=ConsumptionStockReports.build(requireNotNull(report.consumption),report.warehouse).map {
-            listOf(it.names.joinToString(" / "),it.received?.let {q->reportQuantities(mapOf(it.unit to q))} ?: "—",reportQuantities(mapOf(it.unit to it.consumed)))
-        }
-        y+=d.tableCard(24f,y,available,"Движение товаров",listOf("Товар","Поступило","Израсходовано"),usage)
+        y+=expenses(d,report,24f,y,available)+20
+        val products = ReportAnalytics.products(details.products, "", true).map(::productTableCells)
+        y += d.tableCard(24f, y, available, "Товары", listOf("Товар", "Продано", "Возвращено", "Итого", "Себестоимость", "Выручка"), products) + 20
+        val (moving, stationary) = ConsumptionStockReports.dashboardSections(
+            ConsumptionStockReports.build(requireNotNull(report.consumption), report.warehouse)
+        )
+        y += d.tableCard(24f, y, available, "Движение товаров", listOf("Товар", "Поступило", "Израсходовано"),
+            moving.map(::movementTableCells), stationary.map(::movementTableCells), movementHighlight(options.dark))
         return y+24
     }
-    private fun trend(d: Draw,report: SalesReport,x: Float,y: Float,w: Float,profit: Boolean): Float {
-        val points=report.trend.orEmpty();val values=points.map {if(profit) it.profit else it.revenue}
-        val h=320f;d.card(x,y,w,h);d.text(if(profit) "Динамика прибыли" else "Динамика выручки",x+20,y+20,w-40,16f,true)
-        d.text(if(points.any {it.from!=it.through}) "BYN / период" else "BYN / день",x+20,y+56,w-40,12f,color=d.c.sub)
-        if(values.isNotEmpty()) {
-            val low=minOf(BigInteger.ZERO,values.min());val high=maxOf(BigInteger.ZERO,values.max());val span=(high-low).takeIf {it.signum()!=0} ?: BigInteger.ONE
+    private fun trend(d: Draw,report: SalesReport,x: Float,y: Float,w: Float): Float {
+        val points=report.trend.orEmpty()
+        val h=332f
+        d.card(x,y,w,h)
+        d.text("Динамика выручки",x+20,y+20,w-40,16f,true)
+        d.text(if(report.period.from==report.period.through) "BYN / час" else "BYN / день",
+            x+20,y+53,w-40,12f,color=d.c.sub)
+        if(points.isNotEmpty()) {
+            val low=minOf(BigInteger.ZERO,points.minOf {minOf(it.revenue,it.profit)})
+            val high=maxOf(BigInteger.ZERO,points.maxOf {maxOf(it.revenue,it.profit)})
+            val span=(high-low).takeIf {it.signum()!=0} ?: BigInteger.ONE
             val plotX=x+28;val plotY=y+90;val plotW=w-56;val plotH=150f
             fun yy(v: BigInteger)=plotY+(high-v).toBigDecimal().divide(span.toBigDecimal(),8,RoundingMode.HALF_UP).toFloat()*plotH
-            fun xx(i: Int)=if(values.size==1) plotX+plotW/2 else plotX+i.toFloat()/(values.size-1)*plotW
+            fun xx(i: Int)=if(points.size==1) plotX+plotW/2 else plotX+i.toFloat()/(points.size-1)*plotW
             d.text(reportNumber(high),plotX,plotY-18,plotW/2,11f,color=d.c.sub)
-            if(low.signum()<0) {d.text(reportNumber(low),plotX+plotW/2,plotY-18,plotW/2,11f,color=d.c.sub,right=true);d.line(plotX,yy(BigInteger.ZERO),plotW)}
-            listOf(plotY,plotY+plotH/2,plotY+plotH).forEach {d.line(plotX,it,plotW)}
-            val line=Path();values.forEachIndexed {i,v->if(i==0) line.moveTo(xx(i),yy(v)) else line.lineTo(xx(i),yy(v))}
-            d.canvas?.let {c->
-                if(values.size>1) {
-                    val area=Path().apply {moveTo(xx(0),yy(BigInteger.ZERO));values.forEachIndexed {i,v->lineTo(xx(i),yy(v))};lineTo(xx(values.lastIndex),yy(BigInteger.ZERO));close()}
-                    c.drawPath(area,Paint(Paint.ANTI_ALIAS_FLAG).apply {color=d.c.green;alpha=26})
-                    c.drawPath(line,Paint(Paint.ANTI_ALIAS_FLAG).apply {color=d.c.green;style=Paint.Style.STROKE;strokeWidth=3f})
-                }
-                values.forEachIndexed {i,v->c.drawCircle(xx(i),yy(v),3f,Paint(Paint.ANTI_ALIAS_FLAG).apply {color=d.c.green})}
+            if(low.signum()<0) {
+                d.text(reportNumber(low),plotX+plotW/2,plotY-18,plotW/2,11f,color=d.c.sub,right=true)
+                d.line(plotX,yy(BigInteger.ZERO),plotW)
             }
-            val indices=if(points.size<=7) points.indices.toList() else listOf(0,points.size/2,points.lastIndex)
+            listOf(plotY,plotY+plotH/2,plotY+plotH).forEach {d.line(plotX,it,plotW)}
+            d.canvas?.let {canvas->
+                fun series(color: Int,value: (ReportTrendPoint)->BigInteger) {
+                    val line=Path()
+                    points.forEachIndexed {i,point->
+                        if(i==0) line.moveTo(xx(i),yy(value(point))) else line.lineTo(xx(i),yy(value(point)))
+                    }
+                    val pen=Paint(Paint.ANTI_ALIAS_FLAG).apply {this.color=color;style=Paint.Style.STROKE;strokeWidth=2.5f}
+                    canvas.drawPath(line,pen)
+                    if(points.size==1) canvas.drawCircle(xx(0),yy(value(points[0])),3f,pen)
+                }
+                series(d.c.green) {it.revenue}
+                series(d.c.yellow) {it.profit}
+            }
+            val indices=trendLabelIndices(points.size)
             indices.forEachIndexed {i,index->
-                val p=points[index];val f=DateTimeFormatter.ofPattern("dd.MM");val label=if(p.from==p.through) p.from.format(f) else "${p.from.format(f)}–${p.through.format(f)}"
-                val cell=plotW/indices.size;d.text(label,plotX+i*cell,plotY+plotH+12,cell,11f,color=d.c.sub)
+                val cell=plotW/indices.size
+                d.text(points[index].label(report.period),plotX+i*cell,plotY+plotH+12,cell,11f,color=d.c.sub)
             }
         } else d.text("Динамика недоступна",x+20,y+110,w-40,12f,color=d.c.sub)
-        d.text(if(profit) "Прибыль за период" else "Выручка за период",x+20,y+h-42,(w-40)/2,12f,color=d.c.sub)
-        d.text(reportMoney(if(profit) ReportAnalytics.grossProfit(report) ?: BigInteger.ZERO else report.net.total),x+w/2,y+h-42,w/2-20,14f,true,right=true)
+        d.dot(x+24,y+h-48,d.c.green)
+        d.text("Выручка · ${reportMoney(report.net.total)}",x+36,y+h-55,w-56,12f)
+        d.dot(x+24,y+h-27,d.c.yellow)
+        d.text("Валовая прибыль · ${ReportAnalytics.grossProfit(report)?.let(::reportMoney) ?: "—"}",x+36,y+h-34,w-56,12f)
         return h
     }
     private fun categories(d: Draw,report: SalesReport,x: Float,y: Float,w: Float): Float {
@@ -211,8 +268,8 @@ internal object AnalyticsPdf {
                 paint.color=colors[i];canvas.drawArc(rect,start,sweep,false,paint);start+=sweep
             }}
         }
-        d.text(reportNumber(report.net.total),cx-44,cy-15,88f,12f,true)
-        d.text("BYN",cx-20,cy+7,40f,11f,color=d.c.sub)
+        d.centeredText(reportNumber(report.net.total), cx, cy - 8, 88f, 12f, true, d.c.ink)
+        d.centeredText("BYN", cx, cy + 8, 40f, 11f, false, d.c.sub)
         val labelX=x+168;val labelW=w-188
         rows.forEachIndexed {i,row->
             val top=y+76+i*55;d.dot(labelX,top+7,colors[i]);d.text(row.label,labelX+12,top,labelW-12,12f)
@@ -238,27 +295,61 @@ internal object AnalyticsPdf {
         }
         return h
     }
-    private fun employees(d: Draw,report: SalesReport,x: Float,y: Float,w: Float): Float {
-        val rows=report.details!!.employees;val measure=d.measuring()
-        fun short(row: ReportGroup)=row.names.joinToString(" / ") {full->val p=full.split(Regex("\\s+")).filter {it.isNotBlank()};p.firstOrNull().orEmpty()+p.drop(1).take(2).joinToString("",prefix=if(p.size>1) " " else "") {it.first().uppercaseChar().toString()+"."}}
-        fun meta(row: ReportGroup)="Чеков: ${row.checks} · средний ${reportNumber(row.average)}"
-        val nameWidth=w-176
-        val heights=rows.map {row->maxOf(32f,measure.text(short(row),0f,0f,nameWidth,13f)+4+measure.text(meta(row),0f,0f,w-82,11f),measure.text(reportNumber(row.net),0f,0f,82f,13f,true))+16}
-        val title=measure.text("Сотрудники",0f,0f,w-40,16f,true)
-        val h=20+title+12+heights.sum()+20+(if(rows.isEmpty()) 24 else 0)
-        d.card(x,y,w,h);d.text("Сотрудники",x+20,y+20,w-40,16f,true)
-        var top=y+20+title+12
-        if(rows.isEmpty()) d.text("Нет данных",x+20,top,w-40,12f,color=d.c.sub)
-        rows.forEachIndexed {i,row->
-            d.checkCancelled();if(i>0) d.line(x+20,top-8,w-40)
-            val parts=row.names.first().split(Regex("\\s+")).filter {it.isNotBlank()}
-            d.rect(x+20,top,32f,32f,d.c.soft,10f)
-            d.text(parts.take(2).joinToString("") {it.take(1)}.uppercase(),x+24,top+9,24f,11f,true,d.c.green)
-            val nameHeight=d.text(short(row),x+62,top,nameWidth,13f)
-            d.text(meta(row),x+62,top+nameHeight+4,w-82,11f,color=d.c.sub)
-            d.text(reportNumber(row.net),x+w-102,top,82f,13f,true,right=true)
-            top+=heights[i]
+    private fun expenses(d: Draw,report: SalesReport,x: Float,y: Float,w: Float): Float {
+        val columnWidth=(w-50)/2
+        val measure=d.measuring()
+        val rows=expenseCardRows(report)
+        fun width(card: ExpenseCard)=if(card.staff) w-40 else columnWidth
+        fun tile(card: ExpenseCard,x: Float,y: Float,target: Draw): Float {
+            val width=width(card)
+            val labelWidth=(width-24)*.60f
+            var top=y+12
+            var labelHeight=target.text(card.title,x+12,top,labelWidth-8,14f,true)
+            if(card.staff) card.lines.forEach {
+                labelHeight+=4+target.text(it,x+12,top+labelHeight+4,labelWidth-8,12f,color=target.c.sub)
+            }
+            val amountX=x+12+labelWidth
+            val amountWidth=width-24-labelWidth
+            val amountLabel=if(card.staff) target.text("Начислено",amountX,top,amountWidth,12f,color=target.c.sub,right=true)+3 else 0f
+            val sum=amountLabel+target.text(card.amount,amountX,top+amountLabel,amountWidth,14f,true,right=true)
+            top+=max(labelHeight,sum)+6
+            if(card.metrics.isNotEmpty()) {
+                target.line(x+12,top,width-24)
+                top+=8
+                val cell=(width-24)/card.metrics.size
+                top+=card.metrics.mapIndexed {index,(label,value)->
+                    val left=x+12+index*cell
+                    val labelHeight=target.text(label,left,top,cell-6,11f,color=target.c.sub)
+                    labelHeight+3+target.text(value,left,top+labelHeight+3,cell-6,13f,true)
+                }.maxOrNull() ?: 0f
+            } else top+=target.text(card.lines.joinToString("   •   "),x+12,top,width-24,12f,color=target.c.sub)+3
+            return top-y+9
         }
-        return h
+        val rowHeights=rows.map { row->row.maxOf { tile(it,0f,0f,measure) } }
+        val total=reportMoney(report.totalStaffCost+report.totalOperatingExpenses)
+        val header=max(27f,measure.text(total,0f,0f,w/2-20,18f,true))
+        val note=if(report.shiftExpenseContext && rows.isNotEmpty())
+            "Дневные начисления показаны за день открытия смены. В отчёте за период они учитываются один раз."
+            else ""
+        val noteHeight=if(note.isEmpty()) 0f else measure.text(note,0f,0f,w-40,12f)+10
+        val height=20+header+12+rowHeights.sum()+10*rows.size+10+noteHeight+(if(rows.isEmpty()) 22 else 0)
+        d.card(x,y,w,height)
+        d.text("Расходы",x+20,y+20,w/2-20,16f,true)
+        d.text(total,x+w/2,y+20,w/2-20,18f,true,right=true)
+        var top=y+20+header+12
+        if(rows.isEmpty()) d.text("Нет данных",x+20,top,w-40,12f,color=d.c.sub)
+        rows.forEachIndexed { index,row->
+            d.checkCancelled()
+            row.forEachIndexed { column,card->
+                val width=width(card)
+                val left=x+20+column*(columnWidth+10)
+                d.rect(left,top,width,rowHeights[index],if(card.staff) d.c.soft else d.c.bg,12f)
+                d.rect(left,top,width,rowHeights[index],if(card.staff) d.c.green else d.c.line,12f,true)
+                tile(card,left,top,d)
+            }
+            top+=rowHeights[index]+10
+        }
+        if(note.isNotEmpty()) d.text(note,x+20,top,w-40,12f,color=d.c.sub)
+        return height
     }
 }

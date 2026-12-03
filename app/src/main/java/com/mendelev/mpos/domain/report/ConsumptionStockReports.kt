@@ -10,6 +10,11 @@ data class ConsumptionStockRow(val productId: String,val names: List<String>,val
 
 /** Both inputs belong to the same report transaction/period. Never derive stock from recipe usage. */
 object ConsumptionStockReports {
+    fun dashboardSections(rows: List<ConsumptionStockRow>): Pair<List<ConsumptionStockRow>, List<ConsumptionStockRow>> {
+        val (stationary, moving) = rows.partition { it.received?.signum() == 0 && it.consumed.signum() == 0 }
+        return moving.sortedWith(compareByDescending<ConsumptionStockRow> { it.consumed }.thenBy { it.productId }) to stationary
+    }
+
     fun build(consumption: List<ConsumptionRow>,warehouse: WarehouseReport?): List<ConsumptionStockRow> {
         require(consumption.map {it.productId}.distinct().size==consumption.size)
         val stock=warehouse?.rows.orEmpty().associateBy {it.product.id}

@@ -57,7 +57,10 @@ class NativeBackupTest {
         val root=File(context.cacheDir,"backup-test-${UUID.randomUUID()}").apply {mkdir()};val photos=ProductPhotoStore(root)
         var restored: CatalogDatabase?=null
         try {
-            val id=seed(db,photos);val rows=rows(db);val work=db.workspace().documents();val shift=ShiftRepository(db).snapshot();val balance=db.catalog().balance("p");val paid=SplitPaymentRepository(db).load()
+            val id=seed(db,photos)
+            db.workspace().put(WorkspaceDocument("offline-menu:layout", 1, """{"order":["category:c"],"hidden":[]}"""))
+            db.workspace().put(WorkspaceDocument("offline-menu:versions", 1, """{"Старое меню":{"order":["category:c"],"hidden":[]}}"""))
+            val rows=rows(db);val work=db.workspace().documents();val shift=ShiftRepository(db).snapshot();val balance=db.catalog().balance("p");val paid=SplitPaymentRepository(db).load()
             val output=File(root,"copy.mposnative");val access=NativeBackupRepository(context,db,photos);val permit=AdminForms(this).permit()
             val report=permit.write {access.export(Uri.fromFile(output).toString())}
             assertEquals(2L,report.products);assertEquals(2,report.photos);assertFalse(report.toString().contains("private-fixture"))

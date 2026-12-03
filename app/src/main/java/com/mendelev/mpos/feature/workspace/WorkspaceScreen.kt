@@ -35,7 +35,7 @@ import androidx.compose.ui.platform.LocalDensity
 
 private fun money(value: String)=value.replace('.',',')+" BYN"
 
-@Composable fun WorkspaceScreen(model: WorkspaceViewModel, photos: ProductPhotoStore, onCatalog: () -> Unit, onSettings: () -> Unit, onShift: () -> Unit = {}, onCheckout: () -> Unit = {}, onHistory: () -> Unit = {}) {
+@Composable fun WorkspaceScreen(model: WorkspaceViewModel, photos: ProductPhotoStore, onCatalog: () -> Unit, onSettings: () -> Unit, onShift: () -> Unit = {}, onCheckout: () -> Unit = {}, onHistory: () -> Unit = {}, scannersEnabled: Boolean = true) {
     val dictionaries by com.mendelev.mpos.feature.settings.settingsCatalogModel().state.collectAsStateWithLifecycle()
     val ui by model.state.collectAsStateWithLifecycle()
     val printerContext=androidx.compose.ui.platform.LocalContext.current
@@ -46,6 +46,10 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
     var comingSoon by rememberSaveable {mutableStateOf<String?>(null)}
     val navigation=LocalMposTopNavigation.current
     val shiftOpen=navigation?.shiftOpen ?: true
+    val siteEnabled = navigation?.siteEnabled ?: true
+    LaunchedEffect(siteEnabled) {
+        if (!siteEnabled && comingSoon in setOf("Клиент заказа", "Управление загрузкой сайта")) comingSoon = null
+    }
     var compactOrder by rememberSaveable { mutableStateOf(false) }
     var category by rememberSaveable { mutableStateOf<String?>(null) }
     var folder by rememberSaveable { mutableStateOf<String?>(null) }
@@ -58,11 +62,7 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
     var selected by rememberSaveable { mutableStateOf(listOf<String>()) }
     var manual by rememberSaveable { mutableStateOf("") }
     var manageId by rememberSaveable { mutableStateOf<String?>(null) }
-    var manageType by rememberSaveable { mutableStateOf("") }
-    var manageName by rememberSaveable { mutableStateOf("") }
-    var moveFolder by rememberSaveable { mutableStateOf("") }
     var manageRevision by rememberSaveable { mutableStateOf(0L) }
-    var confirmFolderDelete by rememberSaveable { mutableStateOf(false) }
     var quantityId by rememberSaveable { mutableStateOf<String?>(null) }
     var quantity by rememberSaveable { mutableStateOf("") }
     var quantityOwner by rememberSaveable { mutableStateOf("") }
@@ -75,24 +75,41 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
     var ordersDialog by rememberSaveable { mutableStateOf<String?>(null) }
     var clearRevision by rememberSaveable { mutableStateOf<Long?>(null) }
     var noteProductId by rememberSaveable {mutableStateOf<String?>(null)}
-    var homeMenuAction by remember {mutableStateOf<String?>(null)}
+    var newFolderSlot by rememberSaveable {mutableStateOf<Int?>(null)}
     val busy=ui.pending>0
     val modal=noteProductId!=null || comingSoon!=null || revalidationOpen || configId!=null || manageId!=null || quantityId!=null || clearRevision!=null || ordersDialog!=null
     // Lazy item callbacks can outlive a composition; always target the current persisted owner.
     val currentSnapshot by rememberUpdatedState(s)
     fun configure(p: WorkspaceProduct) {
         val active=currentSnapshot
-        if(editing) {
-            manageId=p.id;manageType="product";manageName=p.name
-            moveFolder=active?.layout?.find { it.type=="product" && it.id==p.id }?.folderId ?: ""
-            manageRevision=active?.layoutRevision ?: 0L
-        } else if(p.groups.isNotEmpty() || p.price.toBigDecimal().signum()==0) {
+        if(editing) return
+        if(p.groups.isNotEmpty() || p.price.toBigDecimal().signum()==0) {
             configId=p.id;configRevision=p.revision;configOwner=active?.cart?.sessionId ?: "";selected=emptyList();manual="";model.dismiss()
         } else model.add(p,expectedOwner=active?.cart?.sessionId)
     }
+    val scanner = remember(printerContext) { com.mendelev.mpos.scanner.ScannerInput.get(printerContext) }
+    val scannerScope = rememberCoroutineScope()
+    val scannerFeedback = remember(scannerScope) { TransientMessages(scannerScope) }
+    val scannerNotice by scannerFeedback.state.collectAsStateWithLifecycle()
+    val scanHandler by rememberUpdatedState<(String) -> Unit> { sku ->
+        val snapshot = model.state.value.snapshot
+        if (!modal && !editing && !ui.loading && !ui.fatal && snapshot != null) {
+            try {
+                configure(com.mendelev.mpos.scanner.scannerProduct(snapshot.products, sku))
+            } catch (e: CatalogFailure) {
+                scannerFeedback.show(e.message ?: "Не удалось найти товар")
+            }
+        }
+    }
+    DisposableEffect(scanner, scannersEnabled, modal, editing) {
+        val disconnect = if (scannersEnabled && !modal && !editing) {
+            scanner.listen { _, sku -> scanHandler(sku) }
+        } else null
+        onDispose { disconnect?.invoke() }
+    }
     fun manage(item: LayoutItem) {
-        manageId=item.id;manageType=item.type;manageName=item.name;moveFolder=item.folderId
-        manageRevision=s?.layoutRevision ?: 0L;confirmFolderDelete=false;model.dismiss()
+        newFolderSlot=null;manageId=item.id
+        manageRevision=s?.layoutRevision ?: 0L;model.dismiss()
     }
     LaunchedEffect(s?.layoutRevision,s?.products,s?.categories) {
         if(category!=null && category!="" && s!=null && s.categories.none { it.id==category }) { category=null;folder=null }
@@ -101,6 +118,7 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
     BackHandler(enabled=!modal && (folder!=null || category!=null || editing)) {
         when { folder!=null -> folder=null; editing -> editingState=false;else -> {category=null;search=""} }
     }
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().safeDrawingPadding().semantics {testTagsAsResourceId=true}) {
         MposAppBar("M-POS · Рабочая зона", navigationEnabled=!busy && !modal) {
             MposNavigationAction("Товары",onCatalog)
@@ -121,16 +139,16 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
                     Column(modifier,verticalArrangement=Arrangement.spacedBy(12.dp)) {
                         WorkspaceToolbar(if(category==null) "Рабочая зона" else s.categories.find {it.id==category}?.name ?: "Без категории",
                             category!=null,editing,busy,s.parked.size,{category=null;folder=null;search=""},
-                            {editingState=!editing},{ordersDialog="list"},{comingSoon=it},onLayoutAction={action->
-                                if(action=="folder") {
-                                    if(category==null) category=""
-                                    manageId=UUID.randomUUID().toString();manageType="folder";manageName="";manageRevision=s.layoutRevision
-                                } else {category=null;search="";homeMenuAction=action}
-                            },overloaded=overloaded)
+                            {editingState=!editing},{ordersDialog="list"},{comingSoon=it},overloaded=overloaded)
                         if(ui.message!=null && !modal && folder==null) MposNotice(ui.message!!,true)
-                        if(category==null && search.isBlank()) WorkspaceHome(s,ui,editing,model,photos,Modifier.weight(1f),{category=it;search=""},{configure(it)},homeMenuAction,{homeMenuAction=null},onProductNote={noteProductId=it.id})
+                        if(category==null && search.isBlank()) WorkspaceHome(s,ui,editing,model,photos,Modifier.weight(1f),{category=it;search=""},{configure(it)},onProductNote={noteProductId=it.id})
                         else WorkspaceGrid(s,category,null,search,editing,photos,Modifier.weight(1f),ui.pending<100,
-                            {category=it;search=""},{folder=it.id},{configure(it)},{manage(it)},availabilityIndex=ui.availability,onProductNote={noteProductId=it.id},onReorder={tile,index->model.layout(LayoutAction.Reorder(tile.type,tile.id,index),s.layoutRevision)})
+                            {category=it;search=""},{folder=it.id},{configure(it)},{manage(it)},availabilityIndex=ui.availability,onProductNote={noteProductId=it.id},onPlace={tile,index->model.layout(LayoutAction.Place(tile.type,tile.id,index),s.layoutRevision)},layoutSaving=busy,
+                            onMoveIntoFolder={tile,destination->model.layout(LayoutAction.MoveProduct(tile.id,destination.id),s.layoutRevision)},
+                            onEmptyCell={cell->
+                                newFolderSlot=cell;manageId=UUID.randomUUID().toString()
+                                manageRevision=s.layoutRevision;model.dismiss()
+                            })
                     }
                     }
                 }
@@ -141,7 +159,7 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
                             revalidationOwner=s.cart.sessionId;revalidationRevision=s.cartRevision
                             revalidationToken=runCatching {CartRevalidator.preview(s.cart,s.products,s.graph,s.balances,OrderReservations.total(s.parked.map {it.cart})).token}.getOrNull()
                             revalidationOpen=true;model.dismiss()
-                        },if(shiftOpen) onCheckout else onShift,{comingSoon=it},shiftOpen,onTransfer={ordersDialog="transfer"},onSplitOrder={model.dismiss();ordersDialog="splitOrder"},onOptions={action,owner,done->model.options(action,owner,done)},error=ui.message,discounts=dictionaries.catalog.rows(com.mendelev.mpos.domain.settings.SettingKind.DISCOUNT),onlineFooter={CurrentOnlineOrder(s.cart.sessionId,busy)})
+                        },if(shiftOpen) onCheckout else onShift,{comingSoon=it},shiftOpen,onTransfer={ordersDialog="transfer"},onSplitOrder={model.dismiss();ordersDialog="splitOrder"},onOptions={action,owner,done->model.options(action,owner,done)},error=ui.message,discounts=dictionaries.catalog.rows(com.mendelev.mpos.domain.settings.SettingKind.DISCOUNT),onlineFooter={if(siteEnabled) CurrentOnlineOrder(s.cart.sessionId,busy)})
                 }
                 val scale=LocalDensity.current.fontScale.coerceIn(1f,2f)
                 val cartWidth=(380*scale).dp
@@ -158,6 +176,8 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
                 }
             }
         }
+    }
+        MposTopNotice(scannerNotice)
     }
     if(comingSoon in listOf("Печать счёта","Печать заказа") && s!=null) {
         val quote=if(comingSoon=="Печать заказа") com.mendelev.mpos.domain.sale.SaleQuote(s.cart.lines.map {com.mendelev.mpos.domain.sale.SaleLineMoney(it.id,0,0,0)},0,0,0,null,0) else runCatching {com.mendelev.mpos.domain.loyalty.LoyaltyRules.quote(s.cart,s.sourceDiscounts,s.sourceDelivery)}.getOrNull()
@@ -185,13 +205,16 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
         WorkspaceOrdersDialogs(ordersDialog,{ordersDialog=it},s,ui,model)
         val folderItem=s.layout.find { it.type=="folder" && it.id==folder }
         if(folderItem!=null && (!modal || noteProductId!=null)) {
-            val count=s.layout.count {it.type=="product" && it.folderId==folderItem.id}
-            WorkspaceFolderWindow(folderItem,count,busy,{folder=null}) {columns,rowHeight,gridHeight->
+            val folderTiles = s.layout.filter { it.type == "product" && it.folderId == folderItem.id }
+            val extent = (LayoutEngine.positions(folderTiles).keys.maxOrNull() ?: -1) + 1
+            WorkspaceFolderWindow(folderItem, extent, busy, editing, folderTiles.any { it.slot != null }, {folder=null}) {columns,rowHeight,gridHeight->
                 Column {
                     if(ui.message!=null) Text(ui.message!!,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
                     WorkspaceGrid(s,folderItem.categoryId,folderItem.id,"",editing,photos,Modifier.heightIn(max=gridHeight.dp),ui.pending<100,
                         {},{},{configure(it)},{manage(it)},availabilityIndex=ui.availability,onProductNote={noteProductId=it.id},folderColumns=columns,
-                        onReorder={tile,index->model.layout(LayoutAction.Reorder(tile.type,tile.id,index),s.layoutRevision)},folderTileHeight=rowHeight)
+                        onPlace={tile,index->model.layout(LayoutAction.Place(tile.type,tile.id,index),s.layoutRevision)},folderTileHeight=rowHeight,layoutSaving=busy,
+                        exitLabel="Вернуть в категорию",
+                        onExitFolder={tile->model.layout(LayoutAction.MoveProduct(tile.id,""),s.layoutRevision)})
                 }
             }
         }
@@ -249,47 +272,12 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
                 }
             }
         }
-        if(manageId!=null && manageType=="folder") {
+        if(manageId!=null) {
             val id=manageId!!
             val item=s.layout.find {it.id==id && it.type=="folder"}
             WorkspaceFolderEditor(id,item,busy,ui.message,{manageId=null;model.dismiss()},
-                {name,appearance->model.layout(LayoutAction.SaveFolder(id,item?.categoryId ?: category ?: "",name,appearance),manageRevision){manageId=null}},
-                {model.layout(LayoutAction.DeleteFolder(id),manageRevision){manageId=null;if(folder==id)folder=null}},
-                {folder=id;manageId=null})
-        }
-        if(manageId!=null && manageType!="folder") MposDialog(if(confirmFolderDelete) "Удалить папку?" else if(manageType=="folder") "Папка" else "Размещение товара",
-            {if(!busy) {manageId=null;confirmFolderDelete=false;model.dismiss()}},!busy) {
-            if(ui.message!=null) MposNotice(ui.message!!,true)
-            val id=manageId!!
-            if(confirmFolderDelete) {
-                Text("Товары вернутся в корень категории")
-                Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                    MposButton("Отмена",{confirmFolderDelete=false},enabled=!busy,style=ActionStyle.Secondary)
-                    MposButton("Удалить папку",{model.layout(LayoutAction.DeleteFolder(id),manageRevision){manageId=null;confirmFolderDelete=false}},busy=busy,style=ActionStyle.Danger)
-                }
-            } else {
-                if(manageType=="folder") MposField(manageName,{manageName=it;model.dismiss()},"Название папки",Modifier.testTag("workspaceFolderName"),!busy)
-                else { Text(manageName);MposSelect("Папка",moveFolder,listOf("" to "Корень категории")+s.layout.filter { it.type=="folder" && it.categoryId==category }.map {it.id to it.name},{moveFolder=it},!busy) }
-                val item=s.layout.find { it.id==id && it.type==manageType }
-                if(item!=null) {
-                    val siblings=s.layout.filter { it.categoryId==item.categoryId && it.folderId==item.folderId }
-                    val index=siblings.indexOf(item)
-                    Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                        MposButton("Раньше",{model.layout(LayoutAction.Step(item.type,id,-1),manageRevision){manageId=null}},enabled=!busy && index>0,style=ActionStyle.Secondary)
-                        MposButton("Позже",{model.layout(LayoutAction.Step(item.type,id,1),manageRevision){manageId=null}},enabled=!busy && index<siblings.lastIndex,style=ActionStyle.Secondary)
-                    }
-                }
-                Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                    MposButton("Отмена",{manageId=null;model.dismiss()},enabled=!busy,style=ActionStyle.Secondary)
-                    MposButton(if(manageType=="folder") "Сохранить папку" else "Переместить",{
-                        val action=if(manageType=="folder") LayoutAction.SaveFolder(id,category ?: "",manageName) else LayoutAction.MoveProduct(id,moveFolder)
-                        model.layout(action,manageRevision){manageId=null}
-                    },modifier=Modifier.testTag("workspacePlacementSave"),busy=busy)
-                }
-                if(manageType=="folder" && item!=null) MposButton("Открыть папку",{folder=id;manageId=null},enabled=!busy,style=ActionStyle.Secondary)
-                if(manageType=="folder" && item!=null) MposButton("Удалить папку",{confirmFolderDelete=true},enabled=!busy,style=ActionStyle.Danger)
-                if(manageType=="product") MposButton("Сбросить размещение",{model.layout(LayoutAction.ResetProduct(id),manageRevision){manageId=null}},enabled=!busy,style=ActionStyle.Secondary)
-            }
+                {name,appearance->model.layout(LayoutAction.SaveFolder(id,item?.categoryId ?: category ?: "",name,appearance,newFolderSlot),manageRevision){manageId=null}},
+                {model.layout(LayoutAction.DeleteFolder(id),manageRevision){manageId=null;if(folder==id)folder=null}})
         }
         if(quantityId!=null) MposDialog("Количество",{quantityId=null;model.dismiss()},!busy) {
             if(ui.message!=null) MposNotice(ui.message!!,true)
@@ -309,9 +297,9 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
     }
 }
 
-@Composable private fun WorkspaceGrid(s: WorkspaceSnapshot,category: String?,folder: String?,search: String,editing: Boolean,
+@Composable internal fun WorkspaceGrid(s: WorkspaceSnapshot,category: String?,folder: String?,search: String,editing: Boolean,
     photos: ProductPhotoStore,modifier: Modifier,enabled: Boolean,onCategory: (String)->Unit,onFolder: (LayoutItem)->Unit,
-    onProduct: (WorkspaceProduct)->Unit,onManage: (LayoutItem)->Unit,availabilityIndex: WorkspaceAvailability? = null,folderColumns: Int? = null,onReorder: ((LayoutItem,Int)->Unit)? = null,folderTileHeight: Int=144,onProductNote: (WorkspaceProduct)->Unit={}) {
+    onProduct: (WorkspaceProduct)->Unit,onManage: (LayoutItem)->Unit,availabilityIndex: WorkspaceAvailability? = null,folderColumns: Int? = null,onPlace: ((LayoutItem,Int)->Unit)? = null,folderTileHeight: Int=144,onProductNote: (WorkspaceProduct)->Unit={},layoutSaving: Boolean=false,onMoveIntoFolder: ((LayoutItem,LayoutItem)->Unit)? = null,onEmptyCell: ((Int)->Unit)? = null,cellLimit: Int=LayoutEngine.LAST_SLOT+1,exitLabel: String?=null,onExitFolder: ((LayoutItem)->Unit)?=null) {
     val query=CatalogRules.key(search)
     val products=remember(s.products) {s.products.associateBy {it.id}}
     // Category/folder order is already an immutable snapshot; do not blank the grid between drag updates.
@@ -328,8 +316,27 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
     }
     val tiles=projection.orEmpty()
     val gridState=rememberLazyGridState()
-    val drag=workspaceDrag(gridState,editing && enabled && query.isEmpty() && category!=null && onReorder!=null,s.layoutRevision,"$category/$folder/${tiles.map {it.type to it.id}}") {from,to->
-        tiles.getOrNull(from)?.let {onReorder?.invoke(it,to.coerceIn(0,tiles.lastIndex))}
+    val slots = remember(tiles) { LayoutEngine.positions(tiles) }
+    val exitHeight = if (editing && exitLabel != null && onExitFolder != null && tiles.isNotEmpty()) 54.dp else 0.dp
+    val dragContext = remember(category, folder, tiles) { Triple(category, folder, tiles) }
+    val drag=workspaceDrag(gridState,editing && enabled && !layoutSaving && query.isEmpty() && category!=null && onPlace!=null,
+        layoutSaving,s.layoutRevision,dragContext,canStart={it in slots},canDropInto={from,to->
+            onMoveIntoFolder != null && slots[from]?.type == "product" && slots[to]?.type == "folder"
+        },exitHeight=exitHeight) {move->
+        val tile = slots[move.source]
+        if (tile != null) {
+            if (move.outOfFolder) onExitFolder?.invoke(tile)
+            else if (move.intoFolder) slots[move.target]?.let { onMoveIntoFolder?.invoke(tile,it) }
+            else onPlace?.invoke(tile,move.target)
+        }
+    }
+    val displayed = remember(slots, drag.preview, drag.folderHover, drag.exitHover) {
+        val move = drag.preview
+        when {
+            move == null || drag.folderHover != null || drag.exitHover -> slots
+            move.intoFolder || move.outOfFolder -> slots - move.source
+            else -> LayoutEngine.place(slots, move.source, move.target)
+        }
     }
     BoxWithConstraints(modifier) {
     val density=LocalDensity.current
@@ -337,8 +344,39 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
     val tileHeight=if(folder!=null) folderTileHeight.dp else with(density) {
         workspaceRowHeightPx(maxHeight.toPx(),geometry.homeRows,4.dp.toPx(),12.dp.toPx()).toDp()
     }
-    LazyVerticalGrid(if(folderColumns==null) GridCells.Fixed(LocalWorkspaceGeometry.current.columns) else GridCells.Fixed(folderColumns),Modifier.fillMaxSize().then(drag.modifier).testTag(if(folder==null) "workspaceGrid" else "workspaceFolderGrid"),state=gridState,
-        contentPadding=PaddingValues(4.dp),horizontalArrangement=Arrangement.spacedBy(if(folder==null)12.dp else 10.dp),verticalArrangement=Arrangement.spacedBy(if(folder==null)12.dp else 10.dp)) {
+    @Composable fun render(tile: LayoutItem, tileModifier: Modifier) {
+        if(tile.type=="folder") {
+            WorkspaceFolderTile(tile,editing,enabled,tileModifier.testTag("workspaceFolder:"+tile.id),{onManage(tile)},{onFolder(tile)})
+        } else products[tile.id]?.let { p ->
+            MposWorkspaceTile(if(editing) null else ({onProduct(p)}),tileModifier.testTag("workspaceProduct:${p.id}"),enabled,symbol=p.symbol,compact=folder!=null,editing=editing,onLongClick=if(!editing) {{onProductNote(p)}} else null) {
+                Text(p.name,style=MaterialTheme.typography.titleSmall.copy(fontSize=if(folder!=null || editing) 13.5.sp else 14.5.sp,lineHeight=if(folder!=null || editing) 16.2.sp else 18.125.sp),maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Spacer(Modifier.weight(1f))
+                WorkspaceTileFooter(availabilityIndex,p)
+            }
+        }
+    }
+    val dragInset = if (editing) 4.dp else 0.dp
+    val columns = folderColumns ?: geometry.columns
+    val extent = (slots.keys.maxOrNull() ?: -1) + 1
+    val layoutEditing = editing && query.isEmpty() && category != null
+    val cellCount = if(layoutEditing && (extent > 0 || onEmptyCell != null)) {
+        val rows = ((extent + columns - 1) / columns + 1).coerceAtLeast(if(folder == null) geometry.homeRows else 3)
+        (rows * columns).coerceAtMost(cellLimit).coerceAtLeast(extent)
+    } else extent
+    if (exitHeight > 0.dp) {
+        val colors = MaterialTheme.colorScheme
+        Surface(Modifier.fillMaxWidth().padding(horizontal=dragInset).height(exitHeight-8.dp),
+            color=if(drag.exitHover) colors.primaryContainer else colors.surface,
+            shape=MaterialTheme.shapes.large,
+            border=androidx.compose.foundation.BorderStroke(1.dp,if(drag.exitHover) colors.primary else colors.outline)) {
+            Box(contentAlignment=Alignment.Center) {
+                Text(requireNotNull(exitLabel),fontWeight=FontWeight.SemiBold,
+                    color=if(drag.exitHover) colors.primary else colors.onSurfaceVariant)
+            }
+        }
+    }
+    LazyVerticalGrid(GridCells.Fixed(columns),Modifier.fillMaxSize().padding(top=exitHeight).padding(dragInset).then(drag.modifier).testTag(if(folder==null) "workspaceGrid" else "workspaceFolderGrid"),state=gridState,
+        contentPadding=PaddingValues(4.dp - dragInset),horizontalArrangement=Arrangement.spacedBy(if(folder==null)12.dp else 10.dp),verticalArrangement=Arrangement.spacedBy(if(folder==null)12.dp else 10.dp)) {
         if(category==null && query.isEmpty()) {
             items(s.categories,key={"category:${it.id}"}) { c -> MposWorkspaceTile({onCategory(c.id)},Modifier.height(tileHeight).testTag("workspaceCategory:${c.id}"),categoryColor=c.color,symbol=c.symbol) {
                 Text(c.name,style=MaterialTheme.typography.titleSmall.copy(fontSize=14.5.sp),maxLines=2)
@@ -348,22 +386,33 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
             if(s.categories.isEmpty() && s.products.isEmpty()) item(span={GridItemSpan(maxLineSpan)}) { Text("Добавьте товары в каталоге") }
         } else {
             if(folder!=null && tiles.isEmpty()) item(span={GridItemSpan(maxLineSpan)}) {Text("В папке пока нет товаров")}
-            items(tiles,key={"${it.type}:${it.id}"}) { tile ->
-                val highlight=if(drag.target==tiles.indexOf(tile)) Modifier.border(2.dp,MaterialTheme.colorScheme.primary,MaterialTheme.shapes.large) else Modifier
-                if(tile.type=="folder") {
-                    WorkspaceFolderTile(tile,editing,enabled,Modifier.height(tileHeight).testTag("workspaceFolder:"+tile.id).then(highlight),{onManage(tile)},{onFolder(tile)})
-                } else products[tile.id]?.let { p ->
-                    MposWorkspaceTile({onProduct(p)},Modifier.height(tileHeight).testTag("workspaceProduct:${p.id}").then(highlight),enabled,symbol=p.symbol,compact=folder!=null,editing=editing,onLongClick=if(!editing) {{onProductNote(p)}} else null) {
-                        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                            Text(p.name,Modifier.weight(1f),style=MaterialTheme.typography.titleSmall.copy(fontSize=if(folder!=null || editing) 13.5.sp else 14.5.sp,lineHeight=if(folder!=null || editing) 16.2.sp else 18.125.sp),maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                        }
-                        if(editing) Text("Переместить",color=MaterialTheme.colorScheme.primary,style=MaterialTheme.typography.labelSmall)
-                        Spacer(Modifier.weight(1f))
-                        WorkspaceTileFooter(availabilityIndex,p)
-                    }
+            items(cellCount, key = { slot -> displayed[slot]?.let { "${it.type}:${it.id}" } ?: "slot:$slot" }) { slot ->
+                val tile = displayed[slot]
+                val holding = drag.tile != null && (
+                    if (drag.folderHover == null && !drag.exitHover) drag.preview?.target == slot else drag.tile.source == slot
+                )
+                if (tile == null || holding) {
+                    val cell = Modifier.fillMaxWidth().height(tileHeight)
+                    if (layoutEditing) {
+                        WorkspaceEmptyCell(cell, holding, if (holding || drag.tile != null || !enabled || layoutSaving || folder != null) null
+                            else onEmptyCell?.let { action -> { action(slot) } })
+                    } else Spacer(cell)
+                } else {
+                    val placement = if(editing) Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null) else Modifier
+                    val highlight = if (drag.folderReady && drag.folderHover == slot) {
+                        Modifier.border(3.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.large)
+                    } else Modifier
+                    render(tile, placement.height(tileHeight).then(highlight))
                 }
             }
-            if(folder==null && tiles.isEmpty()) item(span={GridItemSpan(maxLineSpan)}) { Text(if(projection==null) "Ищем товары…" else if(query.isEmpty()) "Здесь пока нет товаров" else "Ничего не найдено") }
+            if(folder==null && tiles.isEmpty() && cellCount==0) item(span={GridItemSpan(maxLineSpan)}) { Text(if(projection==null) "Ищем товары…" else if(query.isEmpty()) "Здесь пока нет товаров" else "Ничего не найдено") }
+        }
+    }
+    drag.tile?.let { held ->
+        slots[held.source]?.let { tile ->
+            Box(Modifier.fillMaxSize().padding(top=exitHeight).padding(dragInset)) {
+                DraggedWorkspaceTile(held, enteringFolder = drag.folderReady || drag.exitHover) { render(tile, Modifier.fillMaxSize()) }
+            }
         }
     }
     }

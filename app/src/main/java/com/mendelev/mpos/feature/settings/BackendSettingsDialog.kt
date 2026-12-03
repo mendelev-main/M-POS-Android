@@ -18,6 +18,9 @@ import kotlinx.coroutines.*
     val context=LocalContext.current
     val generation=remember {Administration.session.state.value.generation}
     val access=remember {BackendAccess(context,generation)}
+    val runtime = remember(context) { BackendRuntime.get(context) }
+    val siteEnabled by runtime.siteEnabled.collectAsState()
+    var syncDialog by remember { mutableStateOf(false) }
     val scope=rememberCoroutineScope()
     var form by remember {mutableStateOf<BackendSettings?>(null)}
     var saved by remember {mutableStateOf<BackendSettings?>(null)}
@@ -42,18 +45,41 @@ import kotlinx.coroutines.*
     fun check(events: Boolean) {
         val expected=saved ?: return
         busy=true;error=null;status="Проверяем подключение…"
-        scope.launch {try {withContext(Dispatchers.IO) {val current=access.current(expected);val http=BackendHttp();http.check(current);if(events) {access.current(expected);http.checkEvents(current)};access.current(expected)}
+        scope.launch {try {withContext(Dispatchers.IO) {val site=SiteConnection.get(context);site.requireEnabled();val current=access.current(expected);val http=BackendHttp();http.check(current);if(events) {site.requireEnabled();access.current(expected);http.checkEvents(current)};site.requireEnabled();access.current(expected)}
             status=if(events) "Канал заказов работает. Заказы не создавались" else "Связь с backend работает. Для проверки ключа проверьте канал заказов";onStatus(status!!)}
             catch(e:CancellationException) {throw e}
             catch(e:Exception) {status=null;error=if(e is BackendFailure || e is IllegalStateException) e.message else "Не удалось проверить подключение";onStatus(error!!)} finally {busy=false}}
     }
     MposDialog("Online",onClose,closable=!busy,maxWidth=720.dp) {
         Column(Modifier.weight(1f,fill=false).verticalScroll(rememberScrollState()).testTag("networkConfig:backend"),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text("Подключить к сайту", Modifier.weight(1f))
+                Switch(siteEnabled, { enabled ->
+                    busy = true
+                    error = null
+                    status = null
+                    scope.launch {
+                        try {
+                            runtime.setSiteEnabled(enabled, generation)
+                            onStatus(if (enabled) "Подключение включено на этом планшете" else "Сайт отключён на этом планшете")
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            error = e.message ?: "Не удалось изменить подключение"
+                        } finally {
+                            busy = false
+                        }
+                    }
+                }, enabled = !busy && form != null && !syncDialog, modifier = Modifier.testTag("siteConnection"))
+            }
             if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let {MposNotice(it,true)}
             status?.let {Text(it,style=MaterialTheme.typography.bodySmall)}
             if(form==null && !busy) MposButton("Повторить чтение",{load()})
             form?.let {s->
+                if (siteEnabled) MposButton("Синхронизировать каталог", { syncDialog = true },
+                    Modifier.fillMaxWidth().testTag("backendSync"), enabled = !busy && s == saved && s.url.isNotBlank(),
+                    style = ActionStyle.Outline)
                 MposWebField(s.url,{form=s.copy(url=it);status=null},"Адрес backend","backendUrl",!busy,placeholder="https://pos.example.org")
                 MposWebField(s.deviceName,{form=s.copy(deviceName=it)},"Название устройства","backendName",!busy)
                 MposField(s.deviceKey,{form=s.copy(deviceKey=it)},"Ключ устройства",Modifier.testTag("backendKey"),!busy,password=!visible)
@@ -85,8 +111,8 @@ import kotlinx.coroutines.*
                     MposWebField(s.timeoutSeconds.toString(),{it.toIntOrNull()?.let {n->form=s.copy(timeoutSeconds=n)}},"Ожидание ответа, секунд","backendTimeout",!busy)
                 }
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                    MposButton("Проверить связь",{check(false)},Modifier.weight(1f).testTag("backendCheck"),enabled=!busy && s==saved && s.url.isNotBlank(),style=ActionStyle.Outline)
-                    MposButton("Проверить канал заказов",{check(true)},Modifier.weight(1f),enabled=!busy && s==saved && s.url.isNotBlank(),style=ActionStyle.Outline)
+                    MposButton("Проверить связь",{check(false)},Modifier.weight(1f).testTag("backendCheck"),enabled=siteEnabled && !busy && s==saved && s.url.isNotBlank(),style=ActionStyle.Outline)
+                    MposButton("Проверить канал заказов",{check(true)},Modifier.weight(1f),enabled=siteEnabled && !busy && s==saved && s.url.isNotBlank(),style=ActionStyle.Outline)
                 }
             }
         }
@@ -101,6 +127,7 @@ import kotlinx.coroutines.*
             },Modifier.weight(1f).testTag("backendSave"),enabled=!busy && form!=null)
         }
     }
+    if(syncDialog && siteEnabled) BackendSyncDialog({syncDialog=false}) { status=it;onStatus(it) }
     if(confirmTarget) MposDialog("Изменить подключение?",{confirmTarget=false},maxWidth=560.dp) {
         Text("Изменятся адрес backend или ключ устройства. Следующая ручная синхронизация опубликует каталог на новом подключении. Старые данные на сервере сохранятся. После восстановления копии будут разрешены подтверждения только тех заказов этого backend, которые присутствуют в восстановленной базе. Ожидающие операции лояльности этого же подключения также продолжат отправляться; на другой backend они не переносятся.")
         Row(Modifier.fillMaxWidth().padding(top=16.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {

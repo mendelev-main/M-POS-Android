@@ -50,7 +50,7 @@ internal fun posMoney(value: BigDecimal)=value.setScale(2,RoundingMode.HALF_UP).
         Column {
             Row(Modifier.fillMaxWidth().padding(start=20.dp,end=20.dp,top=18.dp,bottom=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 Text("Текущий заказ",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium.copy(fontSize=17.sp,fontWeight=FontWeight.ExtraBold,lineHeight=23.8.sp))
-                PosIconButton("customer",if(s.cart.loyalty!=null) "Изменить клиента заказа" else "Выбрать клиента",{onSoon("Клиент заказа")},enabled=pending==0,modifier=Modifier.testTag("workspaceCustomer"),retainingAppearance=pending>0,selected=s.cart.loyalty!=null)
+                if(LocalMposTopNavigation.current?.siteEnabled != false) PosIconButton("customer",if(s.cart.loyalty!=null) "Изменить клиента заказа" else "Выбрать клиента",{onSoon("Клиент заказа")},enabled=pending==0,modifier=Modifier.testTag("workspaceCustomer"),retainingAppearance=pending>0,selected=s.cart.loyalty!=null)
                 Box {
                     PosIconButton("more","Действия с чеком",{more=true},enabled=pending==0,modifier=Modifier.testTag("workspaceMore"),retainingAppearance=pending>0)
                     CartActionsMenu(more,{more=false},pending==0 && s.cart.lines.isNotEmpty(),

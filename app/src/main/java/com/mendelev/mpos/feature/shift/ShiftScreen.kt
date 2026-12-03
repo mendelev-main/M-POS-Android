@@ -57,7 +57,7 @@ import com.mendelev.mpos.domain.shift.ShiftRules
                 if(s.active==null) {
                     ui.staffMessage?.let {MposNotice(it,true);MposButton("Повторить чтение сотрудников",model::loadCashiers)}
                     if(!ui.staffLoading && ui.staffMessage==null && ui.cashiers.isEmpty()) {
-                        Text("Перед новой сменой создайте сотрудника в настройках. Администратор кассовые смены не открывает.",Modifier.padding(top=16.dp),fontSize=13.sp)
+                        Text("В панели администратора откройте «Управление» и разрешите сотруднику открывать смену.",Modifier.padding(top=16.dp),fontSize=13.sp)
                         MposButton("Настройки сотрудников",onSettings,Modifier.testTag("shiftSetupEmployees"),style=ActionStyle.Secondary)
                     }
                 }

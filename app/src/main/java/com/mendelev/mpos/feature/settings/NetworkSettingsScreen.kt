@@ -28,9 +28,9 @@ import kotlinx.coroutines.*
     if(!access.permits(com.mendelev.mpos.core.access.AdminCapability.NETWORK) || !Administration.session.allows(com.mendelev.mpos.core.access.AdminCapability.NETWORK)) {com.mendelev.mpos.feature.access.AdminAccessDenied(onBack);return}
 
     var dialog by rememberSaveable {mutableStateOf<String?>(null)}
-    var syncDialog by remember {mutableStateOf(false)}
     val backendRuntime=com.mendelev.mpos.backend.BackendRuntime.get(androidx.compose.ui.platform.LocalContext.current)
     val backendBusy by backendRuntime.busy.collectAsState()
+    val siteEnabled by backendRuntime.siteEnabled.collectAsState()
     val backendLiveStatus by backendRuntime.status.collectAsState()
     var backendStatus by remember {mutableStateOf("Подключение не проверено")}
     val context=androidx.compose.ui.platform.LocalContext.current
@@ -81,9 +81,8 @@ import kotlinx.coroutines.*
             if(readFailed) MposButton("Повторить чтение",{load()},enabled=!busy)
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val cards: List<@Composable (Modifier)->Unit> = listOf(
-                    {m->NetworkCard("Online","Подключение и ручная передача каталога",if(backendStatus=="Подключение не проверено") backendLiveStatus else backendStatus,m,pending=false) {
-                        MposButton("Синхронизировать",{syncDialog=true},Modifier.weight(1f).testTag("backendSync"),enabled=!backendBusy)
-                        MposButton("Настроить",{dialog="backend"},Modifier.weight(1f).testTag("networkBackend"),enabled=!backendBusy,style=ActionStyle.Outline)
+                    {m->NetworkCard("Online","Подключение и ручная передача каталога",if(!siteEnabled) "Сайт отключён на этом планшете" else if(backendStatus=="Подключение не проверено") backendLiveStatus else backendStatus,m,pending=false) {
+                        MposButton("Настроить",{dialog="backend"},Modifier.fillMaxWidth().testTag("networkBackend"),enabled=!backendBusy,style=ActionStyle.Outline)
                     }},
                     {m->NetworkCard("Чековые принтеры","",if(busy) "Загрузка…" else if(readFailed) "Не удалось прочитать список" else "",m,pending=false,headerAction={
                         SettingsRoundAction("+","Подключить принтер",{error=null;editing=PrinterConfiguration()},Modifier.testTag("networkPrinters"),enabled=!busy && !readFailed)
@@ -97,11 +96,13 @@ import kotlinx.coroutines.*
                     })},
                     {m->NetworkCard("Telegram","Отчёты в группу и уведомления рабочего устройства",when {telegramReadError->"Не удалось прочитать настройки";telegramSettings==null->"Загрузка…";telegramSettings?.enabled==true->"Telegram включён";else->"Telegram выключен"},m,pending=false) {
                         MposButton("Настроить Telegram",{dialog="telegram"},Modifier.fillMaxWidth().testTag("networkTelegram"))
-                    }}
+                    }},
+                    {m->ScannerSettingsCard(m,generation)}
                 )
                 val columns=if(maxWidth>700.dp) 2 else 1
+                val orderedCards = if (columns == 1) listOf(cards[0], cards[1], cards[3], cards[2]) else cards
                 Column(verticalArrangement=Arrangement.spacedBy(16.dp)) {
-                    cards.chunked(columns).forEach {row->
+                    orderedCards.chunked(columns).forEach {row->
                         Row(horizontalArrangement=Arrangement.spacedBy(16.dp)) {row.forEach {it(Modifier.weight(1f))};if(row.size<columns) Spacer(Modifier.weight(1f))}
                     }
                 }
@@ -110,14 +111,13 @@ import kotlinx.coroutines.*
     }
     editing?.let {printer->PrinterConfigurationDialog(printer,busy,error,{if(!busy) {editing=null;error=null}},{persist(it)},{persist(it,true)},{persist(it,test=true)})}
     if(dialog=="telegram") TelegramSettingsDialog({dialog=null},{telegramSettings=it;telegramReadError=false})
-    if(syncDialog) BackendSyncDialog({syncDialog=false}) {backendStatus=it}
     if(dialog=="backend") BackendSettingsDialog({dialog=null}) {backendStatus=it}
 }
 
 @Composable private fun NetworkPending(text: String) {
     Text(text,fontSize=12.sp,lineHeight=18.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
 }
-@Composable private fun NetworkCard(title: String,subtitle: String,status: String,modifier: Modifier,pending: Boolean=true,headerAction: (@Composable ()->Unit)?=null,body: @Composable ColumnScope.()->Unit={},actions: (@Composable RowScope.()->Unit)?=null) {
+@Composable internal fun NetworkCard(title: String,subtitle: String,status: String,modifier: Modifier,pending: Boolean=true,headerAction: (@Composable ()->Unit)?=null,body: @Composable ColumnScope.()->Unit={},actions: (@Composable RowScope.()->Unit)?=null) {
     Surface(modifier.heightIn(min=220.dp),shape=RoundedCornerShape(22.dp),border=BorderStroke(1.dp,MaterialTheme.colorScheme.outline),color=MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically) {

@@ -48,6 +48,7 @@ data class MovementEntity(@PrimaryKey val id: String, val productId: String, val
 data class ResultEntity(@PrimaryKey val commandId: String, val fingerprint: String, val resultId: String)
 @Entity(tableName = "audit_events", indices = [Index("commandId")])
 data class AuditEntity(@PrimaryKey val id: String, val commandId: String, val actorId: String, val action: String, val targetId: String, val createdAt: Long)
+data class EmployeeConfigurationDate(val targetId: String,val at: Long)
 @Entity(tableName = "editor_drafts")
 data class DraftEntity(@PrimaryKey val id: String = "product", val payload: String)
 @Entity(tableName = "app_config")
@@ -150,6 +151,8 @@ interface CatalogDao {
     }
     @Query("SELECT * FROM stock_movements ORDER BY createdAt,id") suspend fun movements(): List<MovementEntity>
     @Insert suspend fun result(value: ResultEntity)
+    @Query("SELECT targetId, MAX(createdAt) AS at FROM audit_events WHERE action='employee.configure' AND targetId IN (:ids) GROUP BY targetId")
+    suspend fun employeeConfigurationDates(ids: List<String>): List<EmployeeConfigurationDate>
     @Insert suspend fun audit(value: AuditEntity)
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun draft(value: DraftEntity)
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun config(value: ConfigEntity)

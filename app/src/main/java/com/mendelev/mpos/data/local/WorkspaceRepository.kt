@@ -74,7 +74,8 @@ class WorkspaceRepository(private val db: CatalogDatabase, private val afterWrit
             } else emptyMap()
         val products=entities.map { p -> WorkspaceProduct(p.id,p.name,p.categoryId ?: "",p.price,p.revision,p.unit,
             groups[p.id].orEmpty().map { g -> ModifierGroupInput(g.id,g.name,g.minimum.toString(),g.maximum.toString(),
-                options[p.id to g.id].orEmpty().map { ModifierOptionInput(it.id,it.productId,it.posName,it.quantity,it.priceDelta) }) },p.photoId,localMetadata[p.id]?.sellingBasis ?: if(p.type=="composite" && p.id in batchIds) "recipe-batch" else "stock-unit",localMetadata[p.id]?.symbol ?: sourceMetadata[p.id]?.tileSymbol.orEmpty()) }
+                options[p.id to g.id].orEmpty().map { ModifierOptionInput(it.id,it.productId,it.posName,it.quantity,it.priceDelta) }) },p.photoId,localMetadata[p.id]?.sellingBasis ?: if(p.type=="composite" && p.id in batchIds) "recipe-batch" else "stock-unit",localMetadata[p.id]?.symbol ?: sourceMetadata[p.id]?.tileSymbol.orEmpty(),
+            localMetadata[p.id]?.sku ?: sourceMetadata[p.id]?.takeIf { "sku" in it.presentFields }?.let { ProductDetailsCodec.imported(it.payload).sku }.orEmpty()) }
         val categories=dao.categorySnapshot()
         return WorkspaceCatalog(products,categories,recipeSnapshot(entities,dao.allComponents()))
     }
@@ -234,7 +235,15 @@ class WorkspaceRepository(private val db: CatalogDatabase, private val afterWrit
     suspend fun home(action: HomeAction,expectedRevision: Long,commandId: String) = layoutTransaction {
         val intent=when(action) {
             is HomeAction.Add->listOf("add",action.type,action.id)
+            is HomeAction.AddAt -> listOf("addAt",action.type,action.id,action.slot.toString())
+            is HomeAction.CreateFolder -> listOf("createFolder",action.id,action.name,action.slot.toString())
+            is HomeAction.RenameFolder -> listOf("renameFolder",action.id,action.name)
+            is HomeAction.PutInFolder -> listOf("putInFolder",action.productId,action.folderId)
+            is HomeAction.PlaceInFolder -> listOf("placeInFolder",action.productId,action.folderId,action.slot.toString())
+            is HomeAction.TakeOutOfFolder -> listOf("takeOutOfFolder",action.productId,action.folderId)
+            is HomeAction.RemoveFromFolder -> listOf("removeFromFolder",action.productId,action.folderId)
             is HomeAction.Move->listOf("move",action.type,action.id,action.slot.toString())
+            is HomeAction.Place->listOf("place",action.type,action.id,action.slot.toString())
             is HomeAction.Remove->listOf("remove",action.type,action.id)
             is HomeAction.Reset->listOf("reset")
         }
@@ -247,10 +256,11 @@ class WorkspaceRepository(private val db: CatalogDatabase, private val afterWrit
     }
     suspend fun layout(action: LayoutAction, expectedRevision: Long, commandId: String) = layoutTransaction {
         val intent=when(action) {
-            is LayoutAction.SaveFolder -> listOf("folder",action.id,action.categoryId,action.name)+ (action.appearance?.validated()?.let {listOf("appearance",it.color,it.symbol,it.columns.toString(),it.tileHeight.toString())} ?: emptyList())
+            is LayoutAction.SaveFolder -> listOf("folder",action.id,action.categoryId,action.name)+ (action.appearance?.validated()?.let {listOf("appearance",it.color,it.symbol,it.columns.toString(),it.tileHeight.toString())} ?: emptyList()) + (action.slot?.let { listOf("slot",it.toString()) } ?: emptyList())
             is LayoutAction.DeleteFolder -> listOf("deleteFolder",action.id)
             is LayoutAction.MoveProduct -> listOf("move",action.productId,action.folderId)
             is LayoutAction.ResetProduct -> listOf("reset",action.productId)
+            is LayoutAction.Place -> listOf("place",action.type,action.id,action.slot.toString())
             is LayoutAction.Reorder -> listOf("reorder",action.type,action.id,action.index.toString())
             is LayoutAction.Step -> listOf("step",action.type,action.id,action.delta.toString())
         }
@@ -266,7 +276,8 @@ class WorkspaceRepository(private val db: CatalogDatabase, private val afterWrit
 /** Called inside catalog delete transactions, with the same database and serialization. */
 suspend fun CatalogDatabase.requireNoWorkspaceProduct(id: String) {
     workspace().document("home")?.let {
-        if(WorkspaceCodec.home(it.payload).tiles.any {tile->tile.type=="product" && tile.id==id})
+        val home = WorkspaceCodec.home(it.payload)
+        if(home.tiles.any {tile->tile.type=="product" && tile.id==id} || home.folders.any {folder->folder.tiles.any {tile->tile.id==id}})
             throw CatalogFailure("used","Товар размещён на главном экране")
     }
     workspace().document("current")?.let {

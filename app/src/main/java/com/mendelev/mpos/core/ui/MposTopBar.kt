@@ -39,6 +39,7 @@ data class MposTopNavigation(
     val adminActive: Boolean=false,
     val eventsCount: Int=0,
     val updateAvailable: Boolean=false,
+    val siteEnabled: Boolean=true,
     val navigate: (String) -> Unit,
 )
 val LocalMposTopNavigation = staticCompositionLocalOf<MposTopNavigation?> { null }
@@ -75,7 +76,7 @@ fun MposTopBar(navigation: MposTopNavigation, enabled: Boolean = true) {
                     selected=navigation.route in setOf("inventory","inventoryWork","inventoryHistory"))
             }
             Spacer(Modifier.weight(1f))
-            TopItem("События","events",navigation,allowed,icon="bell",badge=navigation.eventsCount)
+            if(navigation.siteEnabled) TopItem("События","events",navigation,allowed,icon="bell",badge=navigation.eventsCount)
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 val shiftLabel=when {
                     navigation.shiftLoading->"Загрузка смены"

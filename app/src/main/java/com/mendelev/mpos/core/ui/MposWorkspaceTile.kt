@@ -27,7 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 
 /** Pinned pos.html .pcard; bounded row height is owned by its home/category/folder grid. */
-@Composable fun MposWorkspaceTile(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
+@Composable fun MposWorkspaceTile(onClick: (() -> Unit)?, modifier: Modifier = Modifier, enabled: Boolean = true,
     categoryColor: String?=null, symbol: String?=null, compact: Boolean=false, editing: Boolean=false,
     onLongClick: (() -> Unit)?=null,content: @Composable ColumnScope.() -> Unit) {
     val category=categoryColor?.let {Color(android.graphics.Color.parseColor(it))}
@@ -44,7 +44,7 @@ import androidx.compose.ui.unit.*
         override val longPressTimeoutMillis: Long=WORKSPACE_NOTE_HOLD_MS
     }}
     CompositionLocalProvider(LocalViewConfiguration provides if(longAction!=null) noteConfiguration else original) {
-    val interaction=if(longAction!=null) Modifier.combinedClickable(enabled=enabled,role=Role.Button,
+    val interaction=if(onClick==null) Modifier else if(longAction!=null) Modifier.combinedClickable(enabled=enabled,role=Role.Button,
         onLongClickLabel="Внутренняя заметка",onLongClick=longAction,onClick=onClick)
         else Modifier.clickable(enabled=enabled,role=Role.Button,onClick=onClick)
     Surface(shape=RoundedCornerShape(if(compact) 14.dp else 16.dp),

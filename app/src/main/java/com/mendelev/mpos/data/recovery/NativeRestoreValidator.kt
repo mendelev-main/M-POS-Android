@@ -111,7 +111,8 @@ internal object NativeRestoreValidator {
         c.draft()?.let {strict(it.payload);com.mendelev.mpos.feature.products.ProductDraft.parse(it.payload)}
         val docs=db.workspace().documents().associateBy {it.id}
         val validationSource=knownSource ?: WebSourceDocuments.decode(docs.mapValues {it.value.payload})?.withoutPhotoPayloads()
-        val known=setOf(ManagementContactsCodec.KEY,"current","layout","home","orders","checkout","split-progress",SettingsCodec.KEY,EmployeeCodec.KEY,SupplierCodec.KEY,PurchaseDraftCodec.KEY,PurchaseOrderCodec.KEY,ReceivingCodec.KEY,PostedReceivingCodec.KEY,InventoryCodec.KEY,ShiftCashCodec.KEY,WebSettingsMapping.DEVICE,WebSettingsMapping.COMPANY)
+        // Older backups may contain inert documents from the removed print menu.
+        val known=setOf("offline-menu:layout","offline-menu:versions",ManagementContactsCodec.KEY,"current","layout","home","orders","checkout","split-progress",SettingsCodec.KEY,EmployeeCodec.KEY,SupplierCodec.KEY,PurchaseDraftCodec.KEY,PurchaseOrderCodec.KEY,ReceivingCodec.KEY,PostedReceivingCodec.KEY,InventoryCodec.KEY,ShiftCashCodec.KEY,WebSettingsMapping.DEVICE,WebSettingsMapping.COMPANY)
         WebLegacyHistoryDocuments.decode(docs.mapValues {it.value.payload})
         WebImportedPaymentDocuments.decode(docs.mapValues {it.value.payload})
         // Evidence alone is insufficient: require original source, cash baseline and an active or completed native adoption.

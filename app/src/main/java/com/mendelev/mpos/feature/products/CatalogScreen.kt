@@ -91,6 +91,7 @@ import java.util.UUID
     }
     MposTopNotice(notice?.takeUnless {state.error})
     }
+    val siteEnabled = LocalMposTopNavigation.current?.siteEnabled != false
     fun openCategory(c: CategoryEntity?) {
         categoryMenu=state.categoryChannels[c?.id]?.menu ?: true;categoryOrder=state.categoryChannels[c?.id]?.order ?: true
         categoryId=c?.id ?: UUID.randomUUID().toString();categoryRevision=c?.revision;categoryName=c?.name.orEmpty();categoryColor=c?.color ?: CategoryAppearance.DEFAULT_COLOR;categorySymbol=c?.symbol.orEmpty();categoryCommand=UUID.randomUUID().toString();model.dismissMessage()
@@ -107,7 +108,7 @@ import java.util.UUID
             MposColorPicker(CategoryAppearance.palette,categoryColor,{
                 categoryColor=it;categoryCommand=UUID.randomUUID().toString();model.dismissMessage()
             },enabled=!state.busy && administration.active)
-            listOf("Онлайн меню" to "Показывать категорию в меню для просмотра.","Онлайн заказ" to "Разрешить товары категории для онлайн-заказа.").forEach {(title,note)->
+            if(LocalMposTopNavigation.current?.siteEnabled != false) listOf("Онлайн меню" to "Показывать категорию в меню для просмотра.","Онлайн заказ" to "Разрешить товары категории для онлайн-заказа.").forEach {(title,note)->
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                     Column(Modifier.weight(1f)) {Text(title,fontWeight=FontWeight.Bold);Text(note,style=MaterialTheme.typography.bodySmall)}
                     val menu=title=="Онлайн меню"
@@ -116,7 +117,7 @@ import java.util.UUID
             }
             if(categoryRevision!=null) Text("При переименовании категория изменится у всех товаров, которые к ней относятся.",style=MaterialTheme.typography.bodySmall)
         }
-        MposWebActions({categoryId=null;model.dismissMessage()},"Сохранить",{model.categorySave(categoryId!!,categoryRevision,categoryName,categoryCommand,categoryColor,categorySymbol,CategoryChannels(categoryMenu,categoryOrder)) {categoryId=null}},!state.busy,tag="categorySave")
+        MposWebActions({categoryId=null;model.dismissMessage()},"Сохранить",{model.categorySave(categoryId!!,categoryRevision,categoryName,categoryCommand,categoryColor,categorySymbol,CategoryChannels(categoryMenu,categoryOrder).takeUnless { !siteEnabled }) {categoryId=null}},!state.busy,tag="categorySave")
         if(categoryRevision!=null) TextButton({deleteCategory=true},enabled=!state.busy,modifier=Modifier.testTag("categoryEditorDelete")) {Text("Удалить категорию",color=MaterialTheme.colorScheme.error)}
     }
     if(administration.active && confirmDiscard) MposWebModal("Сохранить изменения?", { confirmDiscard=false }) {

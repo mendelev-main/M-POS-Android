@@ -1,6 +1,8 @@
 package com.mendelev.mpos.feature.report
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.font.FontWeight
@@ -46,7 +48,6 @@ fun reportMoney(minor: BigInteger)=reportNumber(minor)+" BYN"
     val dark=isMposDarkTheme()
     var sharing by remember {mutableStateOf(false)}
     var exportJob by remember {mutableStateOf<Job?>(null)}
-    var profitChart by rememberSaveable {mutableStateOf(false)}
     var periodDialog by rememberSaveable(admin.generation) {mutableStateOf(false)}
     var from by rememberSaveable(admin.generation) {mutableStateOf("")}
     var through by rememberSaveable(admin.generation) {mutableStateOf("")}
@@ -59,7 +60,7 @@ fun reportMoney(minor: BigInteger)=reportNumber(minor)+" BYN"
         val session=Administration.session;val authorization=session.state.value
         if(!authorization.active) return
         sharing=true
-        val options=AnalyticsPdf.Options(dark,width,profitChart)
+        val options=AnalyticsPdf.Options(dark,width)
         exportJob=scope.launch {
             var file: File?=null;var launched=false
             try {
@@ -92,9 +93,9 @@ fun reportMoney(minor: BigInteger)=reportNumber(minor)+" BYN"
             val exportWidth=maxWidth.value.toInt()
             LazyColumn(Modifier.fillMaxSize().testTag("reportScroll"),contentPadding=PaddingValues(24.dp),verticalArrangement=Arrangement.spacedBy(20.dp)) {
                 item {
-                    FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalArrangement=Arrangement.spacedBy(12.dp),itemVerticalAlignment=Alignment.CenterVertically) {
                         Text("Учёт и аналитика",fontSize=25.sp,fontWeight=FontWeight.ExtraBold)
-                        FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
                             val format=DateTimeFormatter.ofPattern("dd.MM.yyyy")
                             val dateLabel=runCatching {"${LocalDate.parse(ui.from).format(format)} — ${LocalDate.parse(ui.through).format(format)}"}.getOrDefault("Выбрать период")
                             val today=LocalDate.now(java.time.ZoneId.of(ui.zone))
@@ -129,7 +130,7 @@ fun reportMoney(minor: BigInteger)=reportNumber(minor)+" BYN"
                     MposButton("Повторить чтение",{model.refresh()},Modifier.testTag("reportRetry"))
                 } else if(report!=null) {
                     item { AnalyticsSummary(report,effectiveWidth>=900) }
-                    item { AnalyticsPanorama(report,effectiveWidth>=900,profitChart,{profitChart=it}) }
+                    item { AnalyticsPanorama(report,effectiveWidth>=900) }
                     item {
                         if(report.saleCount==0L && report.refundCount==0L) Text("За выбранный период продаж и возвратов нет",Modifier.testTag("reportEmpty"))
                     }
@@ -138,6 +139,7 @@ fun reportMoney(minor: BigInteger)=reportNumber(minor)+" BYN"
                     val details=report.details
                     if(details==null) item {Text("Историческая детализация недоступна")}
                     else {
+                        item { AnalyticsOperatingProfit(report) }
                         item { AnalyticsTables(report) }
 
                     }
@@ -161,10 +163,10 @@ fun reportMoney(minor: BigInteger)=reportNumber(minor)+" BYN"
 
 @Composable private fun ReportPeriodButton(label: String,active: Boolean,enabled: Boolean,onClick: ()->Unit,modifier: Modifier=Modifier) {
     val c=MaterialTheme.colorScheme
-    Surface(onClick=onClick,enabled=enabled,modifier=modifier.heightIn(min=40.dp).semantics {selected=active},
+    Surface(onClick=onClick,enabled=enabled,modifier=modifier.height(40.dp).semantics {selected=active},
         shape=RoundedCornerShape(11.dp),color=if(active) c.primaryContainer else c.surface,
         contentColor=if(active) c.primary else c.onSurface,
         border=androidx.compose.foundation.BorderStroke(1.dp,if(active) c.primary else c.outline)) {
-        Box(Modifier.padding(horizontal=13.dp,vertical=9.dp),contentAlignment=Alignment.Center) {Text(label,fontSize=13.sp,fontWeight=if(active) FontWeight.Bold else FontWeight.Medium)}
+        Box(Modifier.padding(horizontal=13.dp),contentAlignment=Alignment.Center) {Text(label,maxLines=1,fontSize=13.sp,fontWeight=if(active) FontWeight.Bold else FontWeight.Medium)}
     }
 }

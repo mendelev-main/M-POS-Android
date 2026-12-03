@@ -1,6 +1,7 @@
 package com.mendelev.mpos.backend
 
 import android.content.Context
+import androidx.room.withTransaction
 import com.mendelev.mpos.data.local.*
 import com.mendelev.mpos.data.recovery.AppDataset
 import com.mendelev.mpos.telegram.TelegramKeystoreCipher
@@ -30,8 +31,49 @@ class BackendRuntime private constructor(private val context: Context) {
     private val deliverySchedules=BackendDeliverySchedules()
     private val publication=BackendPublication(context,availabilityStarted={deliverySchedules.forSettings(it).availability.begin()})
     private val settings=BackendAccess(context,0).store
+    private val site = SiteConnection.get(context)
+    val siteEnabled = site.enabled
+
+    suspend fun setSiteEnabled(enabled: Boolean, generation: Long) = withContext(Dispatchers.IO) {
+        operation.withLock {
+            val access = BackendAccess(context, generation)
+            access.requireSession()
+            check(AppDataset.runtime.blocking.value == null) { "Дождитесь завершения восстановления" }
+            val configuration = settings.read()
+            if (enabled) {
+                configuration.validated()
+                check(configuration.datasetId == AppDataset.paths(context).id) {
+                    "Сохраните подключение для текущих данных планшета"
+                }
+            } else if (site.enabled.value) {
+                val db = CatalogDatabase.get(context)
+                db.withTransaction {
+                    val pending = OnlineOrderRepository(db).activeRecords(configuration.target())
+                        .firstOrNull { it.dataset == configuration.datasetId && siteOrderBlocksDisconnect(it) }
+                    check(pending == null) { "Завершите или отмените онлайн-заказ № ${pending?.let { it.externalId.ifBlank { it.orderId } }}" }
+                    val documents = db.workspace().workspaceDocuments()
+                    val current = documents.firstOrNull { it.id == "current" }?.let { WorkspaceCodec.cart(it.payload) }
+                    check(current?.loyalty == null) { "Завершите текущий чек с клиентом или уберите клиента" }
+                    val parked = documents.filter { it.id.startsWith("parked:") }
+                        .map { WorkspaceCodec.parked(it.id, it.revision, it.payload) }
+                        .firstOrNull { it.cart.loyalty != null }
+                    check(parked == null) { "Завершите отложенный чек с клиентом «${parked?.cart?.details?.label}» или уберите клиента" }
+                }
+            }
+            access.requireSession()
+            site.save(enabled)
+            if (!enabled) {
+                connectionState.value = null
+                synchronized(projection) { inboxState.value = emptyList(); recordState.value = emptyList() }
+                demandState.value = false
+                statusState.value = "Сайт отключён на этом планшете"
+            }
+        }
+    }
+
     private fun usable(s: BackendSettings)=s.url.isNotBlank() && s.datasetId==AppDataset.paths(context).id && AppDataset.runtime.blocking.value==null
     private fun current(expected: BackendSettings): BackendSettings {
+        site.requireEnabled()
         check(expected.url.isNotBlank()) {"Сначала сохраните подключение в настройках backend"}
         check(usable(expected)) {"После восстановления копии сохраните подключение заново"}
         return settings.read().also {check(it==expected) {"Подключение изменилось; действие остановлено"}}
@@ -43,10 +85,10 @@ class BackendRuntime private constructor(private val context: Context) {
     }
     /** Called from repeatOnLifecycle(STARTED); leaving the foreground cancels SSE and retries. */
     suspend fun foreground(): Unit=withContext(Dispatchers.IO) {
-        backendConfigurations(settings.refreshState(),AppDataset.runtime.blocking.map {it!=null},AppDataset.paths(context).id).collectLatest {s->
+        backendConfigurations(settings.refreshState(),AppDataset.runtime.blocking.map { it != null },AppDataset.paths(context).id,site.enabled).collectLatest {s->
             connectionState.value=s?.let {it.target()+":"+it.datasetId}
             synchronized(projection) {inboxState.value=emptyList();recordState.value=emptyList()}
-            if(s==null) {statusState.value="Backend не настроен или временно недоступен";return@collectLatest}
+            if(s==null) {statusState.value=if(site.enabled.value) "Backend не настроен или временно недоступен" else "Сайт отключён на этом планшете";return@collectLatest}
             coroutineScope {
                 val inventory=MutableStateFlow<String?>(null)
                 if(s.receiveOrders) {

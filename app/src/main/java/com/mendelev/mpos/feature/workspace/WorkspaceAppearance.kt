@@ -1,6 +1,7 @@
 package com.mendelev.mpos.feature.workspace
 
 import com.mendelev.mpos.core.ui.isMposDarkTheme
+import com.mendelev.mpos.core.ui.LocalMposTopNavigation
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -79,25 +80,15 @@ internal enum class PosTone { Neutral, Info, Zone, Primary, Warning, Demand }
 }
 
 @Composable internal fun WorkspaceToolbar(title: String,back: Boolean,editing: Boolean,pending: Boolean,parked: Int,
-    onBack: ()->Unit,onEdit: ()->Unit,onParked: ()->Unit,onSoon: (String)->Unit,onLayoutAction: (String)->Unit={},overloaded: Boolean=false) {
-    var menu by remember {mutableStateOf(false)}
-    LaunchedEffect(editing) {if(!editing) menu=false}
+    onBack: ()->Unit,onEdit: ()->Unit,onParked: ()->Unit,onSoon: (String)->Unit,overloaded: Boolean=false) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
     Row(Modifier.horizontalScroll(rememberScrollState()).widthIn(min=maxWidth).testTag("workspaceToolbar"),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
         val size=Modifier.height(48.dp)
         if(back) PosAction("Назад",onBack,size.testTag("workspaceBack"),!pending,PosTone.Info,retainingAppearance=pending)
         PosAction(title,{},size.testTag("workspaceZone"),tone=PosTone.Zone)
         Spacer(Modifier.weight(1f))
-        PosAction(if(overloaded) "Повышенная загрузка" else "Обычная загрузка",{onSoon("Управление загрузкой сайта")},size.testTag("workspaceDemand"),!pending && !editing,PosTone.Demand,retainingAppearance=pending && !editing)
+        if(LocalMposTopNavigation.current?.siteEnabled != false) PosAction(if(overloaded) "Повышенная загрузка" else "Обычная загрузка",{onSoon("Управление загрузкой сайта")},size.testTag("workspaceDemand"),!pending && !editing,PosTone.Demand,retainingAppearance=pending && !editing)
         PosAction(if(editing) "Готово" else "Раскладка",onEdit,size.testTag("workspaceEdit"),!pending,PosTone.Info,retainingAppearance=pending)
-        if(editing) Box {
-            PosAction("⋯",{menu=true},size.testTag("workspaceLayoutMenu"),!pending,PosTone.Info)
-            DropdownMenu(menu,{menu=false}) {
-                listOf("add" to "Добавить на рабочую зону","folder" to "Создать папку","categories" to "Открыть категорию","reset" to "Сбросить раскладку").forEach {(action,label)->
-                    DropdownMenuItem(text={Text(label)},onClick={menu=false;onLayoutAction(action)},enabled=!pending,modifier=Modifier.testTag("layoutMenu:$action"))
-                }
-            }
-        }
         Surface(onClick=onParked,enabled=!pending && !editing,modifier=size.testTag("workspaceParked"),shape=RoundedCornerShape(16.dp),color=if(isMposDarkTheme()) Color(0xFF26334A) else Color(0xFFE8F0FF)) {
             Row(Modifier.padding(horizontal=15.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 Text("Отложенные",style=MaterialTheme.typography.labelLarge)

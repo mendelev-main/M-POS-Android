@@ -12,17 +12,34 @@ object WorkspaceCodec {
     }
     private fun <T> JSONArray.list(block: (JSONObject)->T): List<T> = (0 until length()).map { block(getJSONObject(it)) }
     private fun objects(values: List<JSONObject>)=JSONArray().also { a -> values.forEach(a::put) }
-    fun home(value: HomeLayout): String=JSONObject().put("version",1).put("customized",value.customized).put("tiles",objects(value.tiles.map {
-        JSONObject().put("type",it.type).put("id",it.id).put("slot",it.slot)
-    })).toString()
-    fun home(raw: String): HomeLayout=root(raw).let {j->HomeEngine.validate(HomeLayout(j.getBoolean("customized"),j.getJSONArray("tiles").list {
-        HomeTile(it.getString("type"),it.getString("id"),it.getInt("slot"))
-    }))}
+    private fun homeTile(tile: HomeTile) = JSONObject().put("type",tile.type).put("id",tile.id).put("slot",tile.slot)
+    private fun homeTile(json: JSONObject) = HomeTile(json.getString("type"),json.getString("id"),json.getInt("slot"))
+    fun home(value: HomeLayout): String {
+        HomeEngine.validate(value)
+        return JSONObject().put("version",if(value.folders.isEmpty()) 1 else 2).put("customized",value.customized)
+            .put("tiles",objects(value.tiles.map(::homeTile))).apply {
+                if (value.folders.isNotEmpty()) put("folders",objects(value.folders.map {
+                    JSONObject().put("id",it.id).put("name",it.name).put("tiles",objects(it.tiles.map(::homeTile)))
+                }))
+            }.toString()
+    }
+    fun home(raw: String): HomeLayout = root(raw,setOf(1,2)).let { j ->
+        val folders = if (j.getInt("version") == 2) j.getJSONArray("folders").list {
+            HomeFolder(it.getString("id"),it.getString("name"),it.getJSONArray("tiles").list(::homeTile))
+        } else emptyList()
+        HomeEngine.validate(HomeLayout(j.getBoolean("customized"),j.getJSONArray("tiles").list(::homeTile),folders))
+    }
     fun layout(items: List<LayoutItem>): String {
-        val styled=items.any {it.appearance!=FolderAppearance()}
-        return JSONObject().put("version",if(styled)2 else 1).put("items",objects(items.map {
+        LayoutEngine.validatePositions(items)
+        val version = when {
+            items.any { it.slot != null } -> 3
+            items.any { it.appearance != FolderAppearance() } -> 2
+            else -> 1
+        }
+        return JSONObject().put("version",version).put("items",objects(items.map {
             require(it.type=="folder" || it.appearance==FolderAppearance())
             JSONObject().put("type",it.type).put("id",it.id).put("categoryId",it.categoryId).put("folderId",it.folderId).put("name",it.name).apply {
+                it.slot?.let { slot -> put("slot", slot) }
                 if(it.appearance!=FolderAppearance()) {
                     val a=it.appearance.validated()
                     put("appearance",JSONObject().put("color",a.color).put("symbol",a.symbol).put("columns",a.columns).put("tileHeight",a.tileHeight))
@@ -31,16 +48,20 @@ object WorkspaceCodec {
         })).toString()
     }
     fun layout(raw: String): List<LayoutItem> {
-        val j=root(raw,setOf(1,2))
+        val j=root(raw,setOf(1,2,3))
         return j.getJSONArray("items").list {
             val appearance=if(it.has("appearance")) {
-                require(j.getInt("version")==2 && it.getString("type")=="folder")
+                require(j.getInt("version")>=2 && it.getString("type")=="folder")
                 val a=it.getJSONObject("appearance")
                 require(a.get("columns") is Int && a.get("tileHeight") is Int)
                 FolderAppearance(a.getString("color"),a.getString("symbol"),a.getInt("columns"),a.getInt("tileHeight")).also {v->require(v.validated()==v)}
             } else FolderAppearance()
-            LayoutItem(it.getString("type"),it.getString("id"),it.getString("categoryId"),it.getString("folderId"),it.getString("name"),appearance)
-        }
+            val slot = if (it.has("slot")) {
+                require(j.getInt("version") == 3 && it.get("slot") is Int)
+                it.getInt("slot")
+            } else null
+            LayoutItem(it.getString("type"),it.getString("id"),it.getString("categoryId"),it.getString("folderId"),it.getString("name"),appearance,slot)
+        }.also(LayoutEngine::validatePositions)
     }
     fun cartVersion(raw: String)=root(raw,setOf(1,2,3)).getInt("version")
     fun cart(cart: CurrentCart): String=JSONObject().put("version",3).put("sessionId",cart.sessionId).put("createdAt",cart.createdAt)
