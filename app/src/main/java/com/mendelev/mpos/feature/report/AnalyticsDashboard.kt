@@ -358,7 +358,7 @@ private fun ExpenseTile(card: ExpenseCard,modifier: Modifier) {
                         }
                     }
                 }
-            } else card.lines.forEach {Text(it,fontSize=12.sp,color=colors.onSurfaceVariant)}
+            } else if(!card.staff) card.lines.forEach {Text(it,fontSize=12.sp,color=colors.onSurfaceVariant)}
         }
     }
 }

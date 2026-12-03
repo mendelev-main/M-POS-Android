@@ -22,11 +22,11 @@ import com.mendelev.mpos.domain.workspace.CurrentCart
 
 /** Customer actions and entitlements are unchanged; shared modern profile appearance. */
 @Composable internal fun CustomerProfileWindow(profile: LoyaltySelection,cart: CurrentCart,loading: Boolean,busy: Boolean,error: String?,
-    onClose: ()->Unit,onChange: ()->Unit,onDone: ()->Unit,onRemove: ()->Unit,onRetry: ()->Unit,onEnroll: ()->Unit,
+    onClose: ()->Unit,notice: TransientNotice?=null,onChange: ()->Unit,onDone: ()->Unit,onRemove: ()->Unit,onRetry: ()->Unit,onEnroll: ()->Unit,
     onGift: (String,Boolean)->Unit,onTelegram: ()->Unit) {
     val locked=busy || loading
     val telegram=Regex("[A-Za-z][A-Za-z0-9_]{3,31}").matches(profile.customer.username.removePrefix("@"))
-    MposDialog("",onClose,closable=!locked,maxWidth=720.dp,contentPadding=24.dp,spacing=18.dp,header={
+    MposDialog("",onClose,closable=!locked,maxWidth=720.dp,contentPadding=24.dp,spacing=18.dp,notice=notice,header={
         Box(Modifier.weight(1f).padding(end=12.dp)) {CustomerIdentityHeading(profile.customer)}
         MposCloseButton(onClose,!locked,Modifier.align(Alignment.Top))
     }) {

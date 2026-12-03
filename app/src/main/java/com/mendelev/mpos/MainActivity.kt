@@ -128,6 +128,8 @@ fun FoundationScreen(fixtureUrl: String? = null) {
     com.mendelev.mpos.core.ui.MposTheme {
         CompositionLocalProvider(LocalMposTopNavigation provides navigation) {
             Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                val printFeedback by com.mendelev.mpos.print.PrintRuntime.get(context).notices.collectAsStateWithLifecycle()
+                androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
                 when (route) {
                     "settings","settingsAdmin","settingsUpdates" -> {
                         androidx.compose.runtime.key(route,navigationRequest) {
@@ -245,6 +247,8 @@ fun FoundationScreen(fixtureUrl: String? = null) {
                         })
                         com.mendelev.mpos.feature.products.CatalogScreen(model, { route = "settings" }, { route = "gallery" }, { route = "workspace" }, {route="shift"})
                     }
+                }
+                MposTopNotice(printFeedback)
                 }
             }
         }

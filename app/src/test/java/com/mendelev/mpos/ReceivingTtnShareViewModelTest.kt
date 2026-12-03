@@ -46,7 +46,7 @@ class ReceivingTtnShareViewModelTest {
             withContext(main) {m.prepare(target);m.submit();m.submit();assertNull(m.state.value.target);assertTrue(m.state.value.sending);m.dismiss()}
             entered.await();assertEquals(1,requests.size)
             release.complete(Unit);withTimeout(5000) {m.state.first {!it.sending}}
-            withContext(main) {assertEquals("ТТН отправлена",m.notices.value);m.prepare(target);m.submit()}
+            withContext(main) {assertEquals(com.mendelev.mpos.core.ui.TransientNotice("ТТН отправлена",false),m.notices.value);m.prepare(target);m.submit()}
             withTimeout(5000) {m.state.first {!it.sending}}
             assertEquals(2,requests.size);assertNotEquals(requests[0],requests[1])
         } finally {release.complete(Unit);withContext(main) {store.clear()};Dispatchers.resetMain();main.close()}

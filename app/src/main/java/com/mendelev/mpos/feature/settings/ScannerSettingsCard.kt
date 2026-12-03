@@ -25,7 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@Composable internal fun ScannerSettingsCard(modifier: Modifier, generation: Long) {
+@Composable internal fun ScannerSettingsCard(modifier: Modifier, generation: Long,feedback: (String,Boolean)->Unit) {
     val context = LocalContext.current
     val scanner = remember(context) { ScannerInput.get(context) }
     val scope = rememberCoroutineScope()
@@ -57,7 +57,7 @@ import kotlinx.coroutines.withContext
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        if (enrolling) status = e.message ?: "Не удалось проверить ценник"
+                        if (enrolling) feedback(e.message ?: "Не удалось проверить ценник",true)
                     } finally {
                         testing = false
                     }
@@ -94,7 +94,8 @@ import kotlinx.coroutines.withContext
                         devices = scanner.devices()
                         enrolling = false
                         candidate = null
-                        status = "Сканер добавлен"
+                        status = ""
+                        feedback("Сканер добавлен",false)
                     }
                 }, Modifier.weight(1f), enabled = candidate != null && !testing)
             }
@@ -105,6 +106,7 @@ import kotlinx.coroutines.withContext
                     scanner.save(null, remove = device)
                     devices = scanner.devices()
                     selected = null
+                    feedback("Сканер удалён",false)
                 }
             }, style = ActionStyle.Outline)
         }

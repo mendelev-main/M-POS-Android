@@ -44,6 +44,8 @@ class PrintRuntime private constructor(private val context: Context) {
     private val dispatcher=PrintDispatcher(claims,LanPrintTransport())
     private val mutable=MutableStateFlow<String?>(null)
     val status=mutable.asStateFlow()
+    private val feedback=com.mendelev.mpos.core.ui.TransientMessages(CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate))
+    val notices=feedback.state
     private val pending=MutableStateFlow(0)
     val pendingJobs=pending.asStateFlow()
     fun clearStatus() {mutable.value=null}
@@ -66,11 +68,11 @@ class PrintRuntime private constructor(private val context: Context) {
                 val prepared=prepare(document)
                 val result=dispatcher.dispatch(key,config.ip) {ReceiptRenderer.encode(prepared,config)}
                 mutable.value=if(result.duplicate) previousStatus else "${config.name}: ${result.message}"
-                if(feedback && !result.duplicate) notifyUser("${config.name}: ${result.message}")
+                if(feedback && !result.duplicate) notifyUser("${config.name}: ${result.message}",isError=!result.sent)
             }
         } catch(_:CancellationException) {throw CancellationException()} catch(e:Exception) {mutable.value=e.message ?: "Не удалось подготовить печать";if(feedback) notifyUser(mutable.value!!)} finally {pending.update {it-1}}}
     }
-    fun printPriceLabel(productId: String, revision: Long, printerId: String, feedback: (String) -> Unit) {
+    fun printPriceLabel(productId: String, revision: Long, printerId: String, feedback: (String,Boolean) -> Unit) {
         pending.update { it + 1 }
         scope.launch {
             try {
@@ -93,12 +95,12 @@ class PrintRuntime private constructor(private val context: Context) {
                     }
                 }
                 withContext(Dispatchers.Main) {
-                    feedback(if (result.sent) "Ценник отправлен на ${printer.name}" else result.message)
+                    feedback(if (result.sent) "Ценник отправлен на ${printer.name}" else result.message,!result.sent)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                withContext(Dispatchers.Main) { feedback(e.message ?: "Не удалось напечатать ценник") }
+                withContext(Dispatchers.Main) { feedback(e.message ?: "Не удалось напечатать ценник",true) }
             } finally {
                 pending.update { it - 1 }
             }
@@ -137,10 +139,8 @@ class PrintRuntime private constructor(private val context: Context) {
             } catch(e:Exception) {notifyUser(e.message ?: "Не удалось подготовить печать")}
         }
     }
-    private fun notifyUser(message: String) {
-        android.os.Handler(android.os.Looper.getMainLooper()).post {
-            android.widget.Toast.makeText(context,message,android.widget.Toast.LENGTH_SHORT).show()
-        }
+    internal fun notifyUser(message: String,isError: Boolean=true) {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {feedback.show(message,isError)}
     }
     fun manual(document: PrintDocument,p: PrinterConfiguration) {
         if(pending.value>0) return

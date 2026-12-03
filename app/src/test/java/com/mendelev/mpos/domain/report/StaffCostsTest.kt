@@ -74,4 +74,16 @@ class StaffCostsTest {
         assertEquals((-100).toBigInteger(),staffEfficiency(0.toBigInteger(),100.toBigInteger()))
         assertEquals(null,staffEfficiency(100.toBigInteger(),0.toBigInteger()))
     }
+
+    @Test fun firstRateAssignedDuringAnOpenShiftIsAccruedWithoutSales() {
+        val opened = shift("open","cashier","2026-11-10T09:00:00Z")
+        val assignedAt = time("2026-11-10T12:00:00Z")
+        val pay = EmployeePay(8000,EmployeePayPeriod.SHIFT)
+        val staff = listOf(employee("cashier",EmployeePayChange(assignedAt,pay)))
+        assertTrue(StaffCosts.build(period,assignedAt-1,staff,listOf(opened)).isEmpty())
+        assertEquals(8000L,StaffCosts.build(period,assignedAt,staff,listOf(opened)).single().total.toLong())
+        assertEquals(8000L,StaffCosts.build(period,assignedAt,staff,listOf(opened),"open").single().total.toLong())
+        val closedBeforeAssignment=opened.copy(closedAt=assignedAt-1)
+        assertTrue(StaffCosts.build(period,assignedAt,staff,listOf(closedBeforeAssignment)).isEmpty())
+    }
 }

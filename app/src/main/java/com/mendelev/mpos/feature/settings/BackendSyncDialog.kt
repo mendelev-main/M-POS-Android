@@ -17,13 +17,16 @@ import kotlinx.coroutines.*
     val scope=rememberCoroutineScope()
     var preview by remember {mutableStateOf<Pair<BackendSettings,MenuPublication>?>(null)}
     var busy by remember {mutableStateOf(true)}
-    var result by remember {mutableStateOf<String?>(null)}
+    var published by remember {mutableStateOf(false)}
+    var previewError by remember {mutableStateOf<String?>(null)}
+    val feedback=remember(scope) {TransientMessages(scope)}
+    val notice by feedback.state.collectAsState()
     val status by runtime.status.collectAsState()
-    LaunchedEffect(Unit) {try {preview=runtime.preview(generation)} catch(e:Exception) {result=if(e is IllegalStateException || e is IllegalArgumentException) e.message else "Не удалось подготовить каталог"} finally {busy=false}}
-    MposDialog("Публикация каталога",onClose,closable=!busy,maxWidth=640.dp) {
+    LaunchedEffect(Unit) {try {preview=runtime.preview(generation)} catch(e:CancellationException) {throw e} catch(e:Exception) {previewError=if(e is IllegalStateException || e is IllegalArgumentException) e.message else "Не удалось подготовить каталог"} finally {busy=false}}
+    MposDialog("Публикация каталога",onClose,closable=!busy,maxWidth=640.dp,notice=notice) {
         if(busy) {LinearProgressIndicator(Modifier.fillMaxWidth());Text(if(preview==null) "Подготавливаем каталог…" else status)}
-        result?.let {Text(it)}
-        if(result==null) preview?.let {(s,p)->
+        previewError?.let {MposNotice(it,true)}
+        if(!published) preview?.let {(s,p)->
             Text(s.url,style=MaterialTheme.typography.titleMedium)
             Text("Категорий: ${p.categories} · Товаров: ${p.products} · Фото: ${p.photos.size}",Modifier.padding(top=12.dp))
             if(p.products==0) Text("Каталог пуст: публикация скроет все товары сайта.",color=MaterialTheme.colorScheme.error)
@@ -34,9 +37,18 @@ import kotlinx.coroutines.*
         }
         Row(Modifier.fillMaxWidth().padding(top=20.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
             MposButton("Закрыть",onClose,Modifier.weight(1f),enabled=!busy,style=ActionStyle.Outline)
-            if(result==null && preview!=null) MposButton("Опубликовать",{
+            if(!published && preview!=null) MposButton("Опубликовать",{
                 val (s,p)=preview!!;busy=true
-                scope.launch {try {result=runtime.publish(s,p,generation);onResult(result!!)} finally {busy=false}}
+                scope.launch {
+                    try {
+                        runtime.publish(s,p,generation).fold(onSuccess={
+                            published=true;feedback.show("Каталог опубликован");onResult("Каталог опубликован")
+                        },onFailure={
+                            feedback.show("Публикация не завершена",isError=true)
+                            previewError=it.message
+                        })
+                    } finally {busy=false}
+                }
             },Modifier.weight(1f),enabled=!busy)
         }
     }

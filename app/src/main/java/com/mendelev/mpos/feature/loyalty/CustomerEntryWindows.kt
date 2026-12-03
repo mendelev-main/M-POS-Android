@@ -28,8 +28,8 @@ import com.mendelev.mpos.core.ui.*
 import com.mendelev.mpos.domain.loyalty.*
 
 @Composable internal fun CustomerPickerWindow(query: String,rows: List<LoyaltyCustomer>,searching: Boolean,busy: Boolean,error: String?,
-    onQuery: (String)->Unit,onSelect: (LoyaltyCustomer)->Unit,onCreate: ()->Unit,onClose: ()->Unit,onScan: ()->Unit={}) {
-    MposDialog("",onClose,closable=!busy,maxWidth=560.dp,header={
+    onQuery: (String)->Unit,onSelect: (LoyaltyCustomer)->Unit,onCreate: ()->Unit,onClose: ()->Unit,onScan: ()->Unit={},notice: TransientNotice?=null) {
+    MposDialog("",onClose,closable=!busy,maxWidth=560.dp,notice=notice,header={
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
             Box(Modifier.size(44.dp)) {MposCloseButton(onClose,!busy)}
             Text("Клиент заказа",Modifier.weight(1f),fontSize=18.sp,fontWeight=FontWeight.ExtraBold,textAlign=TextAlign.Center)
@@ -71,8 +71,8 @@ import com.mendelev.mpos.domain.loyalty.*
 }
 
 @Composable internal fun CustomerCreateWindow(name: String,phone: String,enroll: Boolean,busy: Boolean,error: String?,
-    identityLocked: Boolean=false,onName: (String)->Unit,onPhone: (String)->Unit,onEnroll: (Boolean)->Unit,onBack: ()->Unit,onClose: ()->Unit,onCreate: ()->Unit) {
-    MposDialog("Новый клиент",onClose,closable=!busy,maxWidth=460.dp) {
+    identityLocked: Boolean=false,onName: (String)->Unit,onPhone: (String)->Unit,onEnroll: (Boolean)->Unit,onBack: ()->Unit,onClose: ()->Unit,notice: TransientNotice?=null,onCreate: ()->Unit) {
+    MposDialog("Новый клиент",onClose,closable=!busy,maxWidth=460.dp,notice=notice) {
         Column(Modifier.weight(1f,fill=false).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(16.dp)) {
             CustomerPhoneField(name,onName,"Имя","","","customerName",!busy && !identityLocked,false)
             CustomerPhoneField(phone,onPhone,"Телефон","+375","29 123 45 67","customerPhone",!busy && !identityLocked,false)

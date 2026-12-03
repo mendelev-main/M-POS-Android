@@ -31,30 +31,34 @@ import com.mendelev.mpos.domain.catalog.CatalogRules
     LaunchedEffect(model,administration.generation) {model.refresh()}
     val close={if(form?.discarding==true) model.change {it.copy(discarding=false)} else if(form?.deleting==true) model.change {it.copy(deleting=false)} else model.dismiss()}
     BackHandler {if(!locked) {if(form!=null) close() else onBack()}}
-    if(!embedded) Column(Modifier.fillMaxSize().safeDrawingPadding().semantics {testTagsAsResourceId=true}) {
-        MposAppBar("Поставщики",navigationEnabled=!locked && form==null) {}
-        Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-            Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                MposButton("Настройки",onBack,enabled=!locked,style=ActionStyle.Secondary)
-                Text("Поставщики",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
-                MposButton("Новый поставщик",{model.edit()},enabled=!locked && !ui.blocked && ui.canEdit,modifier=Modifier.testTag("supplierNew"))
-            }
-            if(ui.message!=null && form==null) MposNotice(ui.message!!,ui.blocked)
-            if(ui.unresolved!=null && form==null) MposButton("Проверить результат",model::retry,enabled=!ui.pending,modifier=Modifier.testTag("supplierRetry"))
-            if(ui.blocked && ui.unresolved==null) MposButton("Повторить чтение",model::refresh,enabled=!ui.pending)
-            if(ui.pending) LinearProgressIndicator(Modifier.fillMaxWidth())
-            LazyColumn(Modifier.weight(1f).testTag("supplierList"),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                items(ui.snapshot?.suppliers.orEmpty(),key={it.id}) {s->
-                    Surface(onClick={model.edit(s.id)},enabled=!locked && !ui.blocked && ui.canEdit,shape=MaterialTheme.shapes.large,modifier=Modifier.fillMaxWidth().testTag("supplier:${s.id}")) {
-                        Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                            Text(s.name,style=MaterialTheme.typography.titleMedium)
-                            Text("Товаров: ${s.productIds.size}",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    val notice by model.notices.collectAsStateWithLifecycle()
+    if(!embedded) Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding().semantics {testTagsAsResourceId=true}) {
+            MposAppBar("Поставщики",navigationEnabled=!locked && form==null) {}
+            Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                    MposButton("Настройки",onBack,enabled=!locked,style=ActionStyle.Secondary)
+                    Text("Поставщики",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
+                    MposButton("Новый поставщик",{model.edit()},enabled=!locked && !ui.blocked && ui.canEdit,modifier=Modifier.testTag("supplierNew"))
+                }
+                if(ui.message!=null && form==null) MposNotice(ui.message!!,ui.blocked)
+                if(ui.unresolved!=null && form==null) MposButton("Проверить результат",model::retry,enabled=!ui.pending,modifier=Modifier.testTag("supplierRetry"))
+                if(ui.blocked && ui.unresolved==null) MposButton("Повторить чтение",model::refresh,enabled=!ui.pending)
+                if(ui.pending) LinearProgressIndicator(Modifier.fillMaxWidth())
+                LazyColumn(Modifier.weight(1f).testTag("supplierList"),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    items(ui.snapshot?.suppliers.orEmpty(),key={it.id}) {s->
+                        Surface(onClick={model.edit(s.id)},enabled=!locked && !ui.blocked && ui.canEdit,shape=MaterialTheme.shapes.large,modifier=Modifier.fillMaxWidth().testTag("supplier:${s.id}")) {
+                            Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                                Text(s.name,style=MaterialTheme.typography.titleMedium)
+                                Text("Товаров: ${s.productIds.size}",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
+                    if(!ui.pending && !ui.blocked && ui.canEdit && ui.snapshot?.suppliers?.isEmpty()==true) item {Text("Поставщиков пока нет")}
                 }
-                if(!ui.pending && !ui.blocked && ui.canEdit && ui.snapshot?.suppliers?.isEmpty()==true) item {Text("Поставщиков пока нет")}
             }
         }
+        MposTopNotice(notice)
     }
     if(embedded && form==null && ui.blocked && !ui.pending) MposDialog("Поставщики",onBack) {
         MposNotice(ui.message ?: "Не удалось прочитать поставщиков",true)

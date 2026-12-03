@@ -181,10 +181,11 @@ class BackendRuntime private constructor(private val context: Context) {
         val access=BackendAccess(context,generation);access.requireSession();val s=access.store.read();current(s)
         s to publication.preview(s)
     }
-    suspend fun publish(s: BackendSettings,p: MenuPublication,generation: Long): String=withContext(Dispatchers.IO) {operation.withLock {
+    suspend fun publish(s: BackendSettings,p: MenuPublication,generation: Long): Result<String> = withContext(Dispatchers.IO) {operation.withLock {
         busyState.value=true
-        try {publication.publish(s,p,{BackendAccess(context,generation).requireSession();current(s)}) {statusState.value=it}.also {statusState.value=it}}
-        catch(e:Exception) {val message="Публикация не завершена. Часть данных могла сохраниться на сервере. "+(if(e is BackendFailure || e is IllegalStateException) e.message else "Проверьте подключение и повторите действие");statusState.value=message;message}
+        try {Result.success(publication.publish(s,p,{BackendAccess(context,generation).requireSession();current(s)}) {statusState.value=it}.also {statusState.value=it})}
+        catch(e:CancellationException) {throw e}
+        catch(e:Exception) {val message="Публикация не завершена. Часть данных могла сохраниться на сервере. "+(if(e is BackendFailure || e is IllegalStateException) e.message else "Проверьте подключение и повторите действие");statusState.value=message;Result.failure(IllegalStateException(message,e))}
         finally {busyState.value=false}
     }}
     suspend fun setDemand(value: Boolean): String=withContext(Dispatchers.IO) {operation.withLock {

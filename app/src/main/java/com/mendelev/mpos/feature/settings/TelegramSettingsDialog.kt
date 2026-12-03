@@ -19,17 +19,19 @@ import kotlinx.coroutines.*
     val context=LocalContext.current;val runtime=remember {TelegramRuntime.get(context)}
     val generation=remember {Administration.session.state.value.generation}
     val store=remember {runtime.settingsStore(generation)}
-    val status by runtime.status.collectAsState();val pending by runtime.pending.collectAsState()
+    val pending by runtime.pending.collectAsState()
+    val scope=rememberCoroutineScope()
+    val feedback=remember(scope) {TransientMessages(scope)}
+    val notice by feedback.state.collectAsState()
     // Credentials deliberately never enter savedInstanceState / rememberSaveable.
     var form by remember {mutableStateOf<TelegramSettings?>(null)}
     var error by remember {mutableStateOf<String?>(null)}
     var busy by remember {mutableStateOf(true)}
     var visible by remember {mutableStateOf(false)}
-    val scope=rememberCoroutineScope()
     fun load() {busy=true;scope.launch {try {val s=withContext(Dispatchers.IO) {store.read()};form=s;error=null} catch(_:Exception) {error="Не удалось прочитать настройки Telegram. Данные не изменены"} finally {busy=false}}}
     LaunchedEffect(Unit) {runtime.clearStatus();load()}
     val locked=busy || pending>0
-    MposDialog("Telegram",onClose,closable=!busy,maxWidth=680.dp) {
+    MposDialog("Telegram",onClose,closable=!busy,maxWidth=680.dp,notice=notice) {
         Column(Modifier.weight(1f,fill=false).verticalScroll(rememberScrollState()).testTag("telegramSettings"),verticalArrangement=Arrangement.spacedBy(22.dp)) {
             if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let {MposNotice(it,true)}
@@ -56,11 +58,10 @@ import kotlinx.coroutines.*
                 }
 
             }
-            status?.let {Text(it,Modifier.testTag("telegramStatus"),style=MaterialTheme.typography.bodySmall)}
         }
         Row(Modifier.fillMaxWidth().padding(top=16.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
             MposButton("Закрыть",onClose,Modifier.weight(1f),enabled=!busy,style=ActionStyle.Outline)
-            MposButton("Проверить",{try {val s=form!!.validated(test=true);error=null;runtime.test(s,generation)} catch(e:IllegalArgumentException) {error=e.message}},Modifier.weight(1f).testTag("telegramTest"),enabled=!locked && form!=null,style=ActionStyle.Outline)
+            MposButton("Проверить",{try {val s=form!!.validated(test=true);error=null;runtime.test(s,generation,feedback::show)} catch(e:IllegalArgumentException) {error=e.message}},Modifier.weight(1f).testTag("telegramTest"),enabled=!locked && form!=null,style=ActionStyle.Outline)
             MposButton("Сохранить",{
                 val s=try {form!!.validated()} catch(e:IllegalArgumentException) {error=e.message;return@MposButton}
                 busy=true;error=null

@@ -25,34 +25,38 @@ import com.mendelev.mpos.core.ui.*
     LaunchedEffect(model,admin.generation) {model.refresh()}
     val close={if(form?.discarding==true) model.change {it.copy(discarding=false)} else if(form?.deleting==true) model.change {it.copy(deleting=false)} else model.dismiss()}
     BackHandler {if(!locked) {if(form!=null && admin.active) close() else onBack()}}
-    if(!embedded) Column(Modifier.fillMaxSize().safeDrawingPadding().semantics {testTagsAsResourceId=true}) {
-        MposAppBar("Сотрудники",navigationEnabled=!locked && form==null) {}
-        Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-            FlowRow(horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                MposButton("Настройки",onBack,enabled=!locked && form==null,style=ActionStyle.Secondary)
-                Text("Сотрудники",style=MaterialTheme.typography.titleLarge)
-                MposButton("Новый сотрудник",{model.edit()},enabled=admin.active && !locked && !ui.blocked && ui.canEdit,modifier=Modifier.testTag("employeeNew"))
-            }
-            if(!admin.active) MposNotice("Для изменения сотрудников войдите в администрирование в настройках")
-            if(ui.message!=null && (form==null || !admin.active)) MposNotice(ui.message!!,ui.blocked)
-            if(ui.blocked && ui.unresolved==null) MposButton("Повторить чтение",model::refresh,enabled=!ui.pending)
-            if(ui.unresolved!=null && (form==null || !admin.active)) MposButton("Проверить результат",model::retry,enabled=!ui.pending,modifier=Modifier.testTag("employeeRetry"))
-            if(ui.pending) LinearProgressIndicator(Modifier.fillMaxWidth())
-            LazyColumn(Modifier.weight(1f).testTag("employeeList"),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                items(ui.snapshot?.employees.orEmpty(),key={it.id}) {employee->
-                    val active=employee.id==ui.snapshot?.activeActorId
-                    Surface(onClick={model.edit(employee.id)},enabled=admin.active && !locked && !ui.blocked && ui.canEdit && !active,shape=MaterialTheme.shapes.large,modifier=Modifier.fillMaxWidth().testTag("employee:${employee.id}")) {
-                        Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                            Text(employee.name,style=MaterialTheme.typography.titleMedium)
-                            Text("Кассир",style=MaterialTheme.typography.bodySmall)
-                            if(employee.phone.isNotBlank()) Text(employee.phone)
-                            if(active) Text("Работает в открытой смене · изменения после закрытия",style=MaterialTheme.typography.bodySmall)
+    val notice by model.notices.collectAsStateWithLifecycle()
+    if(!embedded) Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding().semantics {testTagsAsResourceId=true}) {
+            MposAppBar("Сотрудники",navigationEnabled=!locked && form==null) {}
+            Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                FlowRow(horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    MposButton("Настройки",onBack,enabled=!locked && form==null,style=ActionStyle.Secondary)
+                    Text("Сотрудники",style=MaterialTheme.typography.titleLarge)
+                    MposButton("Новый сотрудник",{model.edit()},enabled=admin.active && !locked && !ui.blocked && ui.canEdit,modifier=Modifier.testTag("employeeNew"))
+                }
+                if(!admin.active) MposNotice("Для изменения сотрудников войдите в администрирование в настройках")
+                if(ui.message!=null && (form==null || !admin.active)) MposNotice(ui.message!!,ui.blocked)
+                if(ui.blocked && ui.unresolved==null) MposButton("Повторить чтение",model::refresh,enabled=!ui.pending)
+                if(ui.unresolved!=null && (form==null || !admin.active)) MposButton("Проверить результат",model::retry,enabled=!ui.pending,modifier=Modifier.testTag("employeeRetry"))
+                if(ui.pending) LinearProgressIndicator(Modifier.fillMaxWidth())
+                LazyColumn(Modifier.weight(1f).testTag("employeeList"),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    items(ui.snapshot?.employees.orEmpty(),key={it.id}) {employee->
+                        val active=employee.id==ui.snapshot?.activeActorId
+                        Surface(onClick={model.edit(employee.id)},enabled=admin.active && !locked && !ui.blocked && ui.canEdit && !active,shape=MaterialTheme.shapes.large,modifier=Modifier.fillMaxWidth().testTag("employee:${employee.id}")) {
+                            Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                                Text(employee.name,style=MaterialTheme.typography.titleMedium)
+                                Text("Кассир",style=MaterialTheme.typography.bodySmall)
+                                if(employee.phone.isNotBlank()) Text(employee.phone)
+                                if(active) Text("Работает в открытой смене · изменения после закрытия",style=MaterialTheme.typography.bodySmall)
+                            }
                         }
                     }
+                    if(!ui.pending && !ui.blocked && ui.canEdit && ui.snapshot?.employees?.isEmpty()==true) item {Text("Сотрудников пока нет. Создайте кассира перед открытием новой смены.",Modifier.testTag("employeeEmpty"))}
                 }
-                if(!ui.pending && !ui.blocked && ui.canEdit && ui.snapshot?.employees?.isEmpty()==true) item {Text("Сотрудников пока нет. Создайте кассира перед открытием новой смены.",Modifier.testTag("employeeEmpty"))}
             }
         }
+        MposTopNotice(notice)
     }
     if(embedded && form==null && ui.blocked && !ui.pending) MposDialog("Сотрудники",onBack) {
         MposNotice(ui.message ?: "Не удалось прочитать сотрудников",true)

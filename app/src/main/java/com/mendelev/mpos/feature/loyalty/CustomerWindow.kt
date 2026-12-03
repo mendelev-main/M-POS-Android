@@ -24,6 +24,8 @@ import java.util.UUID
 
 @Composable internal fun CustomerWindow(cart: CurrentCart,busy: Boolean,externalError: String?,onClose: ()->Unit,persist: (suspend (LoyaltySelection)->Unit)?=null,client: com.mendelev.mpos.backend.LoyaltyApi?=null,onSave: (LoyaltySelection?)->Unit) {
     val context=LocalContext.current;val api=remember(context,client) {client ?: LoyaltyServices.api(context)};val scope=rememberCoroutineScope()
+    val feedback=remember(scope) {TransientMessages(scope)}
+    val notice by feedback.state.collectAsState()
     var profile by remember(cart.sessionId) {mutableStateOf(cart.loyalty)}
     var mode by remember(cart.sessionId) {mutableStateOf(if(cart.loyalty==null) "search" else "profile")}
     var query by remember {mutableStateOf("")};var rows by remember {mutableStateOf(emptyList<LoyaltyCustomer>())}
@@ -50,7 +52,7 @@ import java.util.UUID
     fun action(block: suspend ()->Unit) {
         if(busy || loading || writing) return
         loading=true;error=null
-        scope.launch {try {block()} catch(e:CancellationException) {throw e} catch(e:Exception) {error=e.message ?: "Нет ответа от сервера"} finally {loading=false}}
+        scope.launch {try {block()} catch(e:CancellationException) {throw e} catch(e:Exception) {feedback.show(e.message ?: "Нет ответа от сервера",isError=true)} finally {loading=false}}
     }
     LaunchedEffect(cart.sessionId) {cart.loyalty?.let {loading=true;try {load(it.customer.id)} catch(e:CancellationException) {throw e} catch(e:Exception) {error="Не удалось обновить профиль. Подарки недоступны до повторной проверки"} finally {loading=false}}}
     suspend fun prepareConsent() {
@@ -80,7 +82,7 @@ import java.util.UUID
             action {
                 val next=api.scan(raw)
                 persistLatest?.invoke(next)
-                profile=next;mode="profile"
+                profile=next;mode="profile";feedback.show("Клиент добавлен в заказ")
             }
         })
         return
@@ -91,17 +93,18 @@ import java.util.UUID
             onSelect={customer->action {
                 val next=api.select(customer)
                 persistLatest?.invoke(next)
-                profile=next;mode="profile"
+                profile=next;mode="profile";feedback.show("Клиент добавлен в заказ")
             }},
-            onCreate={mode="create";createdCustomer=null;name="";phone="";enrollAfterCreate=false;error=null},onClose=onClose,onScan={error=null;query="";mode="scan"})
+            onCreate={mode="create";createdCustomer=null;name="";phone="";enrollAfterCreate=false;error=null},onClose=onClose,onScan={error=null;query="";mode="scan"},notice=notice)
         return
     }
     if(mode=="create") {
         CustomerCreateWindow(name,phone,enrollAfterCreate,locked,error ?: externalError,identityLocked=createdCustomer!=null,
             onName={name=it;error=null},onPhone={phone=CustomerEntryRules.national(it);error=null},onEnroll={enrollAfterCreate=it},
-            onBack={mode="search";query="";error=null},onClose=onClose,onCreate={action {
+            onBack={mode="search";query="";error=null},onClose=onClose,notice=notice,onCreate={action {
                 val customer=createdCustomer ?: api.create(name,phone).also {createdCustomer=it}
                 profile=api.select(customer)
+                feedback.show("Клиент сохранён")
                 if(!enrollAfterCreate) {persistLatest?.invoke(profile!!);mode="profile"}
                 else {
                     persistLatest?.invoke(profile!!)
@@ -113,7 +116,7 @@ import java.util.UUID
     }
     if(mode=="profile" && profile!=null) {
         val p=profile!!
-        CustomerProfileWindow(p,cart,loading,busy || writing,error ?: externalError,onClose,
+        CustomerProfileWindow(p,cart,loading,busy || writing,error ?: externalError,onClose,notice=notice,
             onChange={mode="search";query="";error=null},
             onDone={onSave(profile)},onRemove={onSave(null)},
             onRetry={action {load(p.customer.id)}},
@@ -126,7 +129,7 @@ import java.util.UUID
                     scope.launch {
                         try {persistLatest?.invoke(next)}
                         catch(e:CancellationException) {throw e}
-                        catch(e:Exception) {profile=p;error=e.message ?: "Не удалось сохранить выбор подарка"}
+                        catch(e:Exception) {profile=p;feedback.show(e.message ?: "Не удалось сохранить выбор подарка",isError=true)}
                         finally {writing=false}
                     }
                 }
@@ -136,7 +139,7 @@ import java.util.UUID
             })
         return
     }
-    MposDialog(when(mode) {"create"->"Новый клиент";"consent"->"Участие в лояльности на кассе";else->"Клиент заказа"},onClose,closable=!locked,maxWidth=460.dp) {
+    MposDialog(when(mode) {"create"->"Новый клиент";"consent"->"Участие в лояльности на кассе";else->"Клиент заказа"},onClose,closable=!locked,maxWidth=460.dp,notice=notice) {
         Column(Modifier.weight(1f,fill=false).verticalScroll(rememberScrollState()).testTag("loyaltyCustomerWindow"),verticalArrangement=Arrangement.spacedBy(14.dp)) {
             if(loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             (error ?: externalError)?.let {Text(it,color=MaterialTheme.colorScheme.error,fontSize=13.sp)}

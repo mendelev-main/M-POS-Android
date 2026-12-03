@@ -97,7 +97,7 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
             try {
                 configure(com.mendelev.mpos.scanner.scannerProduct(snapshot.products, sku))
             } catch (e: CatalogFailure) {
-                scannerFeedback.show(e.message ?: "Не удалось найти товар")
+                scannerFeedback.show(e.message ?: "Не удалось найти товар",isError=true)
             }
         }
     }
@@ -183,7 +183,7 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
         val quote=if(comingSoon=="Печать заказа") com.mendelev.mpos.domain.sale.SaleQuote(s.cart.lines.map {com.mendelev.mpos.domain.sale.SaleLineMoney(it.id,0,0,0)},0,0,0,null,0) else runCatching {com.mendelev.mpos.domain.loyalty.LoyaltyRules.quote(s.cart,s.sourceDiscounts,s.sourceDelivery)}.getOrNull()
         if(quote!=null) com.mendelev.mpos.print.PrintWindow(com.mendelev.mpos.print.PrintDocuments.cart(s.cart,quote,if(comingSoon=="Печать заказа") com.mendelev.mpos.print.PrintKind.KITCHEN else com.mendelev.mpos.print.PrintKind.BILL,navigation?.shiftName ?: "Сотрудник",s.products.associate {p->p.id to (s.categories.find {it.id==p.categoryId}?.name ?: "")})) {comingSoon=null}
         else LaunchedEffect(comingSoon) {
-            android.widget.Toast.makeText(printerContext,"Проверьте состав заказа и тариф доставки перед печатью",android.widget.Toast.LENGTH_SHORT).show()
+            scannerFeedback.show("Проверьте состав заказа и тариф доставки перед печатью",isError=true)
             comingSoon=null
         }
     } else if(comingSoon=="Клиент заказа" && s!=null) com.mendelev.mpos.feature.loyalty.CustomerWindow(s.cart,busy,ui.message,{comingSoon=null},persist={selection->

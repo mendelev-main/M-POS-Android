@@ -13,7 +13,7 @@ import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 
 data class ReceivingUi(val snapshot: ReceivingSnapshot?=null,val form: ReceivingDraft?=null,val pending: Boolean=false,val blocked: Boolean=true,
-    val unresolved: ReceivingCommand?=null,val message: String?=null,val preview: ReceivingPreview?=null,val canEdit: Boolean=false,val saving: Boolean=false,val autoError: String?=null,val suggestedAmounts: Set<String> = emptySet(),val transientNotice: String?=null) {
+    val unresolved: ReceivingCommand?=null,val message: String?=null,val preview: ReceivingPreview?=null,val canEdit: Boolean=false,val saving: Boolean=false,val autoError: String?=null,val suggestedAmounts: Set<String> = emptySet()) {
     val saved get()=form?.let {d->snapshot?.records?.find {it.orderId==d.key}?.draft}
     val dirty get()=form!=saved
 }
@@ -21,7 +21,8 @@ class ReceivingViewModel(private val access: ReceivingAccess,private val autoSav
     private val mutable=MutableStateFlow(ReceivingUi());val state=mutable.asStateFlow()
     private fun update(change: (ReceivingUi)->ReceivingUi) {mutable.update {change(it).copy(canEdit=true)}}
     private val writes=Mutex()
-    private var noticeJob: Job?=null
+    private val feedback=com.mendelev.mpos.core.ui.TransientMessages(viewModelScope)
+    val notices=feedback.state
     private var autoJob: Job?=null
     private var autoCommand: ReceivingCommand?=null
     private val suggestedPrices=mutableMapOf<String,java.math.BigDecimal>()
@@ -32,9 +33,8 @@ class ReceivingViewModel(private val access: ReceivingAccess,private val autoSav
     private fun amountsReviewed(): Boolean {
         val ui=state.value
         if(ui.form?.lines?.any {it.product.id in ui.suggestedAmounts}!=true) return true
-        noticeJob?.cancel()
-        update {it.copy(preview=null,message=null,transientNotice="Нужно проверить все строки сумм")}
-        noticeJob=viewModelScope.launch {delay(2_000);update {it.copy(transientNotice=null)}}
+        update {it.copy(preview=null,message=null)}
+        feedback.show("Нужно проверить все строки сумм",isError=true)
         return false
     }
     fun amount(id: String,value: String) {

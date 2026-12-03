@@ -77,7 +77,7 @@ fun reportMoney(minor: BigInteger)=reportNumber(minor)+" BYN"
                 context.startActivity(android.content.Intent.createChooser(AnalyticsPdf.shareIntent(context,requireNotNull(file)),"Поделиться отчётом"))
                 launched=true
             } catch(e: CancellationException) {throw e}
-            catch(_:Exception) {notices.show("Не удалось подготовить PDF. Повторите отправку")}
+            catch(_:Exception) {notices.show("Не удалось подготовить PDF. Повторите отправку",isError=true)}
             finally {
                 if(!launched) withContext(NonCancellable+Dispatchers.IO) {file?.delete()}
                 sharing=false

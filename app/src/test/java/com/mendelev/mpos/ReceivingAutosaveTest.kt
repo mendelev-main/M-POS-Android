@@ -119,8 +119,8 @@ class ReceivingAutosaveTest {
         withContext(main) {m.next()}
         assertNull(m.state.value.preview);assertFalse(m.state.value.pending)
         assertNull(m.state.value.message)
-        assertNotNull(m.state.value.transientNotice)
-        withTimeout(5000) {m.state.first {it.transientNotice==null}}
+        assertNotNull(m.notices.value)
+        withTimeout(5000) {m.notices.first {it==null}}
         assertEquals(setOf("p","p2"),m.state.value.suggestedAmounts)
         assertEquals(before,m.state.value.form)
         withContext(main) {m.preview()}

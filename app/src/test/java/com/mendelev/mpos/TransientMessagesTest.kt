@@ -6,27 +6,29 @@ import org.junit.Assert.*
 import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class TransientMessagesTest {
-    @Test fun messageExpiresAfterExactlyTwoSeconds()=runTest {
+    @Test fun resultIsRetainedUntilExitAnimationStarts()=runTest {
         val messages=TransientMessages(this)
         messages.show("Товар сохранён");runCurrent()
-        advanceTimeBy(1999);assertEquals("Товар сохранён",messages.state.value)
+        advanceTimeBy(TransientMessages.VISIBLE_MS-1)
+        assertEquals("Товар сохранён",messages.state.value?.message)
+        assertFalse(messages.state.value!!.isError)
         advanceTimeBy(1);runCurrent();assertNull(messages.state.value)
+        assertEquals(1500L,TransientMessages.VISIBLE_MS+TransientMessages.EXIT_MS)
     }
-    @Test fun sameOrDifferentNextMessageGetsItsOwnFullLifetime()=runTest {
+    @Test fun aRepeatedMessageRestartsTheTimer()=runTest {
         val messages=TransientMessages(this)
-        for(next in listOf("Товар сохранён","Товар удалён")) {
-            messages.show("Товар сохранён");runCurrent()
-            advanceTimeBy(1500);messages.show(next);runCurrent()
-            advanceTimeBy(500);runCurrent();assertEquals(next,messages.state.value)
-            advanceTimeBy(1500);runCurrent();assertNull(messages.state.value)
-        }
+        messages.show("Товар сохранён");runCurrent()
+        advanceTimeBy(1000);messages.show("Товар сохранён");runCurrent()
+        advanceTimeBy(300);runCurrent();assertNotNull(messages.state.value)
+        advanceTimeBy(TransientMessages.VISIBLE_MS-300);runCurrent();assertNull(messages.state.value)
     }
-    @Test fun clearingDoesNotAllowAnOldTimerToDismissNewFeedback()=runTest {
+    @Test fun cancelOldResultAndDeliverErrorTone()=runTest {
         val messages=TransientMessages(this)
-        messages.show("Первое");runCurrent();advanceTimeBy(1500)
+        messages.show("Сохранено");runCurrent();advanceTimeBy(1000)
         messages.clear();assertNull(messages.state.value)
-        messages.show("Второе");runCurrent();advanceTimeBy(500);runCurrent()
-        assertEquals("Второе",messages.state.value)
-        advanceTimeBy(1500);runCurrent();assertNull(messages.state.value)
+        messages.show("Не удалось сохранить",isError=true);runCurrent()
+        advanceTimeBy(300);runCurrent()
+        assertTrue(messages.state.value!!.isError)
+        advanceTimeBy(TransientMessages.VISIBLE_MS-300);runCurrent();assertNull(messages.state.value)
     }
 }

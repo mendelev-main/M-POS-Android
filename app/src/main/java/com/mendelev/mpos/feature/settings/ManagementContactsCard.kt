@@ -34,6 +34,8 @@ import java.util.UUID
     val contacts = remember(db) { ManagementContactsRepository(db) }
     val authorization = remember(generation) { AdminAuthorization(Administration.session,generation) }
     val scope = rememberCoroutineScope()
+    val feedback=remember(scope) {TransientMessages(scope)}
+    val notice by feedback.state.collectAsState()
     var directory by remember(generation) { mutableStateOf<EmployeeSnapshot?>(null) }
     var owner by remember(generation) { mutableStateOf<ManagementContacts?>(null) }
     var selected by remember(generation) { mutableStateOf<Employee?>(null) }
@@ -57,7 +59,7 @@ import java.util.UUID
         }
     }
 
-    fun save(command: suspend () -> Unit, done: () -> Unit) {
+    fun save(success: String,command: suspend () -> Unit,done: () -> Unit) {
         if (busy) return
         busy = true
         error = null
@@ -65,6 +67,7 @@ import java.util.UUID
             try {
                 withContext(Dispatchers.IO + authorization) { command() }
                 done()
+                feedback.show(success)
                 directory = null
                 owner = null
                 refresh++
@@ -79,56 +82,60 @@ import java.util.UUID
     }
 
     BackHandler(enabled=!busy) { onBack() }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().testTag("managementScreen")) {
-        MposAppBar {}
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(26.dp),
-            verticalArrangement=Arrangement.spacedBy(16.dp)) {
-            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(16.dp)) {
-                MposButton("Назад",onBack,enabled=!busy,style=ActionStyle.Outline)
-                Text("Управление",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
-            }
-            if(selected==null && !ownerOpen && expenseId==null) error?.let { MposNotice(it,true) }
-            val staff = directory
-            if (staff == null || owner == null) {
-                if(error==null) LinearProgressIndicator(Modifier.fillMaxWidth())
-                else MposButton("Повторить",{error=null;refresh++},style=ActionStyle.Outline)
-            } else {
-                ManagementSection("Сотрудники", actions={
-                    SettingsRoundAction("+","Добавить сотрудника",{
-                        selected=Employee(UUID.randomUUID().toString(),"","","employee",0,canOpenCashShift=false)
-                        error=null
-                    },enabled=!busy)
-                }) {
-                    if(staff.employees.isEmpty()) Text("Сотрудников пока нет")
-                    staff.employees.forEach { employee ->
-                        val details = listOf(employee.management.position,
-                            if(employee.cashierEligible) "Может открывать смену" else "Без допуска к смене")
-                        SettingsDirectoryRow(employee.name,details.filter(String::isNotBlank).joinToString(" · "),
-                            Modifier.fillMaxWidth(),onClick={selected=employee;error=null})
-                    }
+    Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+        Column(Modifier.fillMaxSize().testTag("managementScreen")) {
+            MposAppBar {}
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(26.dp),
+                verticalArrangement=Arrangement.spacedBy(16.dp)) {
+                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(16.dp)) {
+                    MposButton("Назад",onBack,enabled=!busy,style=ActionStyle.Outline)
+                    Text("Управление",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
                 }
-                ManagementSection("Косвенные расходы", actions={
-                    SettingsRoundAction("+","Добавить расход",{
-                        expenseId=UUID.randomUUID().toString()
-                        error=null
-                    },enabled=!busy)
-                }) {
-                    val expenses=owner!!.indirectExpenses
-                    if(expenses.isEmpty()) Text("Расходов пока нет")
-                    expenses.forEach { expense ->
-                        val amount=expenseAmount(expense.amountMinor)
-                        SettingsDirectoryRow(expense.name,"$amount BYN · ${expense.period.label()}",
-                            Modifier.fillMaxWidth(),onClick={expenseId=expense.id;error=null})
+                if(selected==null && !ownerOpen && expenseId==null) error?.let { MposNotice(it,true) }
+                val staff = directory
+                if (staff == null || owner == null) {
+                    if(error==null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    else MposButton("Повторить",{error=null;refresh++},style=ActionStyle.Outline)
+                } else {
+                    ManagementSection("Сотрудники", actions={
+                        SettingsRoundAction("+","Добавить сотрудника",{
+                            selected=Employee(UUID.randomUUID().toString(),"","","employee",0,canOpenCashShift=false)
+                            error=null
+                        },enabled=!busy)
+                    }) {
+                        if(staff.employees.isEmpty()) Text("Сотрудников пока нет")
+                        staff.employees.forEach { employee ->
+                            val details = listOf(employee.management.position,
+                                if(employee.cashierEligible) "Может открывать смену" else "Без допуска к смене")
+                            SettingsDirectoryRow(employee.name,details.filter(String::isNotBlank).joinToString(" · "),
+                                Modifier.fillMaxWidth(),onClick={selected=employee;error=null})
+                        }
                     }
-                }
-                ManagementSection("Владелец") {
-                    val contact = owner!!.owner
-                    SettingsDirectoryRow(contact.name.ifBlank { "Контакты владельца" },
-                        listOf(contact.phone,contact.email).filter(String::isNotBlank).joinToString(" · "),
-                        Modifier.fillMaxWidth(),onClick={ownerOpen=true;error=null})
+                    ManagementSection("Косвенные расходы", actions={
+                        SettingsRoundAction("+","Добавить расход",{
+                            expenseId=UUID.randomUUID().toString()
+                            error=null
+                        },enabled=!busy)
+                    }) {
+                        val expenses=owner!!.indirectExpenses
+                        if(expenses.isEmpty()) Text("Расходов пока нет")
+                        expenses.forEach { expense ->
+                            val amount=expenseAmount(expense.amountMinor)
+                            SettingsDirectoryRow(expense.name,"$amount BYN · ${expense.period.label()}",
+                                Modifier.fillMaxWidth(),onClick={expenseId=expense.id;error=null})
+                        }
+                    }
+                    ManagementSection("Владелец") {
+                        val contact = owner!!.owner
+                        SettingsDirectoryRow(contact.name.ifBlank { "Контакты владельца" },
+                            listOf(contact.phone,contact.email).filter(String::isNotBlank).joinToString(" · "),
+                            Modifier.fillMaxWidth(),onClick={ownerOpen=true;error=null})
+                    }
                 }
             }
         }
+
+        MposTopNotice(notice)
     }
 
     selected?.let { employee ->
@@ -136,7 +143,7 @@ import java.util.UUID
             onClose={selected=null;error=null}) { action ->
             val ownerId = directory?.ownerId ?: return@ManagementEmployeeDialog
             val command=EmployeeCommand(UUID.randomUUID().toString(),ownerId,action)
-            save({ employees.commit(command) },{selected=null})
+            save("Изменение сотрудника сохранено",{ employees.commit(command) },{selected=null})
         }
     }
     val savedManagement=owner
@@ -150,12 +157,12 @@ import java.util.UUID
                 expense==null -> expenses+edited
                 else -> expenses.map { if(it.id==edited.id) edited else it }
             }
-            save({contacts.save(savedManagement.copy(indirectExpenses=list),generation)},{expenseId=null})
+            save(if(edited==null) "Расход удалён" else "Расход сохранён",{contacts.save(savedManagement.copy(indirectExpenses=list),generation)},{expenseId=null})
         }
     }
     if(ownerOpen) owner?.let { saved ->
         ManagementOwnerDialog(saved.owner,busy,error,onClose={ownerOpen=false;error=null}) { contact ->
-            save({ contacts.save(saved.copy(owner=contact),generation) },{ownerOpen=false})
+            save("Контакты владельца сохранены",{ contacts.save(saved.copy(owner=contact),generation) },{ownerOpen=false})
         }
     }
 }

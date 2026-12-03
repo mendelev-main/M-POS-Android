@@ -31,9 +31,10 @@ class AnalyticsPdfTest {
         val facts=listOf(ReportDetailSale("s","a","Иванова Анна Александровна",lines))
         val pay=com.mendelev.mpos.domain.staff.EmployeePay(8000,com.mendelev.mpos.domain.staff.EmployeePayPeriod.SHIFT)
         val accrual=StaffAccrual(pay,3,24000.toBigInteger())
+        val monthly=com.mendelev.mpos.domain.staff.EmployeePay(55000,com.mendelev.mpos.domain.staff.EmployeePayPeriod.MONTH)
         val detailed=base.copy(details=ReportGroups.build(base,facts),
             staffCosts=listOf(StaffCost("a","Иванова Анна Александровна",listOf(accrual)),
-                StaffCost("cook","Петров Пётр Петрович",listOf(StaffAccrual(pay,1,8000.toBigInteger())))),
+                StaffCost("cook","Петров Пётр Петрович",listOf(StaffAccrual(monthly,1,1775.toBigInteger())))),
             staffWithoutShiftAdmission=setOf("cook"),
             operatingExpenses=listOf(
             OperatingExpense(IndirectExpense("power","Электроэнергия",150000,IndirectExpensePeriod.MONTH),35000.toBigInteger()),
@@ -65,7 +66,8 @@ class AnalyticsPdfTest {
                         assertTrue(expenses.contains("Начислено"))
                         assertTrue(expenses.substringBefore("Петров").contains("Эффективность"))
                         assertFalse(expenses.substringAfter("Петров").contains("Эффективность"))
-                        assertTrue(expenses.substringAfter("Петров").contains("80,00"))
+                        assertEquals(expenses,1,Regex("550,00").findAll(expenses.substringAfter("Петров")).count())
+                        assertTrue(expenses.substringAfter("Петров").contains("17,75"))
                         assertFalse(expenses.contains("Итого"))
                         assertEquals(1,Regex("240,00").findAll(expenses).count())
                         assertFalse(expenses.contains("Косвенные расходы"))

@@ -115,7 +115,7 @@ import com.mendelev.mpos.domain.warehouse.*
         }
 
     }
-    ttnNotice?.let {MposTransientNotice(it,Modifier.align(Alignment.TopCenter).padding(top=12.dp))}
+    MposTopNotice(ttnNotice)
     }
     val order=if(ui.orderReloadNeeded) null else dialog?.takeIf {it.startsWith("order:")}?.substringAfter("order:")?.let {id->snapshot?.orders?.find {it.id==id}}
     val orderDialog=dialog?.startsWith("order:")==true

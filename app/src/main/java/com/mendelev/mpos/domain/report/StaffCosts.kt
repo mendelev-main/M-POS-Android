@@ -49,7 +49,11 @@ object StaffCosts {
                 accruals[pay] = previous.copy(count=previous.count+1,amount=previous.amount+minor.toBigInteger())
             }
             byActor[employee.id].orEmpty().forEach { shift ->
-                val pay = rate(shift.openedAt)
+                val first = history.first()
+                // A first rate assigned during this shift applies immediately, even before a sale.
+                val pay = rate(shift.openedAt) ?: first.pay.takeIf {
+                    first.at > shift.openedAt && first.at <= minOf(cutoff,shift.closedAt ?: cutoff)
+                }
                 if (pay?.period == EmployeePayPeriod.SHIFT &&
                     monthlyRate(date(shift.openedAt)) == null)
                     accrue(pay,pay.amountMinor)

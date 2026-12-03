@@ -25,7 +25,7 @@ import kotlinx.coroutines.*
         catch(e:Exception) {error=e.message ?: "Не удалось открыть чек"}
     }
     document?.let {PrintWindow(it,onClose)}
-    LaunchedEffect(error) {error?.let {android.widget.Toast.makeText(context,it,android.widget.Toast.LENGTH_SHORT).show();onClose()}}
+    LaunchedEffect(error) {error?.let {PrintRuntime.get(context).notifyUser(it);onClose()}}
 }
 
 /** A click is one explicit print request; never display an intermediate modal. */

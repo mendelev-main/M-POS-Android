@@ -21,7 +21,6 @@ internal class ReceivingTtnShareViewModel(private val send:suspend(String,String
         if(before.sending) return
         mutable.value=Ui(sending=true)
         val request=UUID.randomUUID().toString()
-        feedback.show("Отправка ТТН в Telegram…")
         viewModelScope.launch {
             try {val result=withContext(Dispatchers.IO) {send(target.id,target.dataset,request)}
                 if(result.sent) feedback.show(result.message) else mutable.value=state.value.copy(error=result.message)

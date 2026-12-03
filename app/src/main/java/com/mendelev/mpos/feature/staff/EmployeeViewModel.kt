@@ -15,6 +15,8 @@ data class EmployeeUi(val snapshot: EmployeeSnapshot?=null,val pending: Boolean=
     val form: EmployeeForm?=null,val unresolved: EmployeeCommand?=null,val message: String?=null,val canEdit: Boolean=false)
 class EmployeeViewModel(private val access: EmployeeAccess): ViewModel() {
     private val mutable=MutableStateFlow(EmployeeUi());val state=mutable.asStateFlow()
+    private val feedback=com.mendelev.mpos.core.ui.TransientMessages(viewModelScope)
+    val notices=feedback.state
     private val forms=AdminForms(viewModelScope)
     private fun revoke() {mutable.update {it.copy(form=null,canEdit=false)}}
     private fun update(change: (EmployeeUi)->EmployeeUi) {mutable.update {old->change(old).let {if(forms.current()) it.copy(canEdit=true) else it.copy(form=null,canEdit=false)}}}
@@ -80,7 +82,8 @@ class EmployeeViewModel(private val access: EmployeeAccess): ViewModel() {
         }
     }
     private suspend fun saved() {
-        update {it.copy(form=null,unresolved=null,blocked=true,message="Изменение сотрудника сохранено")}
+        update {it.copy(form=null,unresolved=null,blocked=true,message=null)}
+        feedback.show("Изменение сотрудника сохранено")
         try {val s=withContext(Dispatchers.IO) {access.snapshot()};update {it.copy(snapshot=s,blocked=false)}}
         catch(e:CancellationException) {throw e}
         catch(_:Exception) {update {it.copy(message="Изменение сохранено. Не удалось обновить список; повторите чтение")}}

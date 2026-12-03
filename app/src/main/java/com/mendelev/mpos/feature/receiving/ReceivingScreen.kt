@@ -96,7 +96,8 @@ import java.math.BigDecimal
                 }
             }
     }
-    MposTopNotice(ui.transientNotice)
+    val notice by model.notices.collectAsStateWithLifecycle()
+    MposTopNotice(notice)
     }
     post.history.find {it.id==detail}?.let {ReceivingRecordWindow(it) {detail=null}}
     if((preview!=null || post.committed!=null) && dialog==null) ReceivingConfirmationWindow(preview,locked,ui.dirty,model::dismissPreview,

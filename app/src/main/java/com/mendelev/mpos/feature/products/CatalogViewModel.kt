@@ -72,7 +72,7 @@ class CatalogViewModel(private val repo: CatalogRepository) : ViewModel() {
     val state = mutable.asStateFlow()
     private val feedback=com.mendelev.mpos.core.ui.TransientMessages(viewModelScope)
     val notices=feedback.state
-    fun showNotice(message: String) = feedback.show(message)
+    fun showNotice(message: String,isError: Boolean=false) = feedback.show(message,isError)
     private val commands = Channel<suspend () -> Unit>(Channel.UNLIMITED)
     private val forms=AdminForms(viewModelScope)
     private fun revoke() {mutable.update {it.copy(draft=null)}}
@@ -85,7 +85,11 @@ class CatalogViewModel(private val repo: CatalogRepository) : ViewModel() {
         forms.watch(::revoke)
         viewModelScope.launch {
             for(command in commands) try { command() } catch(c: CancellationException) { throw c }
-            catch(t: Exception) { update { it.copy(busy=false, message=t.message.takeIf { t is CatalogFailure } ?: "Не удалось сохранить данные. Повторите действие", error=true, field=(t as? CatalogFailure)?.kind) } }
+            catch(t: Exception) {
+                val validation=t as? CatalogFailure
+                update {it.copy(busy=false,message=validation?.message,error=true,field=validation?.kind)}
+                if(validation==null) feedback.show("Не удалось сохранить данные. Повторите действие",isError=true)
+            }
         }
         start()
     }

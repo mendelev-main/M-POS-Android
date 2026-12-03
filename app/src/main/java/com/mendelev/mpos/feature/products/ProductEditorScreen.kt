@@ -193,22 +193,22 @@ private fun ProductSkuAndPrint(model: CatalogViewModel, draft: ProductDraft, ena
             Surface(
                 onClick = {
                     when {
-                        revision == null || draft.dirty -> model.showNotice("Сохраните товар перед печатью")
-                        sku.isBlank() -> model.showNotice("Укажите артикул и сохраните товар")
+                        revision == null || draft.dirty -> model.showNotice("Сохраните товар перед печатью",isError=true)
+                        sku.isBlank() -> model.showNotice("Укажите артикул и сохраните товар",isError=true)
                         else -> {
                             loading = true
                             scope.launch {
                                 try {
                                     val available = withContext(Dispatchers.IO) { runtime.configurations().filter { it.enabled } }
                                     when (available.size) {
-                                        0 -> model.showNotice("Подключите принтер в сетевых настройках")
+                                        0 -> model.showNotice("Подключите принтер в сетевых настройках",isError=true)
                                         1 -> print(available.single())
                                         else -> printers = available
                                     }
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
-                                    model.showNotice(e.message ?: "Не удалось открыть список принтеров")
+                                    model.showNotice(e.message ?: "Не удалось открыть список принтеров",isError=true)
                                 } finally {
                                     loading = false
                                 }

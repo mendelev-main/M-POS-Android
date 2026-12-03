@@ -157,14 +157,19 @@ class TelegramRuntime private constructor(private val context: Context) {
         working.update {it+1}
         scope.launch {try {block()} catch(e:CancellationException) {throw e} catch(e:Exception) {mutable.value=TelegramFailure.safe(e)} finally {working.update {it-1}}}
     }
-    fun test(draft: TelegramSettings,generation: Long) {
+    fun test(draft: TelegramSettings,generation: Long,onResult: (String,Boolean)->Unit) {
         if(working.value>0) return
         launch {
-            check(Administration.session.state.value.let {it.active && it.generation==generation})
-            val s=draft.validated(test=true)
-            mutable.value="Подключаемся к Telegram API…"
-            transport.send(s,TelegramMessage("🟢 <b>Telegram подключён</b>\nM POS Android успешно связался с рабочей группой."))
-            mutable.value="Telegram подключён. Тестовое сообщение отправлено в рабочую группу"
+            val result=try {
+                check(Administration.session.state.value.let {it.active && it.generation==generation})
+                val s=draft.validated(test=true)
+                transport.send(s,TelegramMessage("🟢 <b>Telegram подключён</b>\nM POS Android успешно связался с рабочей группой."))
+                "Тестовое сообщение отправлено" to false
+            } catch(e:CancellationException) {throw e}
+            catch(e:Exception) {TelegramFailure.safe(e) to true}
+            withContext(Dispatchers.Main.immediate) {
+                if(Administration.session.state.value.generation==generation) onResult(result.first,result.second)
+            }
         }
     }
     fun shiftCommitted(id: String,closed: Boolean) {
@@ -235,17 +240,19 @@ class TelegramRuntime private constructor(private val context: Context) {
                 if(covered!=null && !db.ownerPeriodChanged(period,covered)) {journal.put(key,"covered");continue}
                 send(period.kind,key,period)
             }
-            if(closedEvent) for(kind in OwnerReportSchedule.closingKinds(s,at,zone)) {
-                if(kind==OwnerStatsKind.SHIFT) {
-                    // Preserve the prior delivery journal: upgrading an already reported shift must not resend it.
-                    val old="bundle:v2:"+OwnerStatsRouting.key(kind,id,at,zone,0)+":${destination(recipient)}"
-                    if(journal.state(old)!=null) continue
-                    val oldFirst=OwnerStatsRouting.key(kind,id,at,zone,0)+":${destination(recipient)}"
-                    if(journal.state(oldFirst)!=null) continue
-                    send(kind,"owner-panorama:v1:SHIFT:close:$id"+suffix)
-                } else {
-                    val period=OwnerReportSchedule.period(kind,OwnerReportSchedule.date(at,zone),zone)
-                    send(kind,OwnerReportSchedule.closeKey(period,id)+suffix)
+            if(closedEvent) {
+                for(kind in OwnerReportSchedule.closingKinds(s,at,zone)) {
+                    if(kind==OwnerStatsKind.SHIFT) {
+                        // Preserve the prior delivery journal: upgrading an already reported shift must not resend it.
+                        val old="bundle:v2:"+OwnerStatsRouting.key(kind,id,at,zone,0)+":${destination(recipient)}"
+                        if(journal.state(old)!=null) continue
+                        val oldFirst=OwnerStatsRouting.key(kind,id,at,zone,0)+":${destination(recipient)}"
+                        if(journal.state(oldFirst)!=null) continue
+                        send(kind,"owner-panorama:v1:SHIFT:close:$id"+suffix)
+                    } else {
+                        val period=OwnerReportSchedule.period(kind,OwnerReportSchedule.date(at,zone),zone)
+                        send(kind,OwnerReportSchedule.closeKey(period,id)+suffix)
+                    }
                 }
             }
             return results

@@ -89,7 +89,7 @@ import java.util.UUID
             CatalogPage(state,search,{search=it},filter,{filter=it},administration.active,{categories=true},{model.edit()},{model.edit(it)})
         }
     }
-    MposTopNotice(notice?.takeUnless {state.error})
+    MposTopNotice(notice)
     }
     val siteEnabled = LocalMposTopNavigation.current?.siteEnabled != false
     fun openCategory(c: CategoryEntity?) {

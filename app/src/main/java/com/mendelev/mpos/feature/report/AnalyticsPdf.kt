@@ -322,7 +322,7 @@ internal object AnalyticsPdf {
                     val labelHeight=target.text(label,left,top,cell-6,11f,color=target.c.sub)
                     labelHeight+3+target.text(value,left,top+labelHeight+3,cell-6,13f,true)
                 }.maxOrNull() ?: 0f
-            } else top+=target.text(card.lines.joinToString("   •   "),x+12,top,width-24,12f,color=target.c.sub)+3
+            } else if(!card.staff) top+=target.text(card.lines.joinToString("   •   "),x+12,top,width-24,12f,color=target.c.sub)+3
             return top-y+9
         }
         val rowHeights=rows.map { row->row.maxOf { tile(it,0f,0f,measure) } }

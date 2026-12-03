@@ -85,101 +85,107 @@ internal data class SettingsDirectory(val employees: List<Employee> = emptyList(
     if(loyalty && admin.active && navigation?.siteEnabled != false) {com.mendelev.mpos.feature.loyalty.LoyaltyAdminScreen({loyalty=false;panel=true});return}
     if(network && admin.permits(AdminCapability.NETWORK)) {NetworkSettingsScreen {network=false};return}
     if(management && admin.permits(AdminCapability.MANAGEMENT)) {ManagementContactsScreen(admin.generation) {management=false;employeeModel.refresh()};return}
-    if(!(panel && admin.active)) Column(Modifier.fillMaxSize().safeDrawingPadding().semantics {testTagsAsResourceId=true}) {
-        if(LocalMposTopNavigation.current!=null) MposAppBar {}
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(24.dp)) {
-            FlowRow(Modifier.fillMaxWidth().padding(bottom=22.dp).testTag("settingsHeader"),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                Text("Настройки",Modifier.weight(1f).widthIn(min=160.dp).heightIn(min=48.dp).wrapContentHeight().testTag("settingsTitle"),fontSize=24.sp,fontWeight=FontWeight.Bold,maxLines=1)
-                FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                    if(admin.access!=AdminAccess.TEMPORARY) SettingsHeaderIcon("backup","Резервная копия",{onBackup?.invoke() ?: run {planned="Резервная копия"}},Modifier.testTag("settingsBackup"))
-                    AdminControl(model=accessModel,compact=true,onPanel={panel=true},iconOnly=true)
-                    SettingsHeaderIcon("refresh","Проверить обновления приложения",onUpdates,Modifier.testTag("settingsUpdatesInfo"),alert=updateAvailable)
-                    Surface(modifier=Modifier.width(152.dp).height(48.dp).testTag("settingsThemeControl"),shape=RoundedCornerShape(14.dp),border=BorderStroke(1.dp,MaterialTheme.colorScheme.outline),color=MaterialTheme.colorScheme.surface) {
-                        Row(Modifier.padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                            CompositionLocalProvider(LocalContentColor provides if(!theme.dark) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) {MposPosIcon("sun",Modifier.size(21.dp))}
-                            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {Switch(checked=theme.dark,onCheckedChange=theme.change,enabled=!theme.busy,modifier=Modifier.width(52.dp).testTag("settingsTheme"))}
-                            CompositionLocalProvider(LocalContentColor provides if(theme.dark) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) {MposPosIcon("moon",Modifier.size(21.dp))}
+    val employeeNotice by employeeModel.notices.collectAsStateWithLifecycle()
+    val supplierNotice by supplierModel.notices.collectAsStateWithLifecycle()
+    val dictionaryNotice by model.notices.collectAsStateWithLifecycle()
+    Box(Modifier.fillMaxSize()) {
+        if(!(panel && admin.active)) Column(Modifier.fillMaxSize().safeDrawingPadding().semantics {testTagsAsResourceId=true}) {
+            if(LocalMposTopNavigation.current!=null) MposAppBar {}
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(24.dp)) {
+                FlowRow(Modifier.fillMaxWidth().padding(bottom=22.dp).testTag("settingsHeader"),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    Text("Настройки",Modifier.weight(1f).widthIn(min=160.dp).heightIn(min=48.dp).wrapContentHeight().testTag("settingsTitle"),fontSize=24.sp,fontWeight=FontWeight.Bold,maxLines=1)
+                    FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                        if(admin.access!=AdminAccess.TEMPORARY) SettingsHeaderIcon("backup","Резервная копия",{onBackup?.invoke() ?: run {planned="Резервная копия"}},Modifier.testTag("settingsBackup"))
+                        AdminControl(model=accessModel,compact=true,onPanel={panel=true},iconOnly=true)
+                        SettingsHeaderIcon("refresh","Проверить обновления приложения",onUpdates,Modifier.testTag("settingsUpdatesInfo"),alert=updateAvailable)
+                        Surface(modifier=Modifier.width(152.dp).height(48.dp).testTag("settingsThemeControl"),shape=RoundedCornerShape(14.dp),border=BorderStroke(1.dp,MaterialTheme.colorScheme.outline),color=MaterialTheme.colorScheme.surface) {
+                            Row(Modifier.padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                                CompositionLocalProvider(LocalContentColor provides if(!theme.dark) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) {MposPosIcon("sun",Modifier.size(21.dp))}
+                                CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {Switch(checked=theme.dark,onCheckedChange=theme.change,enabled=!theme.busy,modifier=Modifier.width(52.dp).testTag("settingsTheme"))}
+                                CompositionLocalProvider(LocalContentColor provides if(theme.dark) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) {MposPosIcon("moon",Modifier.size(21.dp))}
+                            }
                         }
                     }
                 }
-            }
-            theme.error?.let {MposNotice(it,true)}
-            if(entry==null) dictionaries.error?.let {MposNotice(it,true)}
+                theme.error?.let {MposNotice(it,true)}
+                if(entry==null) dictionaries.error?.let {MposNotice(it,true)}
 
-            SettingsMainAction("Товары",{onCatalog?.invoke()},Modifier.testTag("settingsCatalog"),enabled=onCatalog!=null)
-            Spacer(Modifier.height(18.dp))
-            directoryError?.let {MposNotice(it,true);Spacer(Modifier.height(12.dp))}
-            BoxWithConstraints(Modifier.fillMaxWidth().testTag("settingsGrid")) {
-                val wide=maxWidth>700.dp
-                val cards: List<@Composable ()->Unit> = listOf(
-                    {
-                        SettingsCard("Сотрудники","Кассиры выбираются при открытии смены. Администратор работает через отдельную сессию в настройках.",onAction={employeeTarget="";employeeOpened=false;employeeModel.refresh()},tag="settingsEmployees",icon="customer") {
-                            if((employeeUi.snapshot?.employees ?: employees).isEmpty()) SettingsEmpty("Сотрудников пока нет.")
-                            (employeeUi.snapshot?.employees ?: employees).forEach {employee->
-                                SettingsDirectoryRow(employee.name,employee.phone,Modifier.testTag("employee:${employee.id}"),if(admin.active) { {employeeTarget=employee.id;employeeOpened=false;employeeModel.refresh()} } else null)
+                SettingsMainAction("Товары",{onCatalog?.invoke()},Modifier.testTag("settingsCatalog"),enabled=onCatalog!=null)
+                Spacer(Modifier.height(18.dp))
+                directoryError?.let {MposNotice(it,true);Spacer(Modifier.height(12.dp))}
+                BoxWithConstraints(Modifier.fillMaxWidth().testTag("settingsGrid")) {
+                    val wide=maxWidth>700.dp
+                    val cards: List<@Composable ()->Unit> = listOf(
+                        {
+                            SettingsCard("Сотрудники","Кассиры выбираются при открытии смены. Администратор работает через отдельную сессию в настройках.",onAction={employeeTarget="";employeeOpened=false;employeeModel.refresh()},tag="settingsEmployees",icon="customer") {
+                                if((employeeUi.snapshot?.employees ?: employees).isEmpty()) SettingsEmpty("Сотрудников пока нет.")
+                                (employeeUi.snapshot?.employees ?: employees).forEach {employee->
+                                    SettingsDirectoryRow(employee.name,employee.phone,Modifier.testTag("employee:${employee.id}"),if(admin.active) { {employeeTarget=employee.id;employeeOpened=false;employeeModel.refresh()} } else null)
+                                }
+                                employeeUi.message?.takeIf {employeeTarget==null}?.let {MposNotice(it,true)}
                             }
-                            employeeUi.message?.takeIf {employeeTarget==null}?.let {MposNotice(it,true)}
-                        }
-                    },
-                    {
-                        SettingsCard("Поставщики товаров","Здесь настраиваются поставщики и товары, которые закреплены за каждым поставщиком.",onAction={supplierTarget="";supplierOpened=false;supplierModel.refresh()},tag="settingsSuppliers",operatorEditable=true,icon="delivery") {
-                            if((supplierUi.snapshot?.suppliers ?: suppliers).isEmpty()) SettingsEmpty("Поставщиков пока нет.")
-                            (supplierUi.snapshot?.suppliers ?: suppliers).forEach {supplier->
-                                SettingsDirectoryRow(supplier.name,"${supplier.productIds.size} закрепл. товаров",Modifier.testTag("supplier:${supplier.id}"),{supplierTarget=supplier.id;supplierOpened=false;supplierModel.refresh()})
+                        },
+                        {
+                            SettingsCard("Поставщики товаров","Здесь настраиваются поставщики и товары, которые закреплены за каждым поставщиком.",onAction={supplierTarget="";supplierOpened=false;supplierModel.refresh()},tag="settingsSuppliers",operatorEditable=true,icon="delivery") {
+                                if((supplierUi.snapshot?.suppliers ?: suppliers).isEmpty()) SettingsEmpty("Поставщиков пока нет.")
+                                (supplierUi.snapshot?.suppliers ?: suppliers).forEach {supplier->
+                                    SettingsDirectoryRow(supplier.name,"${supplier.productIds.size} закрепл. товаров",Modifier.testTag("supplier:${supplier.id}"),{supplierTarget=supplier.id;supplierOpened=false;supplierModel.refresh()})
+                                }
                             }
-                        }
-                    },
-                    {SettingsDictionaryCard(SettingKind.DELIVERY,dictionaries,admin.active,{edit(it)})},
-                    {SettingsDictionaryCard(SettingKind.DISCOUNT,dictionaries,admin.active,{edit(it)})},
-                    {SettingsDictionaryCard(SettingKind.RECEIPT_LABEL,dictionaries,admin.active,{edit(it)})}
-                )
-                if(wide) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(18.dp)) {
-                    repeat(2) {column->Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(18.dp)) {
-                        cards.filterIndexed {index,_->index%2==column}.forEach {it()}
-                    }}
-                } else Column(verticalArrangement=Arrangement.spacedBy(18.dp)) {cards.forEach {it()}}
-            }
+                        },
+                        {SettingsDictionaryCard(SettingKind.DELIVERY,dictionaries,admin.active,{edit(it)})},
+                        {SettingsDictionaryCard(SettingKind.DISCOUNT,dictionaries,admin.active,{edit(it)})},
+                        {SettingsDictionaryCard(SettingKind.RECEIPT_LABEL,dictionaries,admin.active,{edit(it)})}
+                    )
+                    if(wide) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(18.dp)) {
+                        repeat(2) {column->Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(18.dp)) {
+                            cards.filterIndexed {index,_->index%2==column}.forEach {it()}
+                        }}
+                    } else Column(verticalArrangement=Arrangement.spacedBy(18.dp)) {cards.forEach {it()}}
+                }
 
+            }
         }
-    }
 
-    if(entry!=null && (admin.active || entry!!.kind!=SettingKind.DISCOUNT)) SettingsEntryDialog(entry!!,entryRevision,model) {entry=null;model.dismiss()}
-    if(plannedAccess) MposDialog("Администрирование",{plannedAccess=false}) {
-        Text("Для изменения справочников войдите в администрирование.")
-        MposButton("Понятно",{plannedAccess=false})
-    }
+        if(entry!=null && (admin.active || entry!!.kind!=SettingKind.DISCOUNT)) SettingsEntryDialog(entry!!,entryRevision,model) {entry=null;model.dismiss()}
+        if(plannedAccess) MposDialog("Администрирование",{plannedAccess=false}) {
+            Text("Для изменения справочников войдите в администрирование.")
+            MposButton("Понятно",{plannedAccess=false})
+        }
 
-    if(panel && admin.active) {
-        androidx.activity.compose.BackHandler {panel=false}
-        Column(Modifier.fillMaxSize().safeDrawingPadding().testTag("adminPanelScreen")) {
-            if(navigation!=null) MposAppBar {}
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(26.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(16.dp)) {
-                    MposButton("Назад",{panel=false},style=ActionStyle.Outline)
-                    Text("Панель администратора",fontSize=24.sp,fontWeight=FontWeight.ExtraBold)
-                }
-                val modules=listOf(
-                    AdminModule("loyalty","Программа лояльности","Программы, правила начисления, подарки и база клиентов.","settingsLoyalty") {loyalty=true},
-                    AdminModule("network","Сетевые настройки","Синхронизация, подключение принтера и сетевые конфигурации.","settingsNetwork") {network=true},
-                    AdminModule("company","Реквизиты организации","Название заведения, юридическое лицо, адрес и адрес доставки.") {company=true},
-                    AdminModule("inventory","Инвентаризация","График пересчёта, список товаров, проведение и история.","settingsInventory") {panel=false;onInventory?.invoke()},
-                    AdminModule("analytics","Учёт и аналитика","Продажи, возвраты, прибыль, расход продукции и складские движения.","settingsAnalytics") {panel=false;navigation?.navigate?.invoke("analytics")},
-                    AdminModule("admin","Управление","Сотрудники, допуск к смене, ставки и контакты владельца.","settingsManagement") {management=true}
-                )
-                val allowedModules=modules.filter { module ->
-                    (navigation?.siteEnabled != false || module.tag != "settingsLoyalty") &&
-                        (admin.access != AdminAccess.TEMPORARY || module.tag !in setOf("settingsNetwork","settingsAnalytics","settingsManagement"))
-                }
-                if(admin.access==AdminAccess.TEMPORARY) Text("Временный доступ · осталось ${admin.remainingMinutes ?: 0} мин.")
-                BoxWithConstraints(Modifier.fillMaxWidth().widthIn(max=1080.dp)) {
-                    val columns=if(maxWidth>760.dp) 2 else 1
-                    Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                        allowedModules.chunked(columns).forEach {row->Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {row.forEach {module->AdminModuleCard(module,Modifier.weight(1f))};repeat(columns-row.size) {Spacer(Modifier.weight(1f))}}}
+        if(panel && admin.active) {
+            androidx.activity.compose.BackHandler {panel=false}
+            Column(Modifier.fillMaxSize().safeDrawingPadding().testTag("adminPanelScreen")) {
+                if(navigation!=null) MposAppBar {}
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(26.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(16.dp)) {
+                        MposButton("Назад",{panel=false},style=ActionStyle.Outline)
+                        Text("Панель администратора",fontSize=24.sp,fontWeight=FontWeight.ExtraBold)
                     }
+                    val modules=listOf(
+                        AdminModule("loyalty","Программа лояльности","Программы, правила начисления, подарки и база клиентов.","settingsLoyalty") {loyalty=true},
+                        AdminModule("network","Сетевые настройки","Синхронизация, подключение принтера и сетевые конфигурации.","settingsNetwork") {network=true},
+                        AdminModule("company","Реквизиты организации","Название заведения, юридическое лицо, адрес и адрес доставки.") {company=true},
+                        AdminModule("inventory","Инвентаризация","График пересчёта, список товаров, проведение и история.","settingsInventory") {panel=false;onInventory?.invoke()},
+                        AdminModule("analytics","Учёт и аналитика","Продажи, возвраты, прибыль, расход продукции и складские движения.","settingsAnalytics") {panel=false;navigation?.navigate?.invoke("analytics")},
+                        AdminModule("admin","Управление","Сотрудники, допуск к смене, ставки и контакты владельца.","settingsManagement") {management=true}
+                    )
+                    val allowedModules=modules.filter { module ->
+                        (navigation?.siteEnabled != false || module.tag != "settingsLoyalty") &&
+                            (admin.access != AdminAccess.TEMPORARY || module.tag !in setOf("settingsNetwork","settingsAnalytics","settingsManagement"))
+                    }
+                    if(admin.access==AdminAccess.TEMPORARY) Text("Временный доступ · осталось ${admin.remainingMinutes ?: 0} мин.")
+                    BoxWithConstraints(Modifier.fillMaxWidth().widthIn(max=1080.dp)) {
+                        val columns=if(maxWidth>760.dp) 2 else 1
+                        Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                            allowedModules.chunked(columns).forEach {row->Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {row.forEach {module->AdminModuleCard(module,Modifier.weight(1f))};repeat(columns-row.size) {Spacer(Modifier.weight(1f))}}}
+                        }
+                    }
+                    MposButton("Закрыть сессию администрирования",{panel=false;accessModel.logout()},Modifier.fillMaxWidth().heightIn(min=64.dp).testTag("adminLogout"),style=ActionStyle.Danger)
                 }
-                MposButton("Закрыть сессию администрирования",{panel=false;accessModel.logout()},Modifier.fillMaxWidth().heightIn(min=64.dp).testTag("adminLogout"),style=ActionStyle.Danger)
             }
         }
+        MposTopNotice(employeeNotice ?: supplierNotice ?: dictionaryNotice)
     }
     planned?.let {title->MposDialog(title,{planned=null}) {
         Text("Будет реализовано",Modifier.testTag("settingsPlannedNotice"),style=MaterialTheme.typography.titleMedium)
