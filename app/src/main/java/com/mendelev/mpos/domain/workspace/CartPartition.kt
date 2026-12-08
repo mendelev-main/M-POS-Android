@@ -26,7 +26,7 @@ object CartPartitionRules {
             val line=if(frozen!=null) original.copy(discount=frozen,discountEdited=true) else original
             val available=CatalogRules.decimal(line.quantity,9,"Количество").toBigDecimal()
             if(available.signum()<=0) invalid("Некорректное количество в чеке")
-            val moved=quantities[line.id]?.let {CatalogRules.decimal(it,9,"Количество").toBigDecimal()} ?: BigDecimal.ZERO
+            val moved=quantities[line.id]?.let {CatalogRules.decimal(it,if(line.soldByWeight) 3 else 9,"Количество").toBigDecimal()} ?: BigDecimal.ZERO
             if(moved.signum()<0 || moved>available) invalid("Количество должно быть от нуля до ${line.quantity}")
             val remaining=available-moved
             if(remaining.signum()>0) left+=line.copy(quantity=CatalogRules.canonical(remaining))

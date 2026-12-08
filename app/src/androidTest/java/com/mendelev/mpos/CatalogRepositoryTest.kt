@@ -12,6 +12,31 @@ import org.junit.Test
 import java.util.UUID
 
 class CatalogRepositoryTest {
+    @Test fun convertingStockUnitClosesOldLedgerUnitAndOpensNewOneAtomically(): Unit=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
+        try {
+            val catalog=CatalogRepository(db);catalog.initialize()
+            val original=ProductInput("p",null,"Сыр",null,"8","4","10",null,true,"create")
+            catalog.saveProduct(original)
+            val converted=original.copy(expectedRevision=1,expectedStockRevision=1,unit="kg",displayUnit="kg",
+                stock="5",cost="8",commandId="convert",unitChangeConfirmed=true)
+            try {
+                CatalogRepository(db,afterProductWrite={throw IllegalStateException("rollback")}).saveProduct(converted)
+                fail("Expected rollback")
+            } catch(_:IllegalStateException) {}
+            assertEquals("piece",db.catalog().product("p")!!.unit)
+            assertEquals("10",db.catalog().balance("p")!!.quantity)
+            assertEquals(1,db.catalog().movementCount("p"))
+            assertEquals("p",catalog.saveProduct(converted))
+            assertEquals("p",catalog.saveProduct(converted))
+            assertEquals("kg",db.catalog().product("p")!!.unit)
+            assertEquals("5",db.catalog().balance("p")!!.quantity)
+            assertEquals(2L,db.catalog().balance("p")!!.revision)
+            val movements=db.catalog().stockHistory("p").map {it.unit to it.delta}.toSet()
+            assertEquals(setOf("piece" to "10","piece" to "-10","kg" to "5"),movements)
+        } finally {db.close()}
+    }
+
     private val context: Context get() = ApplicationProvider.getApplicationContext()
     private fun input(id: String="p", command: String="create", revision: Long?=null, stockRevision: Long?=null,
         stock: String="10", edited: Boolean=false, name: String="Чай") =
@@ -38,6 +63,28 @@ class CatalogRepositoryTest {
         } finally {
             db.close()
         }
+    }
+
+    @Test fun aBoundBarcodeRetainsPrimarySkuAndSurvivesAnOlderCardDraft(): Unit=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
+        try {
+            val repo=CatalogRepository(db);repo.initialize()
+            repo.saveProduct(input().copy(details=ProductDetails(sku="TEA")))
+            repo.saveProduct(input(id="coffee",command="coffee",name="Кофе"))
+            val oldCard=repo.editorSnapshot("p").details
+            val code="0012345678905"
+            val revision=repo.dao.product("p")!!.revision
+            repo.bindBarcode("p",code)
+            repo.bindBarcode("p",code)
+            assertEquals(revision,repo.dao.product("p")!!.revision)
+            expectFailure {repo.bindBarcode("coffee",code)}
+            expectFailure {repo.saveProduct(input(id="water",command="water",name="Вода").copy(details=ProductDetails(sku=code)))}
+            repo.saveProduct(input(command="edit",revision=revision).copy(details=oldCard.copy(note="Обновлено")))
+            assertEquals(listOf("p"),repo.productIdsForSku(code))
+            assertEquals(listOf("p"),repo.productIdsForSku("TEA"))
+            assertTrue(repo.productIdsForSku(code.trimStart('0')).isEmpty())
+            assertEquals(listOf(code),repo.editorSnapshot("p").details.barcodes)
+        } finally {db.close()}
     }
 
     @Test fun cardCostEditPersistsWithoutStockMovementAndRejectsStaleOrInvalidInput() = runBlocking {

@@ -72,6 +72,7 @@ class ReceiptPaymentCorrectionRepository(private val db: CatalogDatabase,private
             if(r.payload!=baseline) throw CatalogFailure("conflict","Чек изменился. Откройте изменение оплаты заново")
             if(db.refunds().forReceipt(receiptId)!=null) throw CatalogFailure("receipt","Способ оплаты возвращённого чека изменить нельзя")
             val s=ReceiptCodec.decode(r.payload)
+            if(s.terminalReceipt!=null) throw CatalogFailure("receipt","Способ оплаты зафиксирован в чеке iKassa")
             if(s.payment.parts.size!=1) throw CatalogFailure("receipt","Изменение разделённой оплаты пока недоступно")
             val shift=db.shifts().shift(r.shiftId) ?: throw CatalogFailure("receipt","Не найдена смена чека")
             val current=db.shifts().active().singleOrNull()

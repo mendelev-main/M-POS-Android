@@ -26,6 +26,28 @@ class CatalogRepository(private val db: CatalogDatabase, val photos: ProductPhot
         (imported-local.filterValues {it.sellingBasis=="stock-unit"}.keys)+local.filterValues {it.sellingBasis=="recipe-batch"}.keys
     }.distinctUntilChanged()
     suspend fun usage(id: String)=db.productUsage(id)
+    suspend fun productIdsForSku(sku: String): List<String> = db.withTransaction {
+        com.mendelev.mpos.scanner.scannerMatches(WorkspaceRepository(db).readCatalog().products,sku).map {it.id}
+    }
+    suspend fun receivingProduct(id: String): com.mendelev.mpos.domain.warehouse.ReceivingProduct? = db.withTransaction {
+        val p=dao.product(id)?.takeIf {it.type=="simple"} ?: return@withTransaction null
+        val b=dao.balance(id) ?: return@withTransaction null
+        com.mendelev.mpos.domain.warehouse.ReceivingProduct(p.id,p.name,p.unit,p.revision,b.revision,b.quantity,p.cost,p.noStockTracking,db.productDetails(p.id).dynamicPrice)
+    }
+    suspend fun bindBarcode(id: String, rawCode: String) = db.adminTransaction {
+        val code=rawCode.trim()
+        if(code.isEmpty() || code.length>80 || code.any(Char::isISOControl))
+            throw CatalogFailure("sku","Код: до 80 символов без переносов")
+        val product=dao.product(id)?.takeIf {it.type=="simple"}
+            ?: throw CatalogFailure("sku","Товар недоступен для приёмки")
+        val owners=com.mendelev.mpos.scanner.scannerMatches(WorkspaceRepository(db).readCatalog().products,code)
+        if(owners.any {it.id!=id}) throw CatalogFailure("sku","Этот код уже используется другим товаром")
+        if(owners.any {it.id==id}) return@adminTransaction
+        val details=db.productDetails(id)
+        if(details.barcodes.size>=100) throw CatalogFailure("sku","У товара уже 100 дополнительных кодов")
+        db.workspace().put(WorkspaceDocument(ProductDetailsCodec.PREFIX+id,product.revision,
+            ProductDetailsCodec.encode(id,details.copy(barcodes=details.barcodes+code).validated())))
+    }
     suspend fun editorSnapshot(id: String): CatalogEditorSnapshot = db.withTransaction {
         val product=dao.product(id) ?: throw CatalogFailure("conflict", "Товар больше не существует")
         val options=dao.modifierOptions(id)
@@ -66,11 +88,16 @@ class CatalogRepository(private val db: CatalogDatabase, val photos: ProductPhot
             val old = dao.product(input.id)
             if (old?.revision != input.expectedRevision) throw CatalogFailure("conflict", "Товар изменился. Перечитайте карточку перед сохранением")
             if (input.categoryId != null && dao.category(input.categoryId) == null) throw CatalogFailure("category", "Категория больше не существует")
-            if (old != null && (old.type != input.type || old.type=="simple" && old.unit != input.unit))
-                throw CatalogFailure("type", "Тип и базовая единица уже назначены. Создайте отдельный товар")
+            val stockUnitChanged=old?.type=="simple" && old.unit!=input.unit
+            if (old != null && (old.type!=input.type || stockUnitChanged && (!input.unitChangeConfirmed || !input.stockEdited)))
+                throw CatalogFailure("type", "Подтвердите пересчёт при изменении складской единицы")
             val balance = dao.balance(input.id)
             if (old != null && input.stockEdited && balance?.revision != input.expectedStockRevision)
                 throw CatalogFailure("conflict", "Остаток изменился. Перечитайте карточку: введённое значение не сохранено")
+            if(stockUnitChanged) {
+                com.mendelev.mpos.core.access.Administration.session.requireCapability(com.mendelev.mpos.core.access.AdminCapability.PRODUCT_VALUES)
+                requireStockUnitChangeAvailable(input.id)
+            }
             val display = quantityUnit(input.displayUnit); val base = quantityUnit(input.unit)
             fun baseQuantity(value: String) = CatalogRules.canonical(display.convert(value.toBigDecimal(), base)).also {
                 val n = it.toBigDecimal()
@@ -87,12 +114,32 @@ class CatalogRepository(private val db: CatalogDatabase, val photos: ProductPhot
                 noStockTracking=input.noStockTracking, allowNegativeStock=input.allowNegativeStock,
                 minimumStock=input.minimumStock?.let(::baseQuantity), purchaseLabel=input.purchaseLabel,
                 packSize=input.packSize?.let(::baseQuantity), recipeYield=input.recipeYield, photoId=input.photoId)
+            val unitChangeAt=if(stockUnitChanged) System.currentTimeMillis() else null
+            if(unitChangeAt!=null && balance!=null) {
+                val previous=balance.quantity.toBigDecimal()
+                if(previous.signum()!=0) dao.movement(MovementEntity(UUID.randomUUID().toString(),input.id,
+                    CatalogRules.canonical(previous.negate()),"product_card",
+                    CatalogRules.fingerprint("stock.unit.close",input.commandId),unitChangeAt,"Смена единицы измерения"))
+            }
             if (old == null) dao.insertProduct(product) else dao.updateProduct(product)
             val details = if (old == null && input.details?.sku.isNullOrBlank()) {
                 (input.details ?: ProductDetails()).copy(sku = UUID.randomUUID().toString().replace("-", "").takeLast(20))
             } else input.details
-            details?.let {
-                db.workspace().put(WorkspaceDocument(ProductDetailsCodec.PREFIX + input.id, product.revision, ProductDetailsCodec.encode(input.id, it)))
+            val detailsKey=ProductDetailsCodec.PREFIX+input.id
+            val priorMetadata=db.workspace().document(detailsKey)
+            val previousDetails=priorMetadata?.let {ProductDetailsCodec.decode(it.payload,input.id)}
+            if(!details?.sku.isNullOrEmpty() && details?.sku!=previousDetails?.sku) {
+                val owners=com.mendelev.mpos.scanner.scannerMatches(WorkspaceRepository(db).readCatalog().products,details!!.sku)
+                if(owners.any {it.id!=input.id}) throw CatalogFailure("sku","Этот код уже используется другим товаром")
+            }
+            val samples=previousDetails?.minimumStockSamples.orEmpty()
+            val manualMinimumChanged=old?.minimumStock!=product.minimumStock || stockUnitChanged
+            val nextDetails=details ?: priorMetadata?.takeIf {manualMinimumChanged && samples.isNotEmpty()}?.let {
+                ProductDetailsCodec.decode(it.payload,input.id)
+            }
+            nextDetails?.let {
+                val value=it.copy(minimumStockSamples=if(manualMinimumChanged) emptyList() else samples,barcodes=previousDetails?.barcodes.orEmpty())
+                db.workspace().put(WorkspaceDocument(detailsKey,product.revision,ProductDetailsCodec.encode(input.id,value)))
             }
             afterProductWrite?.invoke() // fault seam: rollback must be proved against the actual Room transaction.
             dao.clearRecipe(input.id)
@@ -114,11 +161,13 @@ class CatalogRepository(private val db: CatalogDatabase, val photos: ProductPhot
             } })
             if (input.type == "simple" && (old == null || input.stockEdited)) {
                 val targetText = baseQuantity(input.stock)
-                val target = targetText.toBigDecimal(); val delta = target - (balance?.quantity?.toBigDecimal() ?: java.math.BigDecimal.ZERO)
-                val next = BalanceEntity(input.id, targetText, (balance?.revision ?: 0) + if (delta.signum() != 0 || old == null || old.noStockTracking != input.noStockTracking) 1 else 0)
+                val target=targetText.toBigDecimal()
+                val delta=if(stockUnitChanged) target else target-(balance?.quantity?.toBigDecimal() ?: java.math.BigDecimal.ZERO)
+                val next = BalanceEntity(input.id, targetText, (balance?.revision ?: 0) + if (stockUnitChanged || delta.signum() != 0 || old == null || old.noStockTracking != input.noStockTracking) 1 else 0)
                 if (balance == null) dao.insertBalance(next) else dao.updateBalance(next)
                 if (delta.signum() != 0) dao.movement(MovementEntity(UUID.randomUUID().toString(), input.id, CatalogRules.canonical(delta),
-                    if (old == null) "opening" else "product_card", input.commandId, System.currentTimeMillis()))
+                    if (old == null) "opening" else "product_card", input.commandId, unitChangeAt ?: System.currentTimeMillis(),
+                    if(stockUnitChanged) "Смена единицы измерения" else null))
             }
             if (input.type == "simple" && old != null && !input.stockEdited && old.noStockTracking != input.noStockTracking) {
                 val current=balance ?: error("Нет складского baseline")
@@ -130,6 +179,26 @@ class CatalogRepository(private val db: CatalogDatabase, val photos: ProductPhot
             input.id
         }
     }
+    private suspend fun requireStockUnitChangeAvailable(id: String) {
+        if(dao.recipeUses(id)>0 || dao.modifierUses(id)>0)
+            throw CatalogFailure("unit","Товар используется в рецептуре или модификаторах. Обновите связи перед сменой единицы")
+        val workspace=db.workspace()
+        val current=workspace.document("current")?.let {WorkspaceCodec.cart(it.payload)}
+        val parked=workspace.documentsByPrefix("parked:").map {WorkspaceCodec.parked(it.id,it.revision,it.payload).cart}
+        if((listOfNotNull(current)+parked).any {cart->cart.lines.any {id in it.references}})
+            throw CatalogFailure("unit","Завершите или измените текущие и отложенные заказы с этим товаром")
+        val purchase=workspace.document(PurchaseDraftCodec.KEY)?.let {PurchaseDraftCodec.decode(it.payload)}
+        val receiving=workspace.document(ReceivingCodec.KEY)?.let {ReceivingCodec.decode(it.payload)}.orEmpty()
+        if(purchase?.lines?.any {it.productId==id}==true ||
+            PurchaseOrderStore(db).all().any {it.status=="pending" && it.source.lines.any {line->line.productId==id}} ||
+            receiving.any {it.draft?.lines?.any {line->line.product.id==id}==true})
+            throw CatalogFailure("unit","Завершите открытые закупки и приёмки с этим товаром")
+        if(InventoryRecordStore(db).hasActiveProduct(id))
+            throw CatalogFailure("unit","Завершите инвентаризацию с этим товаром")
+        if(db.sales().unrefundedStockUse(id))
+            throw CatalogFailure("unit","Товар списан в чеке, который можно вернуть. Сохраните исходную единицу или заведите новый товар")
+    }
+
     suspend fun saveCategory(id: String, expectedRevision: Long?, rawName: String, commandId: String, color: String = CategoryAppearance.DEFAULT_COLOR, symbol: String = "", channels: CategoryChannels? = null): String {
         val name = CatalogRules.name(rawName, 100); val key = CatalogRules.key(name)
         val cleanColor=CategoryAppearance.color(color); val cleanSymbol=CategoryAppearance.symbol(symbol)

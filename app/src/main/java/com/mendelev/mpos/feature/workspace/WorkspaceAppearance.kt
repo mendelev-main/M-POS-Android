@@ -1,5 +1,6 @@
 package com.mendelev.mpos.feature.workspace
 
+import com.mendelev.mpos.domain.catalog.WeightSale
 import com.mendelev.mpos.core.ui.isMposDarkTheme
 import com.mendelev.mpos.core.ui.LocalMposTopNavigation
 import androidx.compose.foundation.*
@@ -108,7 +109,7 @@ internal enum class PosTone { Neutral, Info, Zone, Primary, Warning, Demand }
         stock=projection.first;availability=projection.second
     }
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.Bottom) {
-        Text(if(product.price.toBigDecimal().signum()==0) "Ввести цену" else posMoney(product.price.toBigDecimal()),Modifier.weight(1f).alignByBaseline(),
+        Text(if(product.price.toBigDecimal().signum()==0) "Ввести цену" else posMoney(product.price.toBigDecimal())+if(product.sellingBasis==WeightSale.BASIS) "/кг" else "",Modifier.weight(1f).alignByBaseline(),
             style=MaterialTheme.typography.titleSmall.copy(fontSize=13.sp,fontWeight=FontWeight.ExtraBold),maxLines=1,overflow=TextOverflow.Ellipsis)
         Text(stock,style=MaterialTheme.typography.bodySmall.copy(fontSize=11.5.sp,fontWeight=FontWeight.SemiBold),maxLines=1,
             color=if(stock.replace(',','.').toBigDecimalOrNull()?.let {it<=java.math.BigDecimal(3)}==true) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,

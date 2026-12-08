@@ -56,8 +56,8 @@ class WorkspaceViewModel(private val repo: WorkspaceRepository): ViewModel() {
         val command=UUID.randomUUID().toString()
         enqueue { repo.cart(action,command,owner);withContext(Dispatchers.Main) {done()} }
     }
-    fun add(p: WorkspaceProduct, selected: Set<String> = emptySet(), manual: String? = null, expectedOwner: String? = null, done: () -> Unit = {}) =
-        cart(CartAction.Add(p.id,p.revision,selected.toSet(),manual,UUID.randomUUID().toString()),expectedOwner,done)
+    fun add(p: WorkspaceProduct, selected: Set<String> = emptySet(), manual: String? = null, expectedOwner: String? = null, weightGrams: String? = null, done: () -> Unit = {}) =
+        cart(CartAction.Add(p.id,p.revision,selected.toSet(),manual,UUID.randomUUID().toString(),weightGrams),expectedOwner,done)
     fun options(action: CartAction.SetOptions,owner: String,done: ()->Unit)=cart(action,owner,done)
     fun step(id: String,delta: Int,owner: String? = null) = cart(CartAction.Step(id,delta),owner)
     fun splitOrder(quantities:Map<String,String>,newSession:String,label:String,revision:Long,owner:String,command:String,done:()->Unit) {

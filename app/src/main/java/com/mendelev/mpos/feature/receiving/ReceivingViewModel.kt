@@ -14,6 +14,7 @@ import java.util.UUID
 
 data class ReceivingUi(val snapshot: ReceivingSnapshot?=null,val form: ReceivingDraft?=null,val pending: Boolean=false,val blocked: Boolean=true,
     val unresolved: ReceivingCommand?=null,val message: String?=null,val preview: ReceivingPreview?=null,val canEdit: Boolean=false,val saving: Boolean=false,val autoError: String?=null,val suggestedAmounts: Set<String> = emptySet()) {
+    val amountsToReview get()=suggestedAmounts+form?.lines.orEmpty().filter {it.scanAmountUnreviewed}.map {it.product.id}
     val saved get()=form?.let {d->snapshot?.records?.find {it.orderId==d.key}?.draft}
     val dirty get()=form!=saved
 }
@@ -26,13 +27,18 @@ class ReceivingViewModel(private val access: ReceivingAccess,private val autoSav
     private var autoJob: Job?=null
     private var autoCommand: ReceivingCommand?=null
     private val suggestedPrices=mutableMapOf<String,java.math.BigDecimal>()
+    fun scanNotice(message: String,isError: Boolean=false)=feedback.show(message,isError=isError)
+
     fun reviewAmount(id: String) {
-        if(!available() || id !in state.value.suggestedAmounts) return
+        if(!available() || id !in state.value.amountsToReview) return
         update {it.copy(suggestedAmounts=it.suggestedAmounts-id,message=null)}
+        if(state.value.form?.lines?.any {it.product.id==id && it.scanAmountUnreviewed}==true)
+            change {d->d.copy(lines=d.lines.map {if(it.product.id==id) it.copy(scanAmountUnreviewed=false) else it})}
     }
     private fun amountsReviewed(): Boolean {
         val ui=state.value
-        if(ui.form?.lines?.any {it.product.id in ui.suggestedAmounts}!=true) return true
+        val review=ui.amountsToReview
+        if(ui.form?.lines.orEmpty().none {it.product.id in review}) return true
         update {it.copy(preview=null,message=null)}
         feedback.show("Нужно проверить все строки сумм",isError=true)
         return false
@@ -43,7 +49,7 @@ class ReceivingViewModel(private val access: ReceivingAccess,private val autoSav
         if(value==before.total) return
         suggestedPrices.remove(id)
         update {it.copy(suggestedAmounts=it.suggestedAmounts-id)}
-        line(id) {it.copy(total=value,priceMode="total",unitPrice="")}
+        line(id) {it.copy(total=value,priceMode="total",unitPrice="",scanAmountUnreviewed=false)}
     }
     private suspend fun flushAuto(): Boolean = writes.withLock {
         while(true) {
@@ -95,7 +101,7 @@ class ReceivingViewModel(private val access: ReceivingAccess,private val autoSav
             try {val s=withContext(Dispatchers.IO) {access.snapshot()}
                 val current=state.value.form
                 val saved=current?.let {d->s.records.find {r->r.orderId==d.key}?.draft}
-                val next=saved?.let {synchronizeOrder(it,s)}
+                val next=saved?.let {synchronizeOrder(it,s)}?.let {d->d.copy(lines=d.lines.map(::editableLine))}
                 update {it.copy(snapshot=s,form=next,blocked=false)}
             }
             catch(e:CancellationException) {throw e}
@@ -109,29 +115,37 @@ class ReceivingViewModel(private val access: ReceivingAccess,private val autoSav
         val latest=s.orders.find {it.id==order.id} ?: return d
         if(latest.status!="pending") return d
         val ids=latest.source.lines.map {it.productId}.toSet()
-        if(latest==order && d.lines.all {it.product.id in ids}) return d
+        if(latest==order && d.lines.all {it.product.id in ids || it.outsideOrder}) return d
         val rebased=ReceivingRules.synchronizeOrder(d,latest,s.products)
         val added=ReceivingRules.open(d.id,latest,s.products).lines.filter {line->d.lines.none {it.product.id==line.product.id}}.associateBy {it.product.id}
         val next=rebased.copy(lines=rebased.lines.map {line->
             val fresh=added[line.product.id] ?: return@map line
+            if(d.scanCounting) return@map fresh.copy(quantity="0")
             val price=ReceivingAmountDefaults.cost(fresh.product) ?: return@map fresh
             suggestedPrices[fresh.product.id]=price
             fresh.copy(total=ReceivingAmountDefaults.amount(fresh,price).orEmpty())
         })
-        suggestedPrices.keys.retainAll(ids)
-        update {it.copy(suggestedAmounts=(it.suggestedAmounts+added.keys.filter {id->id in suggestedPrices}).intersect(ids))}
+        val retainedIds=next.lines.map {it.product.id}.toSet()
+        suggestedPrices.keys.retainAll(retainedIds)
+        update {it.copy(suggestedAmounts=(it.suggestedAmounts+added.keys.filter {id->!d.scanCounting && id in suggestedPrices}).intersect(retainedIds))}
         return next
     }
-    fun open(id: String) {
+    private fun editableLine(line: ReceivingLine): ReceivingLine {
+        val total=ReceivingRules.priceMode(line,"total")
+        val normalized=PurchaseDraftRules.editableUnit(total.purchaseLine())
+        return total.copy(quantity=normalized.quantity,unit=normalized.unit,packSize=normalized.packSize,contentUnit=normalized.contentUnit)
+    }
+
+    fun open(id: String,scanCounting: Boolean=false) {
         if(!available()) return
-        if(state.value.dirty || autoCommand!=null) {if(autoSaveEnabled) afterAutosave {open(id)};return}
+        if(state.value.dirty || autoCommand!=null) {if(autoSaveEnabled) afterAutosave {open(id,scanCounting)};return}
         val s=state.value.snapshot ?: return
         val existing=s.records.find {it.orderId==id}?.draft
         if(existing!=null) {
             suggestedPrices.clear()
             try {
                 val updated=synchronizeOrder(existing,s)
-                val normalized=updated.copy(lines=updated.lines.map {ReceivingRules.priceMode(it,"total")})
+                val normalized=updated.copy(lines=updated.lines.map(::editableLine))
                 update {it.copy(form=normalized,preview=null,message=null,suggestedAmounts=suggestedPrices.keys.toSet())}
                 if(normalized!=existing) autosave()
             } catch(_:CatalogFailure) {
@@ -142,21 +156,27 @@ class ReceivingViewModel(private val access: ReceivingAccess,private val autoSav
         val o=s.orders.find {it.id==id} ?: return
         try {
             suggestedPrices.clear()
-            val opened=ReceivingRules.open(UUID.randomUUID().toString(),o,s.products).copy(working=autoSaveEnabled)
-            val d=opened.copy(lines=opened.lines.map {line->
+            val opened=ReceivingRules.open(UUID.randomUUID().toString(),o,s.products).copy(working=autoSaveEnabled,scanCounting=scanCounting)
+            val d=opened.copy(lines=opened.lines.map(::editableLine).map {original->
+                if(scanCounting) return@map original.copy(quantity="0")
+                val line=original
                 val price=ReceivingAmountDefaults.cost(line.product)
                 if(price==null) line else {suggestedPrices[line.product.id]=price;line.copy(total=ReceivingAmountDefaults.amount(line,price).orEmpty())}
             })
-            update {it.copy(form=d,preview=null,message=null,suggestedAmounts=suggestedPrices.keys.toSet())};save()
+            update {it.copy(form=d,preview=null,message=null,suggestedAmounts=if(scanCounting) emptySet() else suggestedPrices.keys.toSet())};save()
         } catch(e:CatalogFailure) {update {it.copy(message=e.message)}}
     }
-    fun standalone() {
+    fun standalone(key: String=ReceivingRules.STANDALONE) {
         if(!available()) return
-        if(state.value.dirty || autoCommand!=null) {if(autoSaveEnabled) afterAutosave {standalone()};return}
+        if(state.value.dirty || autoCommand!=null) {if(autoSaveEnabled) afterAutosave {standalone(key)};return}
         val s=state.value.snapshot ?: return
         suggestedPrices.clear()
-        val saved=s.records.find {it.orderId==ReceivingRules.STANDALONE}?.draft
-        update {it.copy(form=saved ?: ReceivingDraft(UUID.randomUUID().toString(),null,lines=emptyList(),working=autoSaveEnabled),preview=null,message=null)}
+        require(ReceivingRules.isStandaloneKey(key))
+        val saved=s.records.find {it.orderId==key}?.draft
+        val separate=key!=ReceivingRules.STANDALONE
+        val id=if(separate) ReceivingRules.standaloneId(key) else UUID.randomUUID().toString()
+        update {it.copy(form=saved?.let {d->d.copy(lines=d.lines.map(::editableLine))} ?: ReceivingDraft(id,null,lines=emptyList(),
+            working=autoSaveEnabled,separateStandalone=separate),preview=null,message=null,suggestedAmounts=emptySet())}
         if(saved==null) save()
     }
     fun supplier(id: String) {
@@ -170,8 +190,53 @@ class ReceivingViewModel(private val access: ReceivingAccess,private val autoSav
         change {d->if(d.lines.any {it.product.id==id}) d else d.copy(lines=d.lines+ReceivingLine(p,"",p.unit,"",p.unit))}
     }
     fun remove(id: String) {
-        if(state.value.form?.order!=null) return
+        val draft=state.value.form ?: return
+        if(!available() || (draft.order!=null && draft.lines.none {it.product.id==id && it.outsideOrder})) return
+        suggestedPrices.remove(id)
+        update {it.copy(suggestedAmounts=it.suggestedAmounts-id)}
         change {it.copy(lines=it.lines.filterNot {l->l.product.id==id})}
+    }
+
+    fun beginScanCounting(reset: Boolean): Boolean {
+        val draft=state.value.form ?: return false
+        if(!available() || draft.order==null || state.value.preview!=null) return false
+        if(draft.scanCounting) return true
+        if(reset) {
+            suggestedPrices.clear()
+            update {it.copy(suggestedAmounts=emptySet())}
+        }
+        change {d->
+            val lines=if(reset) d.lines.map {it.copy(quantity="0",total="",priceMode="total",unitPrice="",scanAmountUnreviewed=false)} else d.lines
+            d.copy(scanCounting=true,lines=lines)
+        }
+        return true
+    }
+
+    fun addScannedQuantity(product: ReceivingProduct, increment: String, allowExtra: Boolean): Boolean {
+        val draft=state.value.form ?: return false
+        if(!available() || state.value.preview!=null) return false
+        val existing=draft.lines.find {it.product.id==product.id}
+        if(existing==null && draft.order!=null && !allowExtra) return false
+        val receivingLine=existing ?: receivingScanLine(product,draft.order!=null)
+        val quantity=try {receivingScanQuantity(receivingLine,increment)} catch(e: CatalogFailure) {
+            scanNotice(e.message ?: "Проверьте количество",true)
+            return false
+        }
+        if(existing!=null) {
+            val cost=ReceivingAmountDefaults.cost(existing.product)
+            val previousQuantity=existing.quantity.trim().replace(',','.').toBigDecimalOrNull()
+            if(cost!=null && (existing.total.isBlank() || previousQuantity?.signum()==0))
+                suggestedPrices[product.id]=cost
+            line(product.id) {it.copy(quantity=quantity,scanAmountUnreviewed=true)}
+        } else {
+            val next=receivingLine.copy(quantity=quantity,scanAmountUnreviewed=true)
+            val cost=ReceivingAmountDefaults.cost(product)
+            val suggested=cost?.let {ReceivingAmountDefaults.amount(next,it)}
+            if(cost!=null) suggestedPrices[product.id]=cost
+            if(suggested!=null) update {it.copy(suggestedAmounts=it.suggestedAmounts+product.id)}
+            change {it.copy(lines=it.lines+next.copy(total=suggested.orEmpty()))}
+        }
+        return true
     }
     fun change(edit: (ReceivingDraft)->ReceivingDraft) {if(available()) {update {it.copy(form=it.form?.let(edit)?.let {d->if(autoSaveEnabled) d.copy(working=true) else d},preview=null,message=null)};autosave()}}
     fun line(id: String,edit: (ReceivingLine)->ReceivingLine) {

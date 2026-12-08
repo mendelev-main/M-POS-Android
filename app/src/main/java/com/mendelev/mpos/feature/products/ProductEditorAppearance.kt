@@ -19,7 +19,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mendelev.mpos.core.ui.ActionStyle
 
-internal val productEditorSections=listOf("main" to "Основное","stock" to "Состав и остатки","modifiers" to "Модификаторы","usage" to "Где используется","web" to "Онлайн-меню")
+internal val productEditorSections=listOf("main" to "Основное","stock" to "Состав и остатки","modifiers" to "Модификаторы","usage" to "Связи","web" to "Онлайн-меню")
 
 /** Fullscreen pinned .product-editor; each panel uses the same frame and save/close guards. */
 @Composable internal fun ProductEditorFrame(name: String,type: String,dirty: Boolean,editing: Boolean,busy: Boolean,

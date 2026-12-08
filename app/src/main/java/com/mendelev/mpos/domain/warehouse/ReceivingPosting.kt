@@ -7,6 +7,7 @@ data class ReceivingPostCommand(val commandId: String,val actorId: String,val re
     fun validate() {
         PurchaseDraftRules.id(commandId);PurchaseDraftRules.id(actorId);require(costPolicy in 1..4)
         if(revision<1) throw CatalogFailure("receiving","Сначала сохраните черновик")
+        if(draft.lines.any {it.scanAmountUnreviewed}) throw CatalogFailure("receiving","Нужно проверить все строки сумм")
         ReceivingRules.validate(draft.copy(working=false))
     }
     fun fingerprint(): String {
@@ -29,6 +30,8 @@ object ReceivingPostingRules {
             4->ReceivingRules.preview(d,o,products,12,java.math.RoundingMode.HALF_EVEN,replaceCost=true)
             else->ReceivingRules.preview(d,o,products,2,java.math.RoundingMode.HALF_UP,replaceCost=costPolicy==3)
         }
+        val quantities=result.lines.associate {it.productId to it.actual.toBigDecimal()}
+        d.lines.forEach {line->quantities.getValue(line.product.id).takeIf {it.signum()>0}?.let {dynamicReceivingPrice(line,it)}}
         result.lines.forEach {l->
             if(costPolicy==1 && l.actual.toBigDecimal().signum()>0 && l.newCost.toBigDecimal().signum()==0 &&
                 (l.totalMinor>0 || (!l.noStockTracking && l.oldStock.toBigDecimal().signum()>0 && l.oldCost.toBigDecimal().signum()>0)))

@@ -139,6 +139,7 @@ internal object NativeRestoreValidator {
             val id=d.id.removePrefix(ProductDetailsCodec.PREFIX);val p=products.single {it.id==id};require(d.revision in 1..p.revision)
             val details=ProductDetailsCodec.decode(d.payload,id)
             require(p.type=="composite" || details.sellingBasis!="recipe-batch")
+            if(details.sellingBasis==WeightSale.BASIS) WeightSale.validate(p.type,quantityUnit(p.unit),p.price)
             details.purchaseContentUnit?.let {quantityUnit(it).convert(BigDecimal.ONE,quantityUnit(p.unit))}
         }
         docs.values.filter {it.id.startsWith(WebReceiptIndex.PREFIX)}.forEach(WebReceiptIndex::validate)
@@ -156,6 +157,9 @@ internal object NativeRestoreValidator {
         PostedReceivingStore(db).all()
         InventoryRecordStore(db).state()
         docs["checkout"]?.let {val j=JSONObject(it.payload);number(j,"version");if(j.has("discarded")) require(j.get("discarded") is Boolean);if(!j.optBoolean("discarded",false)) checkoutShape(j)}
+        docs["checkout"]?.let { require(!org.json.JSONObject(it.payload).has(SmartXAttempt.FIELD)) {
+            "В копии есть незавершённая оплата iKassa"
+        } }
         docs["split-progress"]?.let {
             val j=JSONObject(it.payload);number(j,"version");require(j.get("completed") is Boolean)
             if(!j.getBoolean("completed")) {

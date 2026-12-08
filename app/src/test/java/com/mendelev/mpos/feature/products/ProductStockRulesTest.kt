@@ -7,6 +7,42 @@ import org.junit.Test
 import java.math.BigDecimal
 
 class ProductStockRulesTest {
+    @Test fun changingLitersToKilogramsConvertsStockCostAndPackSize() {
+        val before=ProductDraft(name="Молоко",expectedRevision=1,expectedStockRevision=4,unit="l",
+            stock="10",cost="3",price="5",minimumStock="2",purchaseLabel="pack",packSize="500",
+            details=ProductDetails(purchaseContentUnit="ml"))
+        val after=ProductStockRules.convertStock(before,"kg","1,25")
+        assertEquals("12.5",after.stock)
+        assertEquals("2.4",after.cost)
+        assertEquals("2.5",after.minimumStock)
+        assertEquals("0.625",after.packSize)
+        assertEquals("5",after.price)
+        assertEquals("kg",after.displayUnit)
+        assertTrue(after.input().validated().unitChangeConfirmed)
+        assertEquals(after,ProductDraft.parse(after.json()))
+        assertThrows(CatalogFailure::class.java) {ProductStockRules.convertStock(before,"kg","0")}
+    }
+
+    @Test fun enablingWeightSaleDefaultsNewProductToKilograms() {
+        val draft=ProductDraft(name="Сыр",price="32",purchaseLabel="piece",details=ProductDetails(sku="123",purchaseContentUnit="piece"))
+        val weighted=ProductStockRules.changeWeightSale(draft,true)
+        assertEquals("kg",weighted.unit)
+        assertEquals("kg",weighted.displayUnit)
+        assertEquals("",weighted.purchaseLabel)
+        val saved=weighted.input().validated()
+        assertEquals("123",saved.details?.sku)
+        assertEquals(WeightSale.BASIS,saved.details?.sellingBasis)
+        assertEquals("32",saved.price)
+    }
+
+    @Test fun enablingWeightSalePreservesSelectedMassUnitAndDisablingKeepsIt() {
+        val draft=ProductDraft(name="Сыр",unit="g",displayUnit="g",price="32",stock="150",cost="0.01")
+        val weighted=ProductStockRules.changeWeightSale(draft,true)
+        assertEquals(draft,ProductStockRules.changeWeightSale(weighted,false).copy(details=null))
+        assertEquals("g",weighted.unit)
+        assertEquals("150",weighted.input().validated().stock)
+    }
+
     @Test fun massRecipeOutputBecomesOnePieceWithoutChangingCompositionOrPrice() {
         for(unit in listOf("g","kg")) for(output in listOf("0.125","300","2500")) {
             val before=draft().copy(unit=unit,displayUnit=unit,recipeYield=output,price="12.50",components=listOf(IngredientInput("flour","0.2","kg"),IngredientInput("sugar","50","g")))

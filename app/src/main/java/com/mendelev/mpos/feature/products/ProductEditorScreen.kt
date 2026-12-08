@@ -32,7 +32,8 @@ internal fun productEditorCost(d: ProductDraft,state: CatalogUi): BigDecimal {
     if(d.type=="simple") {
         val perDisplay=d.cost.replace(',','.').toBigDecimal()
         val factor=quantityUnit(d.displayUnit).convert(BigDecimal.ONE,quantityUnit(d.unit))
-        return perDisplay.divide(factor,MathContext.DECIMAL128)
+        val perStockUnit=perDisplay.divide(factor,MathContext.DECIMAL128)
+        return if(d.details?.sellingBasis==WeightSale.BASIS) perStockUnit*QuantityUnit.KG.convert(BigDecimal.ONE,quantityUnit(d.unit)) else perStockUnit
     }
     if(d.components.isEmpty()) return BigDecimal.ZERO
     val graph=recipeSnapshot(state.products.map {it.product}.filter {it.id!=d.id},state.components)
@@ -46,42 +47,42 @@ internal fun productEditorCost(d: ProductDraft,state: CatalogUi): BigDecimal {
 }
 private fun displayPrice(value: BigDecimal?)=value?.setScale(2,RoundingMode.HALF_UP)?.toPlainString()?.replace('.',',')?.plus(" BYN") ?: "—"
 
-@Composable internal fun ProductEditorScreen(model: CatalogViewModel,state: CatalogUi,d: ProductDraft,onBack: ()->Unit,onDelete: ()->Unit,onOpenProduct: (String)->Unit={},onPhoto: ()->Unit) {
+@Composable internal fun ProductEditorScreen(model: CatalogViewModel,state: CatalogUi,d: ProductDraft,onBack: ()->Unit,onDelete: ()->Unit,onOpenProduct: (String)->Unit={},onSave: ()->Unit=model::save,onPhoto: ()->Unit) {
     val enabled=!state.busy
     var selectedSection by rememberSaveable(d.sessionId) {mutableStateOf("main")}
-    val section = if (selectedSection == "web" && LocalMposTopNavigation.current?.siteEnabled == false) "main" else selectedSection
+    val siteEnabled=LocalMposTopNavigation.current?.siteEnabled != false
+    val section=if(selectedSection=="web" && !siteEnabled) "main" else selectedSection
     LaunchedEffect(d.sessionId,section) {if(section=="usage" && d.expectedRevision!=null) model.loadUsage()}
-    ProductEditorFrame(d.name,d.type,d.dirty,d.expectedRevision!=null,state.busy,section,{selectedSection=it},onBack,model::save,onDelete,
+    ProductEditorFrame(d.name,d.type,d.dirty,d.expectedRevision!=null,state.busy,section,{selectedSection=it},onBack,onSave,onDelete,
         summary={ProductEditorSummary(d,state)}) {
         if(state.error && state.message!=null) {MposNotice(state.message,true);Spacer(Modifier.height(16.dp))}
         if(state.field=="conflict") ProductEditorButton("Перечитать карточку",model::reloadProduct,enabled=!state.busy)
         when(section) {
-            "main"->ProductMainPanel(model,state,d,onPhoto)
+            "main"->ProductMainPanel(model,state,d)
             "stock"->{ProductSectionHeading("Состав и остатки");Column(verticalArrangement=Arrangement.spacedBy(16.dp)) {ProductConfiguration(model,state,d,showTypeSelector=false)}}
             "modifiers"->Column(verticalArrangement=Arrangement.spacedBy(14.dp)) {ProductModifierEditor(model,state,d)}
             "usage"->{
-                ProductSectionHeading("Где используется")
-                ProductEditorNote("Связи сохранённого товара. Изменение ингредиента влияет на рецептуры, в которых он используется.")
-                Spacer(Modifier.height(20.dp))
+                ProductSectionHeading("Связи")
                 val usage=state.usage
-                ProductSectionHeading("Входит в состав",usage?.parents?.size?.toString() ?: "—")
                 if(d.expectedRevision==null) ProductEditorNote("Связи появятся после сохранения товара.")
                 else if(state.usageMessage!=null) {MposNotice(state.usageMessage,true);ProductEditorButton("Повторить",model::loadUsage)}
                 else if(usage==null) ProductEditorNote("Загрузка связей…")
                 else {
-                    usage.parents.forEach {parent->
-                        Surface(onClick={onOpenProduct(parent.id)},enabled=!state.busy,modifier=Modifier.fillMaxWidth().testTag("productUsage:${parent.id}"),color=MaterialTheme.colorScheme.surface) {
-                            Row(Modifier.padding(vertical=14.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {Text(parent.name,fontWeight=FontWeight.Bold);ProductEditorNote(if(parent.direct) "Прямой состав" else "Через другие составные товары")}
-                                Text("→")
+                    Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                        usage.parents.forEach {parent->
+                            Surface(onClick={onOpenProduct(parent.id)},enabled=!state.busy,
+                                modifier=Modifier.fillMaxWidth().heightIn(min=ProductControlHeight).testTag("productUsage:${parent.id}"),
+                                shape=RoundedCornerShape(ProductControlRadius),color=MaterialTheme.colorScheme.surface,
+                                border=BorderStroke(1.dp,MaterialTheme.colorScheme.outline)) {
+                                Column(Modifier.padding(horizontal=14.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(2.dp)) {
+                                    Text(parent.name,fontWeight=FontWeight.Bold)
+                                    ProductEditorNote(if(parent.direct) "Входит в состав" else "Через другие составные товары")
+                                }
                             }
                         }
-                        HorizontalDivider()
                     }
                     if(usage.parents.isEmpty()) ProductEditorNote("Этот товар пока не входит в другие рецептуры.")
-                    Spacer(Modifier.height(20.dp))
-                    ProductEditorNote("Чеков native с товаром или его списанием: ${usage.receipts}")
-                    ProductEditorNote("Отложенных заказов с товаром: ${usage.parked}")
+
                 }
             }
             "web"->{
@@ -94,15 +95,16 @@ private fun displayPrice(value: BigDecimal?)=value?.setScale(2,RoundingMode.HALF
                 Spacer(Modifier.height(20.dp))
                 ProductEditorField(details.description.orEmpty(),{v->model.change {it.copy(details=(it.details ?: ProductDetails()).copy(description=v))}},"Описание для онлайн-платформы",enabled=enabled,singleLine=false)
                 ProductEditorNote("Изменения отправляются на сайт кнопкой «Синхронизировать» в сетевых настройках.",Modifier.padding(top=12.dp))
+                Spacer(Modifier.height(22.dp))
+                ProductPhotoEditor(model,d,enabled,onPhoto)
             }
         }
     }
 }
-@Composable private fun ProductMainPanel(model: CatalogViewModel,state: CatalogUi,d: ProductDraft,onPhoto: ()->Unit) {
+@Composable private fun ProductMainPanel(model: CatalogViewModel,state: CatalogUi,d: ProductDraft) {
     val enabled=!state.busy
     ProductSectionHeading("Основная информация",if(d.expectedRevision==null) "Создание" else "Редактирование")
-    ProductEditorNote("Название и категория помогают быстро найти товар на кассе.",Modifier.padding(bottom=20.dp))
-    Column(verticalArrangement=Arrangement.spacedBy(22.dp)) {
+    Column(verticalArrangement=Arrangement.spacedBy(ProductControlGap)) {
         ProductEditorField(d.name,{v->model.change {it.copy(name=v)}},"Название товара",Modifier.testTag("productName"),enabled,error=state.message.takeIf {state.field=="name"},placeholder="Например, Пицца Маргарита")
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             @Composable fun category(modifier: Modifier) {Box(modifier) {
@@ -110,13 +112,15 @@ private fun displayPrice(value: BigDecimal?)=value?.setScale(2,RoundingMode.HALF
             }}
             @Composable fun symbol(modifier: Modifier) {Box(modifier) {ProductEditorField(d.details?.symbol.orEmpty(),{v->model.change {it.copy(details=(it.details ?: ProductDetails()).copy(symbol=v))}},"Обозначение на плитке",Modifier.testTag("productSymbol"),enabled=enabled,placeholder="До 3 символов")}}
             if(maxWidth>500.dp) Row(horizontalArrangement=Arrangement.spacedBy(16.dp)) {category(Modifier.weight(1f));symbol(Modifier.weight(1f))}
-            else Column(verticalArrangement=Arrangement.spacedBy(22.dp)) {category(Modifier.fillMaxWidth());symbol(Modifier.fillMaxWidth())}
+            else Column(verticalArrangement=Arrangement.spacedBy(ProductControlGap)) {category(Modifier.fillMaxWidth());symbol(Modifier.fillMaxWidth())}
         }
         ProductSkuAndPrint(model, d, enabled)
-        Column {
-            ProductEditorField(d.details?.note.orEmpty(),{v->model.change {it.copy(details=(it.details ?: ProductDetails()).copy(note=v))}},"Внутренняя заметка",Modifier.testTag("productNote"),enabled=enabled,singleLine=false)
-            ProductEditorNote("Для сотрудников. Не выводится в чек или онлайн-меню.",Modifier.padding(top=8.dp))
-        }
+        ProductEditorField(
+            d.details?.note.orEmpty(),
+            {v->model.change {it.copy(details=(it.details ?: ProductDetails()).copy(note=v))}},
+            "Внутренняя заметка",Modifier.testTag("productNote"),enabled=enabled,singleLine=false,
+            placeholder="Для сотрудников. Не выводится в чек или онлайн-меню.",minLines=1,hidePlaceholderOnFocus=true
+        )
         Column(Modifier.testTag("productType")) {
             Text("Тип товара",fontSize=12.sp,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.padding(top=6.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
@@ -127,17 +131,40 @@ private fun displayPrice(value: BigDecimal?)=value?.setScale(2,RoundingMode.HALF
                     }
                 }
             }
-            ProductEditorNote("Простой товар хранится на складе. Составной расходует ингредиенты по рецептуре.",Modifier.padding(top=8.dp))
-            if(d.expectedRevision!=null) ProductEditorNote("Тип сохранённого товара закреплён.")
         }
-        ProductEditorField(d.price,{v->model.change {it.copy(price=v)}},"Цена продажи, BYN",Modifier.testTag("productPrice"),enabled,true,state.message.takeIf {state.field=="Цена"},placeholder="0,00")
-        ProductPhotoEditor(model,d,enabled,onPhoto)
+        val weighted=d.details?.sellingBasis==WeightSale.BASIS
+        if(d.type=="simple" && (d.expectedRevision==null || quantityUnit(d.unit).dimension=="mass")) {
+            ProductEditorSwitch("Весовой товар",weighted,{v->
+                model.change {draft->ProductStockRules.changeWeightSale(draft,v).let {if(v) it.copy(details=it.details?.copy(dynamicPrice=null)) else it}}
+            },enabled,Modifier.testTag("productSoldByWeight"))
+        }
+        ProductEditorField(d.price,{v->model.change {it.copy(price=v)}},if(weighted) "Цена за кг, BYN" else "Цена продажи, BYN",Modifier.testTag("productPrice"),enabled,true,state.message.takeIf {state.field=="Цена"},placeholder="0,00")
+        val pricing=d.details?.dynamicPrice
+        if(d.type=="simple" && !weighted) {
+            Surface(onClick={model.change {draft->
+                draft.copy(details=(draft.details ?: ProductDetails()).copy(dynamicPrice=if(pricing==null) DynamicPrice("","") else null))
+            }},enabled=enabled,modifier=Modifier.fillMaxWidth().heightIn(min=44.dp),
+                shape=RoundedCornerShape(10.dp),color=if(pricing!=null) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                border=BorderStroke(1.dp,if(pricing!=null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)) {
+                Box(Modifier.padding(12.dp),contentAlignment=Alignment.Center) {Text("Динамическая цена",fontWeight=FontWeight.Bold)}
+            }
+            if(pricing!=null) {
+                ProductEditorNote("Перепродажа белорусского товара от имени ИП. Цена обновляется при проведении приёмки.")
+                ProductEditorField(pricing.limit,{value->model.change {draft->
+                    draft.copy(details=draft.details?.copy(dynamicPrice=pricing.copy(limit=value)))
+                }},"Общий предел надбавки, %",enabled=enabled,numeric=true)
+                ProductEditorField(pricing.desired,{value->model.change {draft->
+                    draft.copy(details=draft.details?.copy(dynamicPrice=pricing.copy(desired=value)))
+                }},"Наша надбавка от цены производителя, %",enabled=enabled,numeric=true)
+            }
+        }
+
     }
 }
 internal fun changeProductType(model: CatalogViewModel,type: String) {
     model.change {it.copy(type=type,unit="piece",displayUnit="piece",stock="0",cost="0",stockEdited=false,noStockTracking=false,allowNegativeStock=false,
         minimumStock="",purchaseLabel="",packSize="",recipeYield="1",components=emptyList(),
-        details=(it.details ?: ProductDetails()).copy(sellingBasis=if(type=="composite") "recipe-batch" else null,recipeYieldManual=if(type=="composite") false else null,purchaseContentUnit=null))}
+        unitChangeConfirmed=false,details=(it.details ?: ProductDetails()).copy(dynamicPrice=null,sellingBasis=if(type=="composite") "recipe-batch" else null,recipeYieldManual=if(type=="composite") false else null,purchaseContentUnit=null))}
 }
 @OptIn(ExperimentalLayoutApi::class)
 @Composable private fun ProductEditorSummary(d: ProductDraft,state: CatalogUi) {
@@ -148,18 +175,22 @@ internal fun changeProductType(model: CatalogViewModel,type: String) {
             Surface(color=MaterialTheme.colorScheme.primaryContainer,contentColor=MaterialTheme.colorScheme.primary) {
                 Column(Modifier.fillMaxWidth().padding(24.dp)) {
                     Text(if(d.type=="composite") "Составной товар" else "Товар",Modifier.padding(bottom=12.dp).testTag("productSummaryType"),fontSize=14.sp,fontWeight=FontWeight.Bold)
-                    Text("Цена продажи",fontSize=12.sp,fontWeight=FontWeight.Bold)
+                    Text(if(d.details?.sellingBasis==WeightSale.BASIS) "Цена за кг" else "Цена продажи",fontSize=12.sp,fontWeight=FontWeight.Bold)
                     Text(displayPrice(price),Modifier.padding(top=8.dp),fontSize=30.sp,lineHeight=39.sp,fontWeight=FontWeight.Bold)
                 }
             }
-            listOf("Себестоимость" to cost,"Маржа" to if(price!=null && cost!=null) price-cost else null).forEach {(label,value)->
-                FlowRow(Modifier.fillMaxWidth().padding(start=20.dp,end=20.dp,top=18.dp),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                    Text(label,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(displayPrice(value),fontSize=12.sp,fontWeight=FontWeight.Bold)
+            val profit=if(price!=null && cost!=null) price-cost else null
+            val markup=if(profit!=null && cost!=null && cost.signum()>0) {
+                profit.movePointRight(2).divide(cost,1,RoundingMode.HALF_UP).stripTrailingZeros().toPlainString().replace('.',',')+" %"
+            } else "—"
+            Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+                listOf("Себестоимость" to displayPrice(cost),"Прибыль" to displayPrice(profit),"Наценка" to markup).forEach {(label,value)->
+                    FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                        Text(label,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(value,fontSize=12.sp,fontWeight=FontWeight.Bold)
+                    }
                 }
             }
-            ProductEditorNote("Для составного товара себестоимость рассчитывается по ингредиентам.",Modifier.padding(20.dp))
-            Surface(color=MaterialTheme.colorScheme.background) {ProductEditorNote("Количество в составе указывается на одну продаваемую единицу товара.",Modifier.padding(horizontal=20.dp,vertical=18.dp))}
         }
     }
 }
@@ -217,8 +248,8 @@ private fun ProductSkuAndPrint(model: CatalogViewModel, draft: ProductDraft, ena
                     }
                 },
                 enabled = enabled && !loading && pending == 0,
-                modifier = Modifier.size(48.dp).semantics { contentDescription = "Печатать ценник" }.testTag("productPrintLabel"),
-                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.size(ProductControlHeight).semantics { contentDescription = "Печатать ценник" }.testTag("productPrintLabel"),
+                shape = RoundedCornerShape(ProductControlRadius),
                 color = colors.surface,
                 border = BorderStroke(1.dp, colors.outline),
             ) {

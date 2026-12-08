@@ -11,6 +11,14 @@ class PrintingTest {
         override fun claim(key: String): Boolean {if(fail) error("disk");if(key in values) return false;values[key]="sending";return true}
         override fun finish(key: String,status: String) {values[key]=status}
     }
+    @Test fun weightedReceiptAndKitchenTicketKeepAllGrams() {
+        val printer=PrinterConfiguration(id="p",name="Касса",ip="192.168.1.10")
+        val item=PrintItem("Сыр","0.375","32",1200,soldByWeight=true)
+        val receipt=PrintDocument("sale",PrintKind.RECEIPT,0,items=listOf(item))
+        assertTrue(PrintDocuments.page(receipt,printer).rows.any {it.left=="0.375 кг × 32.00 BYN/кг"})
+        assertTrue(PrintDocuments.page(receipt.copy(kind=PrintKind.KITCHEN),printer).rows.any {it.left=="0.375 кг × Сыр"})
+    }
+
     @Test fun manualClickPrintsAllConfiguredCopiesEvenWithAutoPrintOff() {
         val a=PrinterConfiguration(id="a",name="Касса",ip="192.168.1.10",copies="2",autoReceipt=false)
         val b=a.copy(id="b",copies="1")

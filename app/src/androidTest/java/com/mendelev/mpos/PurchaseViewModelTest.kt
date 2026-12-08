@@ -11,7 +11,7 @@ import org.junit.Test
 
 class PurchaseViewModelTest {
     private class Fake: PurchaseAccess {
-        var s=PurchaseSnapshot(0,"owner",null,listOf(Supplier("s","Поставка",1,setOf("p"))),listOf(PurchaseProduct("p","Молоко",1,"l","", "0","bottle","0.5")))
+        var s=PurchaseSnapshot(0,"owner",null,listOf(Supplier("s","Поставка",1,setOf("p"))),listOf(PurchaseProduct("p","Молоко",1,"l","", "0","pack","0.5")))
         var failRead=false;var failOutcome=false;var lose=false;var calls=0;var barrier: CompletableDeferred<Unit>?=null
         val results=mutableMapOf<String,String>()
         override suspend fun snapshot(): PurchaseSnapshot {if(failRead) error("read");return s}

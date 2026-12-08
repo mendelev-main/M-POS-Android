@@ -35,6 +35,7 @@ data class ProductInput(
     val minimumStock: String? = null, val purchaseLabel: String = "", val packSize: String? = null,
     val recipeYield: String = "1", val components: List<IngredientInput> = emptyList(),
     val modifierGroups: List<ModifierGroupInput> = emptyList(), val photoId: String? = null, val details: ProductDetails? = null,
+    val unitChangeConfirmed: Boolean = false,
 ) {
     fun validated(): ProductInput {
         if (type !in listOf("simple", "composite")) throw CatalogFailure("type", "Выберите тип товара")
@@ -64,17 +65,22 @@ data class ProductInput(
         } else if (components.isNotEmpty()) throw CatalogFailure("recipe", "Простой товар не может иметь состав")
         if(photoId != null && !Regex("[0-9a-f-]{36}\\.jpg").matches(photoId)) throw CatalogFailure("photo", "Некорректная ссылка на фото")
         details?.purchaseContentUnit?.let {quantityUnit(it).convert(BigDecimal.ONE,base)}
+        if(details?.sellingBasis==WeightSale.BASIS) WeightSale.validate(type,base,normalized.price)
         if(type=="simple" && details?.sellingBasis=="recipe-batch") throw CatalogFailure("basis","Продажа рецептом доступна составному товару")
+        if(details?.dynamicPrice!=null && (type!="simple" || details.sellingBasis==WeightSale.BASIS))
+            throw CatalogFailure("price","Динамическая цена доступна для простого товара без весовой продажи")
         return normalized.copy(details=details?.validated(),modifierGroups=ModifierRules.validate(id,modifierGroups))
     }
     fun fingerprint(): String {
+        if(unitChangeConfirmed) return CatalogRules.fingerprint("product.unit-change.v1",copy(unitChangeConfirmed=false).fingerprint())
         if(details!=null) {
             val old=CatalogRules.fingerprint("product.details.v1",copy(details=null).fingerprint(),details.sku,details.note,details.symbol)
             val existing=if(details.sellingBasis==null && details.recipeYieldManual==null && details.purchaseContentUnit==null) old else
                 CatalogRules.fingerprint("product.details.v2",old,details.sellingBasis,details.recipeYieldManual,details.purchaseContentUnit)
             val web=if(details.description==null && details.onlineOrder==null && details.onlineMenu==null) existing else
                 CatalogRules.fingerprint("product.details.v3",existing,details.description,details.onlineOrder,details.onlineMenu)
-            return if(details.alwaysAvailableOnline==null) web else CatalogRules.fingerprint("product.details.v4",web,details.alwaysAvailableOnline)
+            val online=if(details.alwaysAvailableOnline==null) web else CatalogRules.fingerprint("product.details.v4",web,details.alwaysAvailableOnline)
+            return details.dynamicPrice?.let {CatalogRules.fingerprint("product.dynamic-price.v1",online,it.limit,it.desired)} ?: online
         }
         if(photoId==null && modifierGroups.isEmpty()) return configurationFingerprint()
         val parts=modifierGroups.flatMap { g -> listOf(g.id,g.name,g.minimum,g.maximum,g.options.size.toString()) +

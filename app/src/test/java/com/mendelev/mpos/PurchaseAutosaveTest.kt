@@ -15,7 +15,7 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class,DelicateCoroutinesApi::class,ExperimentalStdlibApi::class)
 class PurchaseAutosaveTest {
     private class Fake: PurchaseAccess {
-        var snapshot=PurchaseSnapshot(0,"owner",null,listOf(Supplier("s","Поставка",1,setOf("p"))),listOf(PurchaseProduct("p","Молоко",1,"l","","10","bottle","1")))
+        var snapshot=PurchaseSnapshot(0,"owner",null,listOf(Supplier("s","Поставка",1,setOf("p"))),listOf(PurchaseProduct("p","Молоко",1,"l","","10","pack","1")))
         val commands=mutableListOf<PurchaseCommand>()
         val outcomes=mutableMapOf<String,Pair<String,String>>()
         var gate: CompletableDeferred<Unit>?=null

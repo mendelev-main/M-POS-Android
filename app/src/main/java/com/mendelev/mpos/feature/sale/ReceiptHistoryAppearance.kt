@@ -118,7 +118,7 @@ internal fun receiptPaymentLabel(snapshot: ReceiptSnapshot): String = when(snaps
                     if(s.cart.details.address.isNotBlank() || s.cart.details.phone.isNotBlank()) Text(listOf(s.cart.details.phone,s.cart.details.address).filter {it.isNotBlank()}.joinToString(" · "),fontSize=12.5.sp)
                     s.cart.lines.forEach {line->
                         val net=s.quote.lines.first {it.id==line.id}
-                        ReceiptMoneyRow("${line.name} × ${line.quantity.replace('.',',')}",net.net,"receiptLine:${line.id}")
+                        ReceiptMoneyRow("${line.name} × ${line.quantity.replace('.',',')}${if(line.soldByWeight) " кг" else ""}",net.net,"receiptLine:${line.id}")
                         if(net.discount>0) ReceiptMoneyRow("↳ Скидка",-net.discount,accent=true)
                         if(line.options.isNotEmpty()) Text("↳ "+line.options.joinToString(" · ") {it.name},Modifier.padding(start=10.dp,bottom=5.dp),fontSize=12.sp,lineHeight=18.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         if(line.comment.isNotBlank()) Text("Комментарий: ${line.comment}",Modifier.padding(start=10.dp,bottom=5.dp),fontSize=12.sp,lineHeight=18.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -148,7 +148,7 @@ internal fun receiptPaymentLabel(snapshot: ReceiptSnapshot): String = when(snaps
                 }
                 Row(Modifier.fillMaxWidth().padding(top=18.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                     ReceiptAction("Печать",onPrint,enabled,false,Modifier.weight(1f).testTag("receiptPrint"))
-                    if(returned==null && s.payment.parts.size==1) ReceiptAction("Изменить оплату",onChangePayment,enabled,false,Modifier.weight(1f).testTag("receiptChangePayment"),payment=true)
+                    if(returned==null && s.payment.parts.size==1 && s.terminalReceipt==null) ReceiptAction("Изменить оплату",onChangePayment,enabled,false,Modifier.weight(1f).testTag("receiptChangePayment"),payment=true)
                     if(returned==null) ReceiptAction("Вернуть",onRefund,enabled && canRefund,true,Modifier.weight(1f).testTag("refundPrepare"))
                 }
             }

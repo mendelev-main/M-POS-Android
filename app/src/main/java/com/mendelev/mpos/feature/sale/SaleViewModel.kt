@@ -8,6 +8,8 @@ import com.mendelev.mpos.domain.sale.*
 import com.mendelev.mpos.domain.shift.*
 import com.mendelev.mpos.domain.catalog.CatalogFailure
 import com.mendelev.mpos.domain.workspace.CartAction
+import com.mendelev.mpos.smartx.SmartXHttp
+import com.mendelev.mpos.smartx.SmartXTarget
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import java.math.BigDecimal
@@ -22,11 +24,12 @@ data class SaleUi(val loading: Boolean=true,val autoCommitting: Boolean=false,va
     val receiptTypes: Map<String,String> = emptyMap(),val receiptMethods: Map<String,String> = emptyMap(),val receiptDiscounts:Set<String> = emptySet(),val form: SaleForm=SaleForm(),val preview: SavedCheckout?=null,val quote: SaleQuote?=null,val payment: SalePayment?=null,
     val completed: Pair<ReceiptEntity,ReceiptSnapshot>?=null,val history: List<ReceiptEntity> = emptyList(),val selected: Pair<ReceiptEntity,ReceiptSnapshot>?=null,
     val historyRefunds: List<RefundEntity> = emptyList(),val webHistory: Map<String,WebReceiptRecord> = emptyMap(),val historyMore: Boolean=false,val historyLoading: Boolean=false,val historyCursor: ReceiptHistoryCursor=ReceiptHistoryCursor(),
-    val paymentEditing: Pair<ReceiptEntity,ReceiptSnapshot>?=null,val paymentEditError: String?=null,val unresolved: SavedCheckout?=null,val split: SplitProgress?=null,val partPreview: SplitPart?=null,val splitUncertain: Boolean=false,val loyaltyBlocked: Boolean=false)
+    val paymentEditing: Pair<ReceiptEntity,ReceiptSnapshot>?=null,val paymentEditError: String?=null,val unresolved: SavedCheckout?=null,val split: SplitProgress?=null,val partPreview: SplitPart?=null,val splitUncertain: Boolean=false,val loyaltyBlocked: Boolean=false,val terminalOperation: String?=null,val terminalAmount: Long?=null,val terminalBusy: Boolean=false)
 class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: suspend (WorkspaceSnapshot,Map<String,SaleDiscount>)->WorkspaceSnapshot={work,_->
     if(work.cart.loyalty?.selected?.isNotEmpty()==true) throw CatalogFailure("loyalty","Проверка лояльности недоступна");work
-},private val historyPage: suspend (ReceiptHistoryCursor)->ReceiptHistoryPageResult={ReceiptHistoryPaging(db).page(it)}): ViewModel() {
+},private val historyPage: suspend (ReceiptHistoryCursor)->ReceiptHistoryPageResult={ReceiptHistoryPaging(db).page(it)},private val smartXTarget: ()->SmartXTarget?={null}): ViewModel() {
     private val repo=SaleRepository(db);private val checkout=CheckoutRepository(db);private val splits=SplitPaymentRepository(db)
+    private val smartX = SmartXPayments(db,SmartXHttp,repo)
     private val mutable=MutableStateFlow(SaleUi());val state=mutable.asStateFlow()
     private fun decimal(value: Long)=BigDecimal.valueOf(value,2).toPlainString()
     private fun form(d: CheckoutDraft?,w: WorkspaceSnapshot): SaleForm {
@@ -62,18 +65,18 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
     }
     private suspend fun readState(includeHistory: Boolean=true): SaleUi=db.withTransaction {
         WorkspaceRepository(db).initialize();ShiftRepository(db).initialize()
-        val w=WorkspaceRepository(db).snapshot();val s=ShiftRepository(db).snapshot();val d=checkout.load();val progress=splits.load()
+        val w=WorkspaceRepository(db).snapshot();val s=ShiftRepository(db).snapshot();val d=checkout.load();val progress=splits.load();val terminal=SmartXCheckout(db).load()
         if(progress!=null && progress.checkout!=d) error("Сохранённые части не совпадают с оплатой")
         val split=progress ?: d?.takeIf {it.draft.parts.size>1}?.let {SplitProgress(splits.revision(),it,emptySet(),format=2)}
         if(!includeHistory) return@withTransaction SaleUi(loading=false,work=w,shift=s,draft=d,draftRevision=checkout.revision(),form=form(d?.draft,w),split=split,
-            completed=repo.unacknowledged()?.let {repo.receipt(it)})
+            completed=repo.unacknowledged()?.let {repo.receipt(it)},terminalOperation=terminal?.operationId,terminalAmount=terminal?.amount)
         val page=historyPage(ReceiptHistoryCursor())
         val history=(page.native+page.web.map {it.summary()}).sortedWith(compareByDescending<ReceiptEntity> {it.createdAt}.thenBy {it.id})
         val snapshots=page.native.mapNotNull {r->runCatching {r.id to ReceiptCodec.decode(r.payload)}.getOrNull()}.toMap()
         val types=snapshots.mapValues {it.value.cart.details.type}+page.web.mapNotNull {r->r.type()?.let {r.id to it}}.toMap()
         val methods=snapshots.mapValues {receiptPaymentLabel(it.value)}+page.web.associate {it.id to it.paymentLabel()}
         SaleUi(loading=false,work=w,shift=s,draft=d,receiptTypes=types,receiptMethods=methods,receiptDiscounts=snapshots.filterValues {it.quote.discount>0}.keys,draftRevision=checkout.revision(),form=form(d?.draft,w),history=history,historyRefunds=db.refunds().forReceipts(page.native.map {it.id}),webHistory=page.web.associateBy {it.id},historyMore=page.more,historyCursor=page.cursor,
-            completed=repo.unacknowledged()?.let {repo.receipt(it)},split=split)
+            completed=repo.unacknowledged()?.let {repo.receipt(it)},split=split,terminalOperation=terminal?.operationId,terminalAmount=terminal?.amount)
     }
     private fun splitOperation(block: suspend ()->Unit) {
         if(state.value.pending || state.value.splitUncertain || state.value.unresolved!=null) return
@@ -95,7 +98,7 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
     }
     fun startSplit() {
         val ui=state.value
-        if(ui.loading || ui.fatal || ui.completed!=null || ui.split!=null) return
+        if(ui.loading || ui.fatal || ui.completed!=null || ui.split!=null || ui.terminalOperation!=null) return
         splitOperation {
             val discounts=ui.form.discounts.filterValues {it.type!="none"}.mapValues {SaleDiscount(it.value.type,it.value.value,it.value.name)}
             val w=verifyLoyalty(ui.work!!,discounts);mutable.update {it.copy(work=w)}
@@ -171,7 +174,7 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
             else checkout.discard(p.checkout.revision)
         }
     }
-    fun edit(change: (SaleForm)->SaleForm) {if(!state.value.pending && state.value.unresolved==null && state.value.split==null && !state.value.splitUncertain) mutable.update {it.copy(form=change(it.form),preview=null,message=null)}}
+    fun edit(change: (SaleForm)->SaleForm) {if(!state.value.pending && state.value.unresolved==null && state.value.split==null && state.value.terminalOperation==null && !state.value.splitUncertain) mutable.update {it.copy(form=change(it.form),preview=null,message=null)}}
     fun dismissPreview() {if(!state.value.pending) mutable.update {it.copy(preview=null)}}
     fun equal(count: Int) {
         try {
@@ -186,13 +189,16 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
         return com.mendelev.mpos.domain.loyalty.LoyaltyRules.quote(cart,discounts,delivery)
     }
     fun estimate(): SaleQuote?=runCatching {quote(state.value)}.getOrNull()
+    fun terminalEnabled(): Boolean = runCatching { smartXTarget()!=null }.getOrDefault(false)
     fun prepare()=prepare(false)
     fun prepare(autoCommit: Boolean) {
-        val ui=state.value;if(ui.loading || ui.pending || ui.fatal || ui.unresolved!=null || ui.completed!=null || ui.split!=null) return
+        val ui=state.value;if(ui.loading || ui.pending || ui.fatal || ui.unresolved!=null || ui.completed!=null || ui.split!=null || ui.terminalOperation!=null) return
         mutable.update {it.copy(pending=true,message=null)}
         viewModelScope.launch {
             var preparedSuccessfully=false
+            var target: SmartXTarget?=null
             try {
+                if(ui.form.mode=="card") target=smartXTarget()
                 val prepared=withContext(Dispatchers.IO) {
                     val discounts=ui.form.discounts.filterValues {it.type!="none"}.mapValues {SaleDiscount(it.value.type,it.value.value,it.value.name)}
                     val w=verifyLoyalty(ui.work!!,discounts);mutable.update {it.copy(work=w)}
@@ -210,12 +216,16 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
                         f.discounts.filterKeys {id->w.cart.lines.any {it.id==id}}.filterValues {it.type!="none"}.mapValues {SaleDiscount(it.value.type,it.value.value,it.value.name)},q.delivery,parts)
                     Triple(checkout.save(ui.draftRevision,d),q,p)
                 }
-                mutable.update {it.copy(draft=prepared.first,draftRevision=prepared.first.revision,preview=prepared.first,loyaltyBlocked=false,autoCommitting=autoCommit,quote=prepared.second,payment=prepared.third)}
+                mutable.update {it.copy(draft=prepared.first,draftRevision=prepared.first.revision,preview=prepared.first.takeIf {target==null},loyaltyBlocked=false,autoCommitting=autoCommit,quote=prepared.second,payment=prepared.third)}
                 preparedSuccessfully=true
             } catch(e:CancellationException) {throw e}
             catch(e:Exception) {error(e,"Не удалось сохранить подготовленную оплату. Повторите проверку")}
             finally {mutable.update {it.copy(pending=false)}}
-            if(autoCommit && preparedSuccessfully) commit()
+            if(preparedSuccessfully) {
+                val terminal=target
+                if(terminal!=null) runTerminal { smartX.start(checkNotNull(state.value.draft),terminal) }
+                else if(autoCommit) commit()
+            }
         }
     }
     private fun error(e: Exception,fallback: String) {mutable.update {it.copy(message=if(e is CatalogFailure || e is IllegalStateException || e is IllegalArgumentException) e.message ?: fallback else fallback,loyaltyBlocked=e is CatalogFailure && e.kind=="loyalty")}}
@@ -234,6 +244,41 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
             finally {mutable.update {it.copy(pending=false)}}
         }
     }
+    fun authorizeTerminal(pin: String) {
+        val saved=state.value.draft ?: return
+        if(state.value.terminalOperation==null || pin.isBlank()) return
+        runTerminal {
+            val attempt=checkNotNull(SmartXCheckout(db).load())
+            SmartXHttp.authorize(attempt.target.ip,pin)
+            smartX.resume(saved)
+        }
+    }
+
+    fun checkTerminal() {
+        val ui=state.value
+        val saved=ui.draft ?: return
+        if(ui.terminalOperation!=null) runTerminal { smartX.resume(saved) }
+    }
+
+    private fun runTerminal(block: suspend ()->String) {
+        if(state.value.pending) return
+        mutable.update {it.copy(pending=true,message=null,terminalBusy=true)}
+        viewModelScope.launch {
+            try {
+                val next=withContext(Dispatchers.IO) {block();readState(false)}
+                mutable.value=next.copy(pending=true)
+            } catch(e:CancellationException) {throw e}
+            catch(e:Exception) {
+                try {
+                    val next=withContext(Dispatchers.IO) {readState(false)}
+                    mutable.value=next.copy(pending=true)
+                    error(e,if(next.terminalOperation==null) "Нет связи с iKassa. Проверьте подключение терминала" else "Оплата ещё не сохранена. Проверьте результат iKassa")
+                } catch(e2:CancellationException) {throw e2}
+                catch(_:Exception) {mutable.update {it.copy(fatal=true,message="Не удалось прочитать результат оплаты. Откройте оплату повторно")}}
+            } finally {mutable.update {it.copy(pending=false,terminalBusy=false)}}
+        }
+    }
+
     fun commit() {
         val ui=state.value;val saved=ui.preview ?: ui.unresolved ?: return
         if(ui.pending) return

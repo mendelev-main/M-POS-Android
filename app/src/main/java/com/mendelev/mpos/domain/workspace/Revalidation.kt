@@ -20,14 +20,15 @@ object CartRevalidator {
     fun refresh(cart: CurrentCart, products: List<WorkspaceProduct>, graph: List<RecipeProduct>): CurrentCart {
         val lines=cart.lines.map { old ->
             val p=products.find {it.id==old.productId} ?: throw CatalogFailure("reference","Товар ${old.name} больше не существует")
-            if((p.unit!=old.unit || p.sellingBasis!=old.sellingBasis) && !wholeRecipeBecomesOnePiece(old,p,cart.graph,graph)) throw CatalogFailure("unit","Изменилась единица товара ${old.name}. Удалите позицию и добавьте заново")
+            val saleUnit=if(p.sellingBasis==WeightSale.BASIS) WeightSale.UNIT else p.unit
+            if((saleUnit!=old.unit || p.sellingBasis!=old.sellingBasis) && !wholeRecipeBecomesOnePiece(old,p,cart.graph,graph)) throw CatalogFailure("unit","Изменилась единица товара ${old.name}. Удалите позицию и добавьте заново")
             if(old.quotedPrice!=null) return@map CartEngine.quoted(p.id,old.quotedPrice,old.id,products,graph)
                 .copy(name=old.name,quantity=old.quantity,comment=old.comment,discountId=old.discountId,discount=old.discount,discountEdited=old.discountEdited)
             val manual=if(p.price.toBigDecimal().signum()==0) {
                 if(old.manual!=true) throw CatalogFailure("price","Для ${p.name} теперь требуется ручная цена. Добавьте позицию заново")
                 old.basePrice
             } else null
-            CartEngine.configure(CartAction.Add(p.id,p.revision,old.options.map {it.id}.toSet(),manual,old.id),products,graph)
+            CartEngine.configure(CartAction.Add(p.id,p.revision,old.options.map {it.id}.toSet(),manual,old.id,if(old.soldByWeight) WeightSale.grams(old.quantity) else null),products,graph)
                 .copy(quantity=old.quantity,comment=old.comment,discountId=old.discountId,discount=old.discount,discountEdited=old.discountEdited)
         }
         val needed=lines.flatMap {it.references.keys}.toSet()

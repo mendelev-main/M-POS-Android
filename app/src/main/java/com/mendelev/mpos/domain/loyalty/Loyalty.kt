@@ -55,7 +55,7 @@ object LoyaltyRules {
         val chosen=mutableListOf<Triple<LoyaltyProgram,Int,String>>()
         selection.programs.filter {it.id in selection.selected}.forEach {program->
             val index=cart.lines.indices.filter {index->val line=cart.lines[index]
-                remaining.getValue(line.id).signum()>0 && netUnit(index).signum()>0 && program.reward.any {matches(line.productId,it)}
+                !line.soldByWeight && remaining.getValue(line.id).signum()>0 && netUnit(index).signum()>0 && program.reward.any {matches(line.productId,it)}
             }.minWithOrNull(compareBy<Int> {cart.lines[it].unitPrice.toBigDecimal()}.thenBy {it})
                 ?: return@forEach
             val line=cart.lines[index];remaining[line.id]=remaining.getValue(line.id)-java.math.BigInteger.ONE

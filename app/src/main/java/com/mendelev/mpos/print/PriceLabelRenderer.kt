@@ -23,6 +23,7 @@ internal data class PriceLabel(
     val establishment: String,
     val legalName: String,
     val address: String,
+    val soldByWeight: Boolean=false,
 )
 
 internal object PriceLabelRenderer {
@@ -107,6 +108,7 @@ internal object PriceLabelRenderer {
         draw(label.name, left, mm(2.7f), right - left, fit(label.name, 4.7f, right - left).coerceAtLeast(3f), 1, bold = true)
         val price = BigDecimal(label.price).setScale(2).toPlainString().replace('.', ',')
         draw(price, left, mm(10.2f), leftWidth, fit(price, 14f, leftWidth), 1, bold = true)
+        if(label.soldByWeight) draw("ЗА КГ", left, mm(25f), leftWidth, 3f, 1, bold = true)
         draw(label.sku, qrLeft, mm(28.7f), qr.width, fit(label.sku, 2.4f, qr.width).coerceAtLeast(1.7f),
             1, bold = true, centered = true)
         val ruleY = mm(31.8f).toFloat()

@@ -1,5 +1,6 @@
 package com.mendelev.mpos.print
 
+import com.mendelev.mpos.domain.catalog.WeightSale
 import android.content.Context
 import android.util.AtomicFile
 import androidx.room.withTransaction
@@ -87,7 +88,8 @@ class PrintRuntime private constructor(private val context: Context) {
                         ?.let { org.json.JSONObject(it.payload) }
                     fun companyText(key: String) = company?.takeUnless { it.isNull(key) }?.optString(key)?.trim().orEmpty()
                     PriceLabel(product.name, product.price, details.sku, companyText("establishmentName"),
-                        companyText("legalName"), companyText("deliveryAddress").ifBlank { companyText("address") })
+                        companyText("legalName"), companyText("deliveryAddress").ifBlank { companyText("address") },
+                        details.sellingBasis==WeightSale.BASIS)
                 }
                 val result = locks.getOrPut(printer.ip) { Mutex() }.withLock {
                     dispatcher.dispatch("price-label:${UUID.randomUUID()}", printer.ip) {
@@ -117,7 +119,7 @@ class PrintRuntime private constructor(private val context: Context) {
             val effect=if(value.second.cart.loyalty==null) null else com.mendelev.mpos.data.local.LoyaltyOutbox(CatalogDatabase.get(context)).read(value.first.id)
             val doc=PrintDocuments.receipt(value,employee,effect)
             val printers=configurations()
-            val receipts=PrinterRouting.targets(PrintKind.RECEIPT,printers,true)
+            val receipts=if(value.second.terminalReceipt==null) PrinterRouting.targets(PrintKind.RECEIPT,printers,true) else emptyList()
             val kitchen=PrinterRouting.targets(PrintKind.KITCHEN,printers,true)
             printers.forEach {p->
                 if(p in receipts) repeat(p.copies.toInt()) {print(doc,p,"auto:${doc.key}:${p.id}:receipt:$it")}
@@ -152,7 +154,7 @@ class PrintRuntime private constructor(private val context: Context) {
             val order=snapshot.parked.find {it.id==id} ?: return@launch
             val employee=ShiftRepository(db).snapshot().active?.actorName ?: "Сотрудник"
             val categories=snapshot.products.associate {p->p.id to (snapshot.categories.find {it.id==p.categoryId}?.name ?: "")}
-            val doc=PrintDocument("park:${order.id}:${order.revision}",PrintKind.KITCHEN,order.parkedAt,order.cart.details.label,employee=employee,type=com.mendelev.mpos.domain.workspace.OrderRules.typeLabel(order.cart.details.type),session=order.cart.sessionId,items=order.cart.lines.map {l->PrintItem(l.name,l.quantity,l.unitPrice,0,category=categories[l.productId].orEmpty(),comment=l.comment,options=l.options,id=l.id)})
+            val doc=PrintDocument("park:${order.id}:${order.revision}",PrintKind.KITCHEN,order.parkedAt,order.cart.details.label,employee=employee,type=com.mendelev.mpos.domain.workspace.OrderRules.typeLabel(order.cart.details.type),session=order.cart.sessionId,items=order.cart.lines.map {l->PrintItem(l.name,l.quantity,l.unitPrice,0,category=categories[l.productId].orEmpty(),comment=l.comment,options=l.options,id=l.id,soldByWeight=l.soldByWeight)})
             PrinterRouting.targets(PrintKind.KITCHEN,configurations(),true).forEach {p->
                 if(claims.claim("park-event:${doc.key}:${p.id}")) {
                     val delta=kitchens.claim(doc,p.id)

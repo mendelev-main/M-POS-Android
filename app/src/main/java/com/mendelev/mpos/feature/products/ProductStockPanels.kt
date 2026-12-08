@@ -49,23 +49,38 @@ private fun costLabel(value: BigDecimal?)=value?.setScale(2,RoundingMode.HALF_UP
     if(d.type=="simple") {
         ProductEditorSwitch("Разрешить продажу при отрицательном остатке",d.allowNegativeStock,{v->change {it.copy(allowNegativeStock=v)}},enabled,Modifier.testTag("productAllowNegativeStock"))
         ProductEditorSwitch("Не вести учёт остатков",d.noStockTracking,{v->change {it.copy(noStockTracking=v)}},enabled,Modifier.testTag("productNoStockTracking"))
-        ProductEditorSelect("Единица ввода остатка и себестоимости",d.displayUnit,stockUnits(d.unit.takeIf {d.expectedRevision!=null}),{next->
-            if(d.expectedRevision==null && quantityUnit(next).dimension!=quantityUnit(d.unit).dimension)
-                change {it.copy(unit=next,displayUnit=next,details=(it.details ?: ProductDetails()).copy(purchaseContentUnit=null))}
-            else model.changeDisplayUnit(next)
+        var targetUnit by rememberSaveable(d.sessionId) {mutableStateOf<String?>(null)}
+        var factor by rememberSaveable(d.sessionId) {mutableStateOf("")}
+        ProductEditorSelect("Единицы измерения",d.displayUnit,stockUnits(),{next->
+            if(quantityUnit(next).dimension==quantityUnit(d.unit).dimension) model.changeDisplayUnit(next)
+            else if(valuesEditable) {targetUnit=next;factor=""}
+            else model.configurationProblem("Для пересчёта остатков и себестоимости нужен полный доступ администратора")
         },enabled,Modifier.testTag("displayUnit"))
-        ProductEditorNote("При смене кг ↔ г или л ↔ мл значения карточки пересчитываются. Приёмки и продажи используют базовую единицу: ${unitLabel(d.unit)}. Цена продажи не пересчитывается.")
+        targetUnit?.let {next->
+            val oldLabel=unitLabel(d.displayUnit)
+            val newLabel=unitLabel(next)
+            val preview=remember(d,next,factor) {runCatching {ProductStockRules.convertStock(d,next,factor)}}
+            MposDialog("Пересчитать остаток",{targetUnit=null},maxWidth=460.dp) {
+                Text("Сколько $newLabel соответствует 1 $oldLabel?")
+                ProductEditorField(factor,{factor=it},"Количество, $newLabel",numeric=true,placeholder="Например, 0,5",
+                    error=preview.exceptionOrNull()?.message.takeIf {factor.isNotBlank()})
+                Text("Текущий остаток: ${d.stock} $oldLabel",color=MaterialTheme.colorScheme.onSurfaceVariant)
+                preview.getOrNull()?.let {converted->
+                    Text("После пересчёта: ${converted.stock} $newLabel",fontWeight=FontWeight.Bold)
+                    Text("Себестоимость за 1 $newLabel: ${converted.cost} BYN",color=MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                    ProductEditorButton("Отмена",{targetUnit=null},Modifier.weight(1f))
+                    ProductEditorButton("Применить",{
+                        change {ProductStockRules.convertStock(it,next,factor)}
+                        targetUnit=null
+                    },Modifier.weight(1f),valuesEditable && preview.isSuccess,ActionStyle.Primary)
+                }
+            }
+        }
         StockPair({modifier->Box(modifier) {ProductEditorField(d.cost,{v->change {it.copy(cost=v)}},"Себестоимость за 1 ${unitLabel(d.displayUnit)}",Modifier.testTag("productCost"),valuesEditable,true)}},
             {modifier->Box(modifier) {ProductEditorField(d.stock,{v->change {it.copy(stock=v,stockEdited=true)}},"${if(d.expectedRevision==null) "Начальный остаток" else "Текущий остаток"}, ${unitLabel(d.displayUnit)}",Modifier.testTag("productStock"),valuesEditable && !d.noStockTracking,true)}})
-        StockCard("Как обычно закупаем") {
-            ProductEditorNote("Эти значения автоматически подставятся в следующий заказ, но их всегда можно изменить.")
-            val contentUnit=d.details?.purchaseContentUnit ?: d.displayUnit
-            StockPair({modifier->Box(modifier) {ProductEditorSelect("Единица закупки",d.purchaseLabel,listOf("" to "Не задано")+stockUnits(d.unit)+listOf("pack" to "Упаковка","box" to "Коробка","bottle" to "Бутылка"),{v->change {it.copy(purchaseLabel=v)}},enabled,Modifier.testTag("purchaseUnit"))}},
-                {modifier->Box(modifier) {ProductEditorField(d.packSize,{v->change {it.copy(packSize=v)}},"Количество внутри",Modifier.testTag("purchasePackSize"),enabled,true,placeholder="Например, 12")}})
-            ProductEditorSelect("Единица внутри",contentUnit,stockUnits(d.unit),{v->change {it.copy(details=(it.details ?: ProductDetails()).copy(purchaseContentUnit=v))}},enabled,Modifier.testTag("purchaseContentUnit"))
-        }
         ProductEditorField(d.minimumStock,{v->change {it.copy(minimumStock=v)}},"Минимальный остаток, ${unitLabel(d.displayUnit)}",Modifier.testTag("minimumStock"),enabled,true,placeholder="Не задан")
-        ProductEditorNote("Подсказка в карточке; не блокирует продажи и не создаёт заказ поставщику.")
     } else {
         StockCard("Выход готового состава") {
             StockPair({modifier->Box(modifier) {ProductEditorField(d.recipeYield,{v->change {it.copy(recipeYield=v,details=(it.details ?: ProductDetails()).copy(recipeYieldManual=true))}},if(d.unit=="piece") "Количество" else "Вес / объём",Modifier.testTag("recipeYield"),enabled,true)}},
@@ -90,7 +105,7 @@ private fun costLabel(value: BigDecimal?)=value?.setScale(2,RoundingMode.HALF_UP
                         Box(Modifier.width(88.dp)) {ProductEditorField(c.quantity,{v->change {draft->ProductStockRules.inferYield(draft.copy(components=draft.components.mapIndexed {i,item->if(i==index) item.copy(quantity=v) else item}))}},"Количество: ${row?.product?.name.orEmpty()}",Modifier.testTag("ingredientQuantity$index"),enabled,true,compact=true)}
                         ProductEditorSelect("Единица ингредиента",c.unit,stockUnits(row?.product?.unit),{v->change {draft->ProductStockRules.inferYield(draft.copy(components=draft.components.mapIndexed {i,item->if(i==index) ProductStockRules.changeUnit(item,v) else item}))}},enabled,Modifier.width(82.dp).testTag("ingredientUnit$index"),compact=true)
                         Surface(onClick={change {ProductStockRules.inferYield(it.copy(components=it.components.filterIndexed {i,_->i!=index}))}},enabled=enabled,
-                            modifier=Modifier.size(44.dp).testTag("removeIngredient$index").semantics {contentDescription="Удалить компонент"},shape=RoundedCornerShape(10.dp),contentColor=MaterialTheme.colorScheme.error) {
+                            modifier=Modifier.size(ProductControlHeight).testTag("removeIngredient$index").semantics {contentDescription="Удалить компонент"},shape=RoundedCornerShape(ProductControlRadius),contentColor=MaterialTheme.colorScheme.error) {
                             Box(contentAlignment=Alignment.Center) {MposPosIcon("close",Modifier.size(18.dp))}
                         }
                     }

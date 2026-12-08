@@ -68,7 +68,7 @@ class PurchaseViewModel(private val access: PurchaseAccess,private val autoSaveE
         if(state.value.pending || state.value.saving || state.value.unresolved!=null || state.value.orderUnresolved!=null || state.value.editing!=null || state.value.dirty) return
         update {it.copy(pending=true,message=null)}
         viewModelScope.launch {
-            try {val s=withContext(Dispatchers.IO) {access.snapshot()};update {it.copy(snapshot=s,form=s.draft,blocked=false)}}
+            try {val s=withContext(Dispatchers.IO) {access.snapshot()};update {it.copy(snapshot=s,form=s.draft?.let(PurchaseDraftRules::editableUnits),blocked=false)}}
             catch(e:CancellationException) {throw e}
             catch(_:Exception) {update {it.copy(blocked=true,message="Не удалось прочитать закупки. Данные не сброшены; повторите чтение")}}
             finally {update {it.copy(pending=false)}}
@@ -94,7 +94,7 @@ class PurchaseViewModel(private val access: PurchaseAccess,private val autoSaveE
         val p=ui.snapshot?.products?.find {it.id==id} ?: return
         val s=ui.snapshot.suppliers.find {it.id==d.supplierId} ?: return
         if(id !in s.productIds && d.lines.none {it.productId==id}) return
-        val old=d.lines.find {it.productId==id} ?: p.blankLine()
+        val old=d.lines.find {it.productId==id} ?: PurchaseDraftRules.editableUnit(p.blankLine())
         val changed=change(old)
         val next=if(changed!=old && changed.quantity==old.quantity) PurchaseDraftRules.activate(changed) else changed
         update {it.copy(form=d.copy(lines=if(d.lines.any {it.productId==id}) d.lines.map {if(it.productId==id) next else it} else d.lines+next),message=null)}
@@ -102,7 +102,7 @@ class PurchaseViewModel(private val access: PurchaseAccess,private val autoSaveE
     }
     fun note(value: String) {if(editable() && value.length<=1000) {update {it.copy(form=it.form?.copy(note=value),message=null)};autosave()}}
     fun remove(id: String) {if(editable()) {update {it.copy(form=it.form?.let {d->d.copy(lines=d.lines.filterNot {l->l.productId==id})},message=null)};autosave()}}
-    fun discard() {if(!state.value.pending && state.value.unresolved==null && state.value.orderUnresolved==null && state.value.editing==null) update {it.copy(form=it.snapshot?.draft,message=null)}}
+    fun discard() {if(!state.value.pending && state.value.unresolved==null && state.value.orderUnresolved==null && state.value.editing==null) update {it.copy(form=it.snapshot?.draft?.let(PurchaseDraftRules::editableUnits),message=null)}}
     fun revalidate() {
         if(!editable()) return
         val before=state.value;val d=before.form ?: return
@@ -129,7 +129,7 @@ class PurchaseViewModel(private val access: PurchaseAccess,private val autoSaveE
         if(!editable()) return
         val s=state.value.snapshot ?: return
         try {
-            val d=PurchaseOrderMutationRules.open(order,s.suppliers,s.products)
+            val d=PurchaseDraftRules.editableUnits(PurchaseOrderMutationRules.open(order,s.suppliers,s.products))
             update {it.copy(editing=PurchaseEdit(order,d,d),message=null,lastPlacedId=null)}
         } catch(e:CatalogFailure) {update {it.copy(message=e.message)}}
     }
@@ -138,7 +138,7 @@ class PurchaseViewModel(private val access: PurchaseAccess,private val autoSaveE
         val ui=state.value;val e=ui.editing ?: return;val s=ui.snapshot ?: return
         val p=s.products.find {it.id==id} ?: return
         if(id !in s.suppliers.find {it.id==e.form.supplierId}?.productIds.orEmpty() && e.form.lines.none {it.productId==id}) return
-        val line=e.form.lines.find {it.productId==id} ?: p.blankLine()
+        val line=e.form.lines.find {it.productId==id} ?: PurchaseDraftRules.editableUnit(p.blankLine())
         val raw=change(line)
         val changed=if(raw!=line && raw.quantity==line.quantity) PurchaseDraftRules.activate(raw) else raw
         update {it.copy(editing=e.copy(form=e.form.copy(lines=if(e.form.lines.any {it.productId==id}) e.form.lines.map {if(it.productId==id) changed else it} else e.form.lines+changed)),message=null)}
@@ -273,7 +273,7 @@ class PurchaseViewModel(private val access: PurchaseAccess,private val autoSaveE
         val d=(c.action as? PurchaseAction.Save)?.draft
         val placed=(c.action as? PurchaseAction.Place)?.orderId
         update {it.copy(form=d,snapshot=it.snapshot?.copy(revision=Math.addExact(c.revision,1),draft=d),unresolved=null,blocked=true,lastPlacedId=placed ?: it.lastPlacedId,message=if(placed!=null) null else "Черновик сохранён")}
-        try {val s=withContext(Dispatchers.IO) {access.snapshot()};update {it.copy(snapshot=s,form=s.draft,blocked=false,message=if(placed!=null) null else if(d==null) "Черновик удалён. Остатки не менялись" else "Черновик сохранён. Остатки не менялись")}}
+        try {val s=withContext(Dispatchers.IO) {access.snapshot()};update {it.copy(snapshot=s,form=s.draft?.let(PurchaseDraftRules::editableUnits),blocked=false,message=if(placed!=null) null else if(d==null) "Черновик удалён. Остатки не менялись" else "Черновик сохранён. Остатки не менялись")}}
         catch(e:CancellationException) {throw e}
         catch(_:Exception) {update {it.copy(message="Изменение сохранено. Не удалось перечитать черновик; повторите чтение")}}
     }

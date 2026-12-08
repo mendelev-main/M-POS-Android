@@ -100,10 +100,11 @@ import kotlinx.coroutines.*
                         {m->NetworkCard("Telegram","Отчёты в группу и уведомления рабочего устройства",when {telegramReadError->"Не удалось прочитать настройки";telegramSettings==null->"Загрузка…";telegramSettings?.enabled==true->"Telegram включён";else->"Telegram выключен"},m,pending=false) {
                             MposButton("Настроить Telegram",{dialog="telegram"},Modifier.fillMaxWidth().testTag("networkTelegram"))
                         }},
-                        {m->ScannerSettingsCard(m,generation,feedback::show)}
+                        {m->ScannerSettingsCard(m,generation,feedback::show)},
+                        {m->SmartXSettingsCard(m,generation,feedback::show)}
                     )
                     val columns=if(maxWidth>700.dp) 2 else 1
-                    val orderedCards = if (columns == 1) listOf(cards[0], cards[1], cards[3], cards[2]) else cards
+                    val orderedCards = if (columns == 1) listOf(cards[0], cards[1], cards[4], cards[3], cards[2]) else cards
                     Column(verticalArrangement=Arrangement.spacedBy(16.dp)) {
                         orderedCards.chunked(columns).forEach {row->
                             Row(horizontalArrangement=Arrangement.spacedBy(16.dp)) {row.forEach {it(Modifier.weight(1f))};if(row.size<columns) Spacer(Modifier.weight(1f))}

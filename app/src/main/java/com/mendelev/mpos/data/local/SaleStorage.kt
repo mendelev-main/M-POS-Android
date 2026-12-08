@@ -33,6 +33,12 @@ data class ReceiptProductEntity(val receiptId: String,val productId: String)
     suspend fun historyAfter(time: Long,id: String,limit: Int): List<ReceiptEntity>
     @Query("SELECT * FROM receipts ORDER BY createdAt DESC,id DESC") suspend fun history(): List<ReceiptEntity>
     @Query("SELECT * FROM receipts ORDER BY createdAt DESC,id DESC") fun observe(): Flow<List<ReceiptEntity>>
+    @Query("""SELECT EXISTS(
+        SELECT 1 FROM stock_movements m
+        WHERE m.productId=:id AND m.source='sale'
+        AND NOT EXISTS(SELECT 1 FROM refunds f WHERE f.receiptId=m.reason)
+    )""")
+    suspend fun unrefundedStockUse(id: String): Boolean
     @Query("SELECT COUNT(*) FROM receipt_products WHERE productId=:id") suspend fun productUses(id: String): Int
 }
 

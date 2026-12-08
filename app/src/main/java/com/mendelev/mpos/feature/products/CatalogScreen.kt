@@ -32,8 +32,12 @@ import com.mendelev.mpos.domain.catalog.CatalogRules
 import com.mendelev.mpos.domain.catalog.unitLabel
 import com.mendelev.mpos.domain.catalog.quantityUnit
 import java.util.UUID
+import com.mendelev.mpos.scanner.ScannerInput
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
-@Composable fun CatalogScreen(model: CatalogViewModel, onSettings: () -> Unit, onGallery: () -> Unit, onWorkspace: () -> Unit = {}, onShift: () -> Unit = {}) {
+@Composable fun CatalogScreen(model: CatalogViewModel, onSettings: () -> Unit, onGallery: () -> Unit, onWorkspace: () -> Unit = {}, onShift: () -> Unit = {},
+    receivingSku: String?=null,onReturnToReceiving: (Boolean)->Unit={}) {
     val state by model.state.collectAsStateWithLifecycle()
     val notice by model.notices.collectAsStateWithLifecycle()
     val administration by com.mendelev.mpos.core.access.Administration.session.state.collectAsStateWithLifecycle()
@@ -62,13 +66,78 @@ import java.util.UUID
     var confirmDiscard by rememberSaveable(administration.generation) { mutableStateOf(false) }
     var confirmDelete by rememberSaveable(administration.generation) { mutableStateOf(false) }
     var deleteCategory by rememberSaveable(administration.generation) { mutableStateOf(false) }
-    fun closeEditor() { nextProduct=null;if(!state.busy) { if(state.draft?.dirty == true) confirmDiscard=true else model.discard() } }
-    BackHandler(enabled=state.draft!=null) { closeEditor() }
-    val d = state.draft.takeIf {administration.active}
+    val fromReceiving=receivingSku!=null
+    var receivingDraftId by rememberSaveable(receivingSku) {mutableStateOf<String?>(null)}
+    val receivingDraft=state.draft?.takeIf {
+        it.expectedRevision==null && (it.id==receivingDraftId || it.details?.sku==receivingSku)
+    }
+    LaunchedEffect(receivingSku,receivingDraft?.id) {if(fromReceiving && receivingDraft!=null) receivingDraftId=receivingDraft.id}
+    val d=state.draft.takeIf {administration.active && (!fromReceiving || receivingDraft!=null)}
+    var startedFromReceiving by rememberSaveable(receivingSku) {mutableStateOf(false)}
+    LaunchedEffect(receivingSku,state.loading,state.busy,administration.active) {
+        if(receivingSku!=null && administration.active && !state.loading && !state.busy && !startedFromReceiving) {
+            startedFromReceiving=true
+            if(state.draft==null && !state.hasSavedDraft && !state.fatal) model.edit(scannedSku=receivingSku,requireNew=true)
+        }
+    }
+    fun closeEditor() {
+        nextProduct=null
+        if(!state.busy) {
+            if(d?.dirty==true) confirmDiscard=true
+            else if(fromReceiving) {
+                if(d!=null) model.discardAndContinue {onReturnToReceiving(false)}
+                else onReturnToReceiving(false)
+            } else model.discard()
+        }
+    }
+    fun saveReceivingProduct() {
+        val candidate=state.draft ?: return
+        if(candidate.type!="simple" || candidate.details?.sku!=receivingSku) {
+            model.showNotice("Для приёмки нужен простой товар с отсканированным артикулом",isError=true)
+            return
+        }
+        model.saveAndContinue {onReturnToReceiving(true)}
+    }
+    BackHandler(enabled=state.draft!=null || fromReceiving) { closeEditor() }
+    var scannedProductId by rememberSaveable {mutableStateOf<String?>(null)}
+    var unknownSku by rememberSaveable(administration.generation) {mutableStateOf<String?>(null)}
+    var scanning by remember {mutableStateOf(false)}
+    val scope=rememberCoroutineScope()
+    val scanner=remember(context) {ScannerInput.get(context)}
+    val canScan=!fromReceiving && d==null && !state.loading && !state.fatal && !state.busy && !categories && unknownSku==null
+    val currentCanScan by rememberUpdatedState(canScan)
+    val canEdit by rememberUpdatedState(administration.active)
+    DisposableEffect(scanner,canScan) {
+        val disconnect=if(canScan) scanner.listen {_,sku->
+            if(!scanning) {
+                scanning=true
+                scope.launch {
+                    try {
+                        val ids=model.productIdsForSku(sku)
+                        if(currentCanScan) when(ids.size) {
+                            0 -> {scannedProductId=null;unknownSku=sku}
+                            1 -> {
+                                val id=ids.single()
+                                val row=model.state.value.products.firstOrNull {it.product.id==id}
+                                if(canEdit && row!=null) model.edit(row)
+                                else {search=row?.product?.name.orEmpty();filter=null;scannedProductId=id}
+                            }
+                            else -> model.showNotice("Артикул совпадает у нескольких товаров",isError=true)
+                        }
+                    } catch(e: CancellationException) {
+                        throw e
+                    } catch(_: Exception) {
+                        if(currentCanScan) model.showNotice("Не удалось проверить артикул",isError=true)
+                    } finally {scanning=false}
+                }
+            }
+        } else null
+        onDispose {disconnect?.invoke()}
+    }
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        MposAppBar(subtitle="Локальный владелец", navigationEnabled=!state.busy) {
-            if(d==null) {
+        MposAppBar(subtitle="Локальный владелец", navigationEnabled=!state.busy && !fromReceiving) {
+            if(d==null && !fromReceiving) {
                 MposNavigationAction("Рабочая зона",onWorkspace)
                 MposNavigationAction("Смена",onShift)
                 if(com.mendelev.mpos.BuildConfig.DEBUG) MposNavigationAction("Компоненты",onGallery)
@@ -82,14 +151,30 @@ import java.util.UUID
             ProductEditorScreen(model,state,d,{closeEditor()},{confirmDelete=true},onOpenProduct={id->
                 nextProduct=id
                 if(d.dirty) confirmDiscard=true else model.discardAndContinue {state.products.find {it.product.id==id}?.let {model.edit(it)};nextProduct=null}
-            }) {
+            },onSave=if(fromReceiving) ::saveReceivingProduct else model::save) {
                 photoSession=d.sessionId;photoPicker.launch("image/*")
             }
+        } else if(fromReceiving) {
+            Column(Modifier.padding(24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                if(!state.busy && startedFromReceiving) Text(state.message ?: "Завершите сохранённую карточку товара в разделе «Товары»")
+                MposPosControl("Вернуться к приёмке",{onReturnToReceiving(false)},enabled=!state.busy,kind=PosControl.Outline)
+            }
         } else {
-            CatalogPage(state,search,{search=it},filter,{filter=it},administration.active,{categories=true},{model.edit()},{model.edit(it)})
+            CatalogPage(state,search,{search=it;scannedProductId=null},filter,{filter=it;scannedProductId=null},
+                administration.active,{categories=true},{model.edit()},{model.edit(it)},scannedProductId=scannedProductId)
         }
     }
     MposTopNotice(notice)
+    }
+    unknownSku?.let {sku->
+        MposWebModal("Товар не найден",{unknownSku=null}) {
+            Text("Артикул: $sku")
+            if(!administration.active) Text("Для создания товара откройте сессию администратора.")
+            MposWebActions({unknownSku=null},"Создать товар",{
+                unknownSku=null
+                model.edit(scannedSku=sku)
+            },saveEnabled=administration.active && !state.busy)
+        }
     }
     val siteEnabled = LocalMposTopNavigation.current?.siteEnabled != false
     fun openCategory(c: CategoryEntity?) {
@@ -122,8 +207,8 @@ import java.util.UUID
     }
     if(administration.active && confirmDiscard) MposWebModal("Сохранить изменения?", { confirmDiscard=false }) {
         Text("В карточке есть несохранённые изменения.")
-        MposPosControl("Сохранить и продолжить",{confirmDiscard=false;val target=nextProduct;model.saveAndContinue {target?.let {id->state.products.find {it.product.id==id}?.let {model.edit(it)}};nextProduct=null}},Modifier.fillMaxWidth(),!state.busy,PosControl.Cash)
-        MposPosControl("Не сохранять",{confirmDiscard=false;val target=nextProduct;model.discardAndContinue {target?.let {id->state.products.find {it.product.id==id}?.let {model.edit(it)}};nextProduct=null}},Modifier.fillMaxWidth(),!state.busy,PosControl.Secondary)
+        MposPosControl("Сохранить и продолжить",{confirmDiscard=false;if(fromReceiving) saveReceivingProduct() else {val target=nextProduct;model.saveAndContinue {target?.let {id->state.products.find {it.product.id==id}?.let {model.edit(it)}};nextProduct=null}}},Modifier.fillMaxWidth(),!state.busy,PosControl.Cash)
+        MposPosControl("Не сохранять",{confirmDiscard=false;val target=nextProduct;model.discardAndContinue {if(fromReceiving) onReturnToReceiving(false) else target?.let {id->state.products.find {it.product.id==id}?.let {model.edit(it)}};nextProduct=null}},Modifier.fillMaxWidth(),!state.busy,PosControl.Secondary)
         MposPosControl("Остаться в карточке",{confirmDiscard=false},Modifier.fillMaxWidth(),!state.busy,PosControl.Outline)
     }
     if(administration.active && confirmDelete) MposWebModal("Удаление товара",{confirmDelete=false},!state.busy) {

@@ -13,6 +13,8 @@ data class WorkspaceSnapshot(val products: List<WorkspaceProduct>, val categorie
     val cartRevision: Long, val layout: List<LayoutItem>, val layoutRevision: Long,
     val parked: List<ParkedOrder> = emptyList(), val ordersRevision: Long = 0,val home: HomeLayout = HomeLayout(),val homeRevision: Long = 0,val completedReceiptId: String? = null,val sourceDiscounts: Map<String,com.mendelev.mpos.domain.sale.SaleDiscount> = emptyMap(),val sourceDelivery: com.mendelev.mpos.domain.sale.DeliveryCharge?=null,val archivedWebReceipts: Int=0)
 
+internal data class ReceivedCostChange(val previousRevision: Long,val newRevision: Long,val unitCost: BigDecimal)
+
 class WorkspaceRepository(private val db: CatalogDatabase, private val afterWrite: (() -> Unit)? = null) {
     private val dao=db.catalog();private val work=db.workspace()
     private fun emptyCart()=CurrentCart(sessionId=UUID.randomUUID().toString())
@@ -41,7 +43,7 @@ class WorkspaceRepository(private val db: CatalogDatabase, private val afterWrit
         val state=snapshot()
         fun refreshed(cart: CurrentCart)=if(cart.lines.any {CartEngine.stale(it,state.products)})
             CartRevalidator.refresh(cart,state.products,state.graph) else cart
-        if(SplitPaymentRepository(db).load()==null) {
+        if(SplitPaymentRepository(db).load()==null && SmartXCheckout(db).load()==null) {
             val next=refreshed(state.cart)
             if(next!=state.cart) work.put(WorkspaceDocument("current",state.cartRevision+1,WorkspaceCodec.cart(next)))
         }
@@ -55,6 +57,31 @@ class WorkspaceRepository(private val db: CatalogDatabase, private val afterWrit
         }
         if(changed) advanceOrders(state)
     }
+    /** Receiving changes only stock and costs. Advance only references that were current before the receipt. */
+    internal suspend fun updateCurrentReceivingCosts(changes: Map<String,ReceivedCostChange>): Boolean {
+        check(db.inTransaction())
+        if(changes.isEmpty()) return false
+        val doc=work.document("current") ?: return false
+        val cart=WorkspaceCodec.cart(doc.payload)
+        val linked=cart.lines.flatMap { it.references.entries }.groupBy({it.key},{it.value})
+        val safeChanges=changes.filter { (id,change)->
+            cart.graph.any {it.id==id && it is RecipeProduct.Simple} &&
+                linked[id]?.all {it==change.previousRevision}==true
+        }
+        if(safeChanges.isEmpty() || SplitPaymentRepository(db).load()!=null || SmartXCheckout(db).load()!=null) return false
+        val next=cart.copy(
+            lines=cart.lines.map { line ->
+                line.copy(references=line.references.mapValues { (id,revision)->safeChanges[id]?.newRevision ?: revision })
+            },
+            graph=cart.graph.map { product ->
+                val change=safeChanges[product.id]
+                if(product is RecipeProduct.Simple && change!=null) product.copy(cost=change.unitCost) else product
+            }
+        )
+        work.put(doc.copy(revision=Math.addExact(doc.revision,1),payload=WorkspaceCodec.cart(next)))
+        return true
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observe(): Flow<WorkspaceSnapshot> = flow {
         val reader=WorkspaceObservationReader(db)
@@ -75,7 +102,7 @@ class WorkspaceRepository(private val db: CatalogDatabase, private val afterWrit
         val products=entities.map { p -> WorkspaceProduct(p.id,p.name,p.categoryId ?: "",p.price,p.revision,p.unit,
             groups[p.id].orEmpty().map { g -> ModifierGroupInput(g.id,g.name,g.minimum.toString(),g.maximum.toString(),
                 options[p.id to g.id].orEmpty().map { ModifierOptionInput(it.id,it.productId,it.posName,it.quantity,it.priceDelta) }) },p.photoId,localMetadata[p.id]?.sellingBasis ?: if(p.type=="composite" && p.id in batchIds) "recipe-batch" else "stock-unit",localMetadata[p.id]?.symbol ?: sourceMetadata[p.id]?.tileSymbol.orEmpty(),
-            localMetadata[p.id]?.sku ?: sourceMetadata[p.id]?.takeIf { "sku" in it.presentFields }?.let { ProductDetailsCodec.imported(it.payload).sku }.orEmpty()) }
+            localMetadata[p.id]?.sku ?: sourceMetadata[p.id]?.takeIf { "sku" in it.presentFields }?.let { ProductDetailsCodec.imported(it.payload).sku }.orEmpty(),localMetadata[p.id]?.barcodes.orEmpty()) }
         val categories=dao.categorySnapshot()
         return WorkspaceCatalog(products,categories,recipeSnapshot(entities,dao.allComponents()))
     }
@@ -118,7 +145,7 @@ class WorkspaceRepository(private val db: CatalogDatabase, private val afterWrit
     private suspend fun advanceOrders(state: WorkspaceSnapshot) = put(WorkspaceDocument("orders",state.ordersRevision+1,"{\"version\":1}"))
     suspend fun cart(action: CartAction, commandId: String, expectedSessionId: String) = db.withTransaction {
         val intent=when(action) {
-            is CartAction.Add -> listOf("add",action.productId,action.expectedProductRevision.toString(),CatalogRules.fingerprint(*action.selected.sorted().toTypedArray()),action.manualPrice,action.lineId)
+            is CartAction.Add -> listOf("add",action.productId,action.expectedProductRevision.toString(),CatalogRules.fingerprint(*action.selected.sorted().toTypedArray()),action.manualPrice,action.lineId)+listOfNotNull(action.weightGrams)
             is CartAction.Step -> listOf("step",action.lineId,action.delta.toString())
             is CartAction.SetQuantity -> listOf("quantity",action.lineId,action.quantity,action.expectedRevision.toString())
             is CartAction.SetOptions -> listOf("line.options.v1",action.lineId,action.quantity,action.comment,action.discountId,action.discount?.let {CatalogRules.fingerprint(it.type,it.value,it.name)},action.expectedRevision.toString())

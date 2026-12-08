@@ -7,6 +7,7 @@ import com.mendelev.mpos.core.operations.InstallationGate
 import com.mendelev.mpos.data.local.*
 import com.mendelev.mpos.domain.catalog.*
 import com.mendelev.mpos.domain.warehouse.*
+import com.mendelev.mpos.domain.workspace.*
 import com.mendelev.mpos.feature.receiving.*
 import com.mendelev.mpos.telegram.TelegramDeliveryResult
 import kotlinx.coroutines.*
@@ -24,6 +25,94 @@ class ReceivingPostingRepositoryTest {
         return ReceivingPostCommand("post-$key",seed.owner,1,d,overage)
     }
     private suspend fun reject(block: suspend ()->Unit) {try {block();fail("expected rejection")} catch(_:CatalogFailure) {}}
+    @Test fun scannedExtrasArePostedTogetherWithOrderedGoodsExactlyOnce(): Unit=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
+        try {
+            val seed=seedReceiving(db,"scan",openShift=true)
+            CatalogRepository(db).saveProduct(ProductInput("extra",null,"Соус",null,"2","0","0",null,false,"create-extra"))
+            val receiving=ReceivingRepository(db)
+            val snapshot=receiving.snapshot()
+            val draft=ReceivingRules.open("scan-invoice",seed.order,snapshot.products)
+            val ordered=draft.lines.single().copy(quantity="0",total="")
+            val extra=receivingScanLine(snapshot.products.single {it.id=="extra"},outsideOrder=true)
+                .copy(quantity="2",total="6.00")
+            val scanned=draft.copy(invoiceNumber="SCAN",invoiceDate="2026-12-07",scanCounting=true,lines=listOf(ordered,extra))
+            reject {ReceivingRules.validate(scanned.copy(lines=listOf(ordered,extra.copy(outsideOrder=false))))}
+            assertEquals(scanned,ReceivingRules.synchronizeOrder(scanned,seed.order,snapshot.products))
+            receiving.commit(ReceivingCommand("save-scans",seed.owner,seed.order.id,0,scanned))
+            assertEquals(scanned,receiving.snapshot().records.single().draft)
+            val posting=ReceivingPostingRepository(db)
+            val command=ReceivingPostCommand("post-scans",seed.owner,1,scanned,true)
+            val id=posting.commit(command)
+            assertEquals(id,posting.commit(command))
+            assertEquals("2",db.catalog().balance("extra")?.quantity)
+            assertEquals("3",db.catalog().product("extra")?.cost)
+            val record=posting.history().single()
+            assertEquals(scanned,record.draft)
+            assertEquals("0",record.result.lines.single {it.productId==seed.productId}.actual)
+            assertEquals("received",receiving.snapshot().orders.single().status)
+        } finally {db.close()}
+    }
+
+    @Test fun receivingRefreshesCostOfPizzaInCurrentCartWithoutRepricing(): Unit=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
+        try {
+            val command=prepare(db,"pizza",qty="3",total="12")
+            val ingredient=command.draft.lines.single().product.id
+            CatalogRepository(db).saveProduct(ProductInput("pizza",null,"Пицца",null,"15","0","0",null,false,
+                "create-pizza",type="composite",components=listOf(IngredientInput(ingredient,"0.2","l"))))
+            val workspace=WorkspaceRepository(db)
+            workspace.initialize()
+            val empty=workspace.snapshot()
+            val product=empty.products.single { it.id=="pizza" }
+            workspace.cart(CartAction.Add(product.id,product.revision,emptySet(),null,"pizza-line"),"add-first",empty.cart.sessionId)
+            val before=workspace.snapshot()
+            var writes=0
+            try {
+                ReceivingPostingRepository(db,afterWrite={if(++writes==4) throw java.io.IOException("cart write")}).commit(command)
+                fail("Expected rollback after refreshing the cart")
+            } catch(_:java.io.IOException) {}
+            assertEquals(before,workspace.snapshot())
+            val receiving=ReceivingPostingRepository(db)
+            val receipt=receiving.commit(command)
+            val after=workspace.snapshot()
+            val updated=after.cart.lines.single()
+            assertEquals(before.cart.lines.single().copy(references=updated.references),updated)
+            assertEquals(before.cart.sessionId,after.cart.sessionId)
+            assertEquals(before.cartRevision+1,after.cartRevision)
+            assertFalse(CartEngine.stale(updated,after.products))
+            assertEquals("4",CatalogRules.canonical((after.cart.graph.single { it.id==ingredient } as RecipeProduct.Simple).cost))
+            assertEquals(receipt,receiving.commit(command))
+            assertEquals(after.cartRevision,workspace.snapshot().cartRevision)
+            workspace.cart(CartAction.Add(product.id,product.revision,emptySet(),null,"second-line"),"add-second",after.cart.sessionId)
+            assertEquals("2",workspace.snapshot().cart.lines.single().quantity)
+        } finally {db.close()}
+    }
+
+    @Test fun receivingDoesNotClearAnEarlierCatalogConflict(): Unit=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
+        try {
+            val command=prepare(db,"stale-pizza")
+            val ingredient=command.draft.lines.single().product.id
+            CatalogRepository(db).saveProduct(ProductInput("pizza",null,"Пицца",null,"15","0","0",null,false,
+                "create-pizza",type="composite",components=listOf(IngredientInput(ingredient,"0.2","l"))))
+            val workspace=WorkspaceRepository(db)
+            workspace.initialize()
+            val empty=workspace.snapshot()
+            val product=db.catalog().product("pizza")!!
+            workspace.cart(CartAction.Add(product.id,product.revision,emptySet(),null,"pizza-line"),"add-first",empty.cart.sessionId)
+            db.catalog().updateProduct(product.copy(price="20",revision=product.revision+1))
+            ReceivingPostingRepository(db).commit(command)
+            val after=workspace.snapshot()
+            assertEquals("15",after.cart.lines.single().unitPrice)
+            assertTrue(CartEngine.stale(after.cart.lines.single(),after.products))
+            try {
+                workspace.cart(CartAction.Add(product.id,product.revision+1,emptySet(),null,"second-line"),"add-second",after.cart.sessionId)
+                fail("Expected a catalog conflict")
+            } catch(e:CatalogFailure) { assertEquals("stale",e.kind) }
+        } finally {db.close()}
+    }
+
     @Test fun telegramFailureAndRetryDoNotRepeatStockCostOrFinancialWrites(): Unit=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
         val store=ViewModelStore()
@@ -83,6 +172,32 @@ class ReceivingPostingRepositoryTest {
             assertEquals(id,repo.commit(c));assertEquals(1,repo.history().size)
         } finally {db.close()}
     }
+    @Test fun receivedPackageBecomesDefaultUntilAnotherOrderChangesIt(): Unit=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
+        try {
+            val command=prepare(db,"format")
+            val line=command.draft.lines.single()
+            val packed=line.copy(unit="pack",quantity="2",packSize="1500",contentUnit="ml",total="12")
+            val draft=command.draft.copy(lines=listOf(packed))
+            ReceivingRepository(db).commit(ReceivingCommand("package-receipt",command.actorId,draft.key,1,draft))
+            ReceivingPostingRepository(db).commit(command.copy(revision=2,draft=draft))
+            val purchases=PurchaseDraftRepository(db)
+            val snapshot=purchases.snapshot()
+            val suggested=snapshot.products.single {it.id==line.product.id}.blankLine()
+            assertEquals("pack",suggested.unit)
+            assertEquals("1.5",suggested.packSize)
+            assertEquals("l",suggested.contentUnit)
+            val order=command.draft.order!!.source.copy(id="next-draft",
+                lines=listOf(suggested.copy(unit="ml",quantity="500",packSize="")))
+            purchases.commit(PurchaseCommand("save-next",snapshot.ownerId,snapshot.revision,PurchaseAction.Save(order)))
+            purchases.commit(PurchaseCommand("place-next",snapshot.ownerId,snapshot.revision+1,PurchaseAction.Place("next-order",order)))
+            val next=purchases.snapshot().products.single {it.id==line.product.id}.blankLine()
+            assertEquals("ml",next.unit)
+            assertEquals("",next.packSize)
+            assertEquals(packed,ReceivingPostingRepository(db).history().single().draft.lines.single())
+        } finally {db.close()}
+    }
+
     @Test fun postReopenReplayAndTerminalOrderPreserveHistoricalFacts(): Unit=runBlocking {
         val name="post-${UUID.randomUUID()}.db"
         fun open()=Room.databaseBuilder(context,CatalogDatabase::class.java,name).build()
@@ -92,7 +207,7 @@ class ReceivingPostingRepositoryTest {
             val purchase=db.workspace().document(PurchaseDraftCodec.KEY);val before=db.catalog().product(p)!!
             val repo=ReceivingPostingRepository(db);val id=repo.commit(c)
             assertEquals(id,repo.commit(c));assertEquals("13",db.catalog().balance(p)!!.quantity);assertEquals(2L,db.catalog().balance(p)!!.revision)
-            assertEquals("4",db.catalog().product(p)!!.cost);assertEquals(before.copy(cost="4",revision=3),db.catalog().product(p));assertEquals(2,db.catalog().movementCount(p))
+            assertEquals("4",db.catalog().product(p)!!.cost);assertEquals(before.copy(cost="4",revision=3,purchaseLabel="l",packSize=null),db.catalog().product(p));assertEquals(2,db.catalog().movementCount(p))
             val order=PurchaseOrderStore(db).all().single();assertEquals("received",order.status);assertEquals(id,order.receivingId);assertEquals(2L,order.revision);assertEquals(1L,order.requestVersion)
             assertNull(ReceivingRepository(db).snapshot().records.single().draft);assertEquals(2L,ReceivingRepository(db).snapshot().records.single().revision)
             assertEquals(purchase,db.workspace().document(PurchaseDraftCodec.KEY))

@@ -45,21 +45,22 @@ class SplitPaymentRepository(private val db: CatalogDatabase,private val afterWr
     /** Must be invoked by each durable writer inside its own transaction. */
     suspend fun requireNone() {
         check(db.inTransaction())
+        SmartXCheckout(db).requireNone()
         if(load()!=null) throw CatalogFailure("split","Сначала завершите сохранённую раздельную оплату")
     }
     suspend fun requireProductUnlocked(id: String) {
         check(db.inTransaction())
-        val p=load() ?: return
+        val locked = load()?.checkout ?: SmartXCheckout(db).load()?.let { checkNotNull(CheckoutRepository(db).load()) } ?: return
         val doc=db.workspace().document("current") ?: conflict()
         val cart=WorkspaceCodec.cart(doc.payload)
         OnlineOrderRepository(db).requirePayable(cart.sessionId)
-        if(cart.sessionId!=p.checkout.draft.sessionId || doc.revision!=p.checkout.draft.cartRevision) conflict()
+        if(cart.sessionId!=locked.draft.sessionId || doc.revision!=locked.draft.cartRevision) conflict()
         if(cart.lines.any {it.productId==id || id in it.references} || cart.graph.any {it.id==id})
-            throw CatalogFailure("split","Товар участвует в частично оплачиваемом заказе. Сначала завершите оплату")
+            throw CatalogFailure("split","Товар участвует в заказе с незавершённой оплатой. Сначала завершите оплату")
     }
     suspend fun requireCategoryUnlocked(id: String) {
         check(db.inTransaction())
-        if(load()==null) return
+        if(load()==null && SmartXCheckout(db).load()==null) return
         for(p in db.catalog().allProducts().filter {it.categoryId==id}) requireProductUnlocked(p.id)
     }
     /** Deterministic part identity survives taps, process restart and final receipt commit. */

@@ -29,10 +29,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mendelev.mpos.core.ui.*
 import com.mendelev.mpos.domain.catalog.*
 import com.mendelev.mpos.domain.warehouse.*
+import com.mendelev.mpos.feature.receiving.ReceivingScanPicker
+import com.mendelev.mpos.feature.receiving.ReceivingScanner
+import com.mendelev.mpos.data.local.CatalogRepository
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable fun PurchaseScreen(model: PurchaseViewModel,onReceive: (String)->Unit,section: MposFolderTab=MposFolderTab.Supplies,
-    onSection: (MposFolderTab)->Unit={},onBack: ()->Unit) {
+    onSection: (MposFolderTab)->Unit={},catalog: CatalogRepository?=null,
+    initialScan: String?=null,consumeScan: ()->Unit={},onScanReceipt: (String,String)->Unit={_,_->},
+    onCreateScannedProduct: (String)->Unit={},onBack: ()->Unit) {
     MposSupplyTheme {
     val administration by com.mendelev.mpos.core.access.Administration.session.state.collectAsStateWithLifecycle()
     val ui by model.state.collectAsStateWithLifecycle();val form=ui.form;val snapshot=ui.snapshot
@@ -56,8 +61,19 @@ import com.mendelev.mpos.domain.warehouse.*
     })
     val ttnUi by ttn.state.collectAsStateWithLifecycle()
     val ttnNotice by ttn.notices.collectAsStateWithLifecycle()
+    val scannerScope=rememberCoroutineScope()
+    val scannerFeedback=remember(scannerScope) {TransientMessages(scannerScope)}
+    val receivingNotice by scannerFeedback.state.collectAsStateWithLifecycle()
     val clipboard=LocalClipboardManager.current
     var dialog by rememberSaveable {mutableStateOf<String?>(null)}
+    val canScan=section==MposFolderTab.Supplies && snapshot!=null && !locked && !ui.blocked &&
+        dialog==null && ui.editing==null && ttnUi.target==null && ttnUi.error==null
+    if(catalog!=null && section==MposFolderTab.Supplies && snapshot!=null) {
+        val receivingProducts=remember(snapshot.products) {snapshot.products.map {it.id to it.name}}
+        ReceivingScanner(catalog,null,canScan,initialScan,consumeScan,onCreateScannedProduct,
+            ReceivingScanPicker(snapshot.orders,snapshot.receivingRecords,receivingProducts,onScanReceipt),
+            notice={message,error->scannerFeedback.show(message,isError=error)})
+    }
     LaunchedEffect(model) {model.refresh();model.refreshOrders()}
     LaunchedEffect(ui.lastPlacedId) {ui.lastPlacedId?.let {selectedOrder=it;expanded=false;history=false;onSection(MposFolderTab.Supplies);model.dismissPlaced()}}
     fun back() {if(!locked) onBack()}
@@ -88,7 +104,7 @@ import com.mendelev.mpos.domain.warehouse.*
                     val missing=form.lines.filter {l->available.none {it.id==l.productId}}
                     Column(Modifier.fillMaxWidth().testTag("purchaseLines")) {
                         available.sortedBy {it.name.lowercase()}.forEach {p->
-                            val line=form.lines.find {it.productId==p.id} ?: p.blankLine()
+                            val line=form.lines.find {it.productId==p.id} ?: PurchaseDraftRules.editableUnit(p.blankLine())
                             PurchaseRequestRow(p,line,editable,onActivate={model.activate(p.id)}) {next->if(line.quantity.isNotBlank() && next.quantity.isBlank()) model.remove(p.id) else model.line(p.id) {next}}
                         }
                         missing.forEach {l->
@@ -115,7 +131,7 @@ import com.mendelev.mpos.domain.warehouse.*
         }
 
     }
-    MposTopNotice(ttnNotice)
+    MposTopNotice(ttnNotice ?: receivingNotice)
     }
     val order=if(ui.orderReloadNeeded) null else dialog?.takeIf {it.startsWith("order:")}?.substringAfter("order:")?.let {id->snapshot?.orders?.find {it.id==id}}
     val orderDialog=dialog?.startsWith("order:")==true

@@ -12,7 +12,7 @@ import java.time.format.DateTimeFormatter
 import org.json.JSONObject
 
 enum class PrintKind { RECEIPT, BILL, KITCHEN, SHIFT, TEST }
-data class PrintItem(val name: String,val quantity: String,val price: String,val net: Long,val discount: Long=0,val discountName: String="Скидка",val category: String="",val comment: String="",val options: List<ChosenOption> = emptyList(),val id: String="")
+data class PrintItem(val name: String,val quantity: String,val price: String,val net: Long,val discount: Long=0,val discountName: String="Скидка",val category: String="",val comment: String="",val options: List<ChosenOption> = emptyList(),val id: String="",val soldByWeight: Boolean=false)
 data class PrintPayment(val method: String,val amount: Long,val given: Long?=null,val change: Long?=null)
 data class PrintDocument(val key: String,val kind: PrintKind,val at: Long,val label: String="",val number: String="",val employee: String="Сотрудник",val type: String="На месте",val items: List<PrintItem> = emptyList(),val total: Long=0,val gross: Long=0,val discount: Long=0,val delivery: Long=0,val payments: List<PrintPayment> = emptyList(),val customer: String="",val phone: String="",val shiftRows: List<Pair<String,String>> = emptyList(),val session: String="",val loyaltyRows: List<Pair<String,String>> = emptyList(),val loyaltyDiscounts: List<Pair<String,Long>> = emptyList())
 data class PrintRow(val left: String="",val right: String?=null,val size: Float=23f,val weight: Int=400,val centered: Boolean=false,val separator: Boolean=false,val gap: Float=4f)
@@ -38,6 +38,8 @@ object PrintDocuments {
         return if(value.scale()<=0 || value.signum()!=0 && value.abs()<BigDecimal("0.005")) value.toPlainString()
         else value.setScale(2,java.math.RoundingMode.HALF_UP).toPlainString()
     }
+    private fun itemQuantity(item: PrintItem): String =
+        if(item.soldByWeight) "${item.quantity} кг" else quantity(item.quantity)
     fun money(minor: Long)=BigDecimal.valueOf(minor,2).toPlainString()+" BYN"
     private fun money(minor: BigInteger)=BigDecimal(minor,2).toPlainString()+" BYN"
     fun receipt(value: Pair<ReceiptEntity,ReceiptSnapshot>,employee: String,effect: LoyaltyEffect?=null): PrintDocument {
@@ -50,7 +52,7 @@ object PrintDocuments {
         val loyaltyTotal=allocation.gifts.fold(0L) {sum,g->Math.addExact(sum,g.discount)}
         return PrintDocument("cart:${cart.sessionId}",kind,cart.createdAt,cart.details.label,"",employee,OrderRules.typeLabel(cart.details.type),cart.lines.map {l->
             val amount=quote.lines.single {it.id==l.id}
-            PrintItem(l.name,l.quantity,l.unitPrice,Math.addExact(amount.net,allocation.byLine[l.id] ?: 0L),amount.discount-(allocation.byLine[l.id] ?: 0L),l.discount?.name ?: "Скидка",categories[l.productId].orEmpty(),l.comment,l.options,l.id)
+            PrintItem(l.name,l.quantity,l.unitPrice,Math.addExact(amount.net,allocation.byLine[l.id] ?: 0L),amount.discount-(allocation.byLine[l.id] ?: 0L),l.discount?.name ?: "Скидка",categories[l.productId].orEmpty(),l.comment,l.options,l.id,l.soldByWeight)
         },quote.total,quote.gross,quote.discount-loyaltyTotal,quote.delivery?.fee ?: 0,customer=cart.details.customerName,phone=cart.details.phone,session=cart.sessionId,loyaltyDiscounts=allocation.gifts.groupBy {it.programName}.map {(name,gifts)->name to gifts.fold(0L) {sum,g->Math.addExact(sum,g.discount)}})
     }
     fun shift(s: ShiftSummary)=PrintDocument("shift:${s.shift.id}",PrintKind.SHIFT,s.shift.closedAt ?: s.shift.openedAt,employee=s.shift.actorName,shiftRows=listOf(
@@ -93,7 +95,7 @@ object PrintDocuments {
                 text(d.label.ifBlank {d.number.ifBlank {"Заказ"}},if(narrow)40f else 44f,700,true,3f)
                 text(receiptDate(d.at),if(narrow)24f else 26f,center=true,gap=8f);sep(7f);text(d.type,if(narrow)30f else 32f,600,true,8f);sep()
                 val categories=p.categories.lines().map {it.trim()}.filter {it.isNotEmpty()}
-                d.items.filter {categories.isEmpty() || it.category in categories}.forEach {item->text("${quantity(item.quantity)} × ${item.name}",if(narrow)38f else 42f,700);modifiers(item,true);if(item.comment.isNotBlank()) text("↳ ${item.comment}",if(narrow)28f else 30f,gap=9f)}
+                d.items.filter {categories.isEmpty() || it.category in categories}.forEach {item->text("${itemQuantity(item)} × ${item.name}",if(narrow)38f else 42f,700);modifiers(item,true);if(item.comment.isNotBlank()) text("↳ ${item.comment}",if(narrow)28f else 30f,gap=9f)}
             }
             else->{
                 if(p.receiptTitle.isNotBlank()) text(p.receiptTitle,title,700,true,14f)
@@ -101,7 +103,7 @@ object PrintDocuments {
                 if(d.customer.isNotBlank()) text("Клиент: ${d.customer}",gap=2f);if(d.phone.isNotBlank()) text(d.phone,gap=10f)
                 sep();text(d.type,gap=9f);sep(10f)
                 d.items.forEach {item->
-                    pair(item.name,money(item.net),medium,600,0f);text("${quantity(item.quantity)} × ${item.price.toBigDecimal().setScale(2,java.math.RoundingMode.HALF_UP).toPlainString()} BYN",gap=1f)
+                    pair(item.name,money(item.net),medium,600,0f);text("${itemQuantity(item)} × ${item.price.toBigDecimal().setScale(2,java.math.RoundingMode.HALF_UP).toPlainString()} BYN${if(item.soldByWeight) "/кг" else ""}",gap=1f)
                     modifiers(item,false);if(item.discount>0) text("${item.discountName}: −${money(item.discount)}",small,gap=1f)
                     if(p.paymentComments && item.comment.isNotBlank()) text("Комментарий: ${item.comment}",small,gap=1f)
                     text("",small,gap=0f)

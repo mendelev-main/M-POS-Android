@@ -30,7 +30,7 @@ import kotlinx.coroutines.*
             Text(s.url,style=MaterialTheme.typography.titleMedium)
             Text("Категорий: ${p.categories} · Товаров: ${p.products} · Фото: ${p.photos.size}",Modifier.padding(top=12.dp))
             if(p.products==0) Text("Каталог пуст: публикация скроет все товары сайта.",color=MaterialTheme.colorScheme.error)
-            if(p.excluded>0) Text("Исключено товаров с обязательными модификаторами: ${p.excluded}")
+            if(p.excluded>0) Text("Исключено весовых товаров и товаров с обязательными модификаторами: ${p.excluded}")
             Text("Тарифов доставки: ${org.json.JSONArray(p.tariffs).length()}"+(p.tariffVersion?.let {" · текущая версия сайта: $it"} ?: " · версия сайта пока не подтверждена"))
             if(p.tariffVersion!=null) Text("Список тарифов на сайте будет заменён вариантами из этого приложения.",style=MaterialTheme.typography.bodySmall)
             Text("Каталог сайта будет заменён этим списком. Отсутствующие товары backend скроет. Продолжайте только для сервера этой организации.",Modifier.padding(top=16.dp))

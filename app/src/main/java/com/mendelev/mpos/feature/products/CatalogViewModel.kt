@@ -21,7 +21,7 @@ data class ProductDraft(val id: String = UUID.randomUUID().toString(), val expec
     val minimumStock: String = "", val purchaseLabel: String = "", val packSize: String = "",
     val recipeYield: String = "1", val components: List<IngredientInput> = emptyList(),
     val modifierGroups: List<ModifierGroupInput> = emptyList(), val photoId: String? = null,
-    val sessionId: String = UUID.randomUUID().toString(),val details: ProductDetails?=null) {
+    val sessionId: String = UUID.randomUUID().toString(),val details: ProductDetails?=null,val unitChangeConfirmed: Boolean=false) {
     fun json(): String = JSONObject().put("id",id).put("revision",expectedRevision).put("stockRevision",expectedStockRevision)
         .put("name",name).put("categoryId",categoryId).put("price",price).put("cost",cost).put("stock",stock)
         .put("type",type).put("unit",unit).put("displayUnit",displayUnit).put("noStockTracking",noStockTracking)
@@ -35,9 +35,9 @@ data class ProductDraft(val id: String = UUID.randomUUID().toString(), val expec
                     .put("productId",o.productId).put("posName",o.posName).put("quantity",o.quantity).put("priceDelta",o.priceDelta)) } }))
         } })
         .put("details",details?.let {ProductDetailsCodec.fields(it)})
-        .put("stockEdited",stockEdited).put("dirty",dirty).put("commandId",commandId).toString()
+        .put("unitChangeConfirmed",unitChangeConfirmed).put("stockEdited",stockEdited).put("dirty",dirty).put("commandId",commandId).toString()
     fun input() = ProductInput(id, expectedRevision, name, categoryId, price, cost, stock, expectedStockRevision, stockEdited, commandId, type, unit, displayUnit, noStockTracking, allowNegativeStock,
-        minimumStock.takeIf { it.isNotBlank() }, purchaseLabel, ProductStockRules.packInput(this), recipeYield, components,modifierGroups,photoId,details)
+        minimumStock.takeIf { it.isNotBlank() }, purchaseLabel, ProductStockRules.packInput(this), recipeYield, components,modifierGroups,photoId,details,unitChangeConfirmed)
     companion object {
         fun parse(raw: String): ProductDraft { val j = JSONObject(raw)
             return ProductDraft(j.getString("id"), if(j.has("revision")) j.getLong("revision") else null,
@@ -50,6 +50,7 @@ data class ProductDraft(val id: String = UUID.randomUUID().toString(), val expec
                 recipeYield=j.optString("recipeYield","1"), components=j.optJSONArray("components")?.let { a -> (0 until a.length()).map {
                     val c=a.getJSONObject(it); IngredientInput(c.getString("productId"),c.getString("quantity"),c.getString("unit"))
                 } } ?: emptyList(), photoId=if(j.isNull("photoId")) null else j.getString("photoId"),
+                unitChangeConfirmed=j.optBoolean("unitChangeConfirmed"),
                 sessionId=j.optString("sessionId",UUID.randomUUID().toString()),
                 details=if(j.has("details") && !j.isNull("details")) ProductDetailsCodec.value(j.getJSONObject("details")) else null,
                 modifierGroups=j.optJSONArray("modifierGroups")?.let { a -> (0 until a.length()).map {
@@ -88,6 +89,7 @@ class CatalogViewModel(private val repo: CatalogRepository) : ViewModel() {
             catch(t: Exception) {
                 val validation=t as? CatalogFailure
                 update {it.copy(busy=false,message=validation?.message,error=true,field=validation?.kind)}
+                if(validation?.kind=="sku" && state.value.draft==null) feedback.show(validation.message ?: "Проверьте артикул",isError=true)
                 if(validation==null) feedback.show("Не удалось сохранить данные. Повторите действие",isError=true)
             }
         }
@@ -135,13 +137,26 @@ class CatalogViewModel(private val repo: CatalogRepository) : ViewModel() {
     fun invalidNumber() { update { it.copy(message="Сначала исправьте количество ингредиента", error=true) } }
     fun configurationProblem(message: String) {update {it.copy(message=message,error=true)}}
     fun dismissMessage() { update { it.copy(message=null, field=null) } }
-    fun edit(row: ProductRow? = null) {
+    internal suspend fun productIdsForSku(sku: String) = withContext(Dispatchers.IO) {repo.productIdsForSku(sku)}
+
+    fun edit(row: ProductRow? = null, scannedSku: String? = null, requireNew: Boolean=false) {
         if(state.value.busy || state.value.draft!=null) return
         if(!forms.reopen(::revoke)) return
         update { it.copy(busy=true) }
         enqueueAdmin {
             val d = withContext(Dispatchers.IO) {
-                repo.dao.draft()?.let { ProductDraft.parse(it.payload) } ?: if (row == null) ProductDraft() else loadDraft(row.product.id)
+                val saved=repo.dao.draft()
+                when {
+                    saved!=null && requireNew -> throw CatalogFailure("draft","Сначала завершите сохранённую карточку товара в разделе «Товары»")
+                    saved!=null -> ProductDraft.parse(saved.payload)
+                    row!=null -> loadDraft(row.product.id)
+                    scannedSku==null -> ProductDraft()
+                    else -> {
+                        if(repo.productIdsForSku(scannedSku).isNotEmpty())
+                            throw CatalogFailure("sku","Товар с этим артикулом уже появился в каталоге. Отсканируйте код повторно")
+                        ProductDraft(details=ProductDetails(sku=scannedSku).validated(),dirty=true)
+                    }
+                }
             }
             withContext(Dispatchers.IO) { repo.saveDraft(DraftEntity(payload=d.json())) }
             update { it.copy(draft=d,hasSavedDraft=true, busy=false, message=null, field=null) }

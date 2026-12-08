@@ -71,14 +71,20 @@ import com.mendelev.mpos.core.ui.*
         @Composable fun productName(modifier: Modifier) {
             Column(modifier) {
                 Text(line.productName,fontSize=14.sp,fontWeight=FontWeight.Bold)
-                Text("Остаток: ${product.stock.replace('.',',')} ${com.mendelev.mpos.domain.catalog.unitLabel(product.unit)}",Modifier.padding(top=5.dp),fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                val stockLevel=product.stockLevel()
+                val stockColor=when(stockLevel) {
+                    com.mendelev.mpos.domain.warehouse.PurchaseStockLevel.BELOW_MINIMUM -> MaterialTheme.colorScheme.error
+                    com.mendelev.mpos.domain.warehouse.PurchaseStockLevel.NEAR_MINIMUM -> if(isMposDarkTheme()) Color(0xFFE9C989) else Color(0xFF8A5A17)
+                    com.mendelev.mpos.domain.warehouse.PurchaseStockLevel.NORMAL -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Text("Остаток: ${product.stock.replace('.',',')} ${com.mendelev.mpos.domain.catalog.unitLabel(product.unit)}",Modifier.padding(top=5.dp),fontSize=12.sp,color=stockColor)
             }
         }
         @Composable fun fields(modifier: Modifier) {
             Column(modifier,verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     MposSupplyField("Количество",line.quantity,{onChange(line.copy(quantity=it))},if(wide) Modifier.width(110.dp) else Modifier.weight(1f),enabled,tag="${prefix}Qty:${product.id}",included=false,onTouch=onActivate)
-                    PurchaseSelect("Единица заказа",line.unit,units(product.unit)+com.mendelev.mpos.domain.warehouse.PurchaseDraftRules.packs.map {it to com.mendelev.mpos.domain.warehouse.purchaseUnitLabel(it)},{include(line.copy(unit=it))},enabled,(if(wide) Modifier.width(130.dp) else Modifier.weight(1f)).testTag("${prefix}Unit:${product.id}"),included=false,onTouch=onActivate)
+                    PurchaseSelect("Единица заказа",line.unit,units(product.unit)+listOf("pack" to "упаковка"),{include(line.copy(unit=it))},enabled,(if(wide) Modifier.width(130.dp) else Modifier.weight(1f)).testTag("${prefix}Unit:${product.id}"),included=false,onTouch=onActivate)
                     if(line.unit in com.mendelev.mpos.domain.warehouse.PurchaseDraftRules.packs && wide) {
                         MposSupplyField("В единице",line.packSize,{include(line.copy(packSize=it))},Modifier.width(110.dp),enabled,tag="${prefix}Pack:${product.id}",included=false,onTouch=onActivate)
                         PurchaseSelect("Единица внутри",line.contentUnit,units(product.unit),{include(line.copy(contentUnit=it))},enabled,Modifier.width(120.dp).testTag("${prefix}Content:${product.id}"),included=false,onTouch=onActivate)

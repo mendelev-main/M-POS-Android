@@ -13,6 +13,23 @@ import org.junit.Test
 /** Isolated DB, operational writes while administrative session is closed. No external effects. */
 class OperatorReceivingAccessTest {
     private fun database()=Room.inMemoryDatabaseBuilder(InstrumentationRegistry.getInstrumentation().targetContext,CatalogDatabase::class.java).build()
+    @Test fun employeeCanLookUpKnownCodesButCannotBindANewOne()=runBlocking {
+        val db=database()
+        try {
+            val seed=seedReceiving(db,"operator-barcode")
+            val catalog=CatalogRepository(db)
+            val sku=catalog.editorSnapshot(seed.productId).details.sku
+            Administration.session.logout()
+            assertEquals(listOf(seed.productId),catalog.productIdsForSku(sku))
+            try {
+                catalog.bindBarcode(seed.productId,"00012345")
+                fail("Expected administrative permission check")
+            } catch(e: CatalogFailure) {assertEquals("access",e.kind)}
+            assertTrue(catalog.productIdsForSku("00012345").isEmpty())
+            assertEquals("10",db.catalog().balance(seed.productId)?.quantity)
+        } finally {db.close()}
+    }
+
     @Test fun employeeCreatesAndEditsPendingOrderButCannotCancelOrChangeSupplier()=runBlocking {
         val db=database()
         try {

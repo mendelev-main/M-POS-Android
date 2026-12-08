@@ -100,6 +100,7 @@ class InventoryRepository(private val db: CatalogDatabase,private val clock: Clo
                     old.copy(draft=draft.copy(counts=draft.counts.filterNot {it.product.id==a.product.id}+InventoryCount(live,a.raw,a.generation)))
                 }
                 is InventoryAction.Fix->{
+                    SmartXCheckout(db).requireNone()
                     val (draft,live)=counted(a.draftId,a.productId)
                     val count=draft.counts.find {it.product.id==a.productId} ?: throw CatalogFailure("inventory","Сначала сохраните фактический остаток")
                     if(a.generation!=generation) throw CatalogFailure("stale","Пересчитайте товар после перезапуска")
@@ -113,6 +114,7 @@ class InventoryRepository(private val db: CatalogDatabase,private val clock: Clo
                     old.copy(draft=draft.copy(counts=draft.counts.map {if(it.product.id==live.id) it.copy(fixed=fixed) else it}))
                 }
                 is InventoryAction.Correct->{
+                    SmartXCheckout(db).requireNone()
                     val draft=old.draft?.takeIf {it.id==a.draftId} ?: throw CatalogFailure("inventory","Инвентаризация уже закрыта")
                     val count=draft.counts.find {it.product.id==a.productId && it.fixed!=null} ?: throw CatalogFailure("inventory","Строка не зафиксирована")
                     if(count.effectiveActual!=a.expectedActual) throw CatalogFailure("conflict","Откройте исправление заново")

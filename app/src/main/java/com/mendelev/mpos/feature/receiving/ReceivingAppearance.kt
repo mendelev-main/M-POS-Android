@@ -112,16 +112,19 @@ internal fun receivingDiscrepancy(record: PostedReceiving)=record.draft.order!=n
         }
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Text(d.supplierName,fontSize=17.sp,fontWeight=FontWeight.Bold)
+        if(d.order==null) {
+            PurchaseSupplierSelect("Поставщик",d.supplier?.id.orEmpty(),listOf("" to "Без поставщика")+suppliers.map {it.id to it.name},onSupplier,enabled)
+        } else {
+            Text(d.supplierName,fontSize=17.sp,fontWeight=FontWeight.Bold)
+        }
         Row(Modifier.fillMaxWidth().padding(top=18.dp,bottom=18.dp),horizontalArrangement=Arrangement.spacedBy(16.dp),verticalAlignment=Alignment.Bottom) {
             MposSupplyField("Номер накладной",d.invoiceNumber,{onMeta(d.copy(invoiceNumber=it))},Modifier.weight(1f),enabled,numeric=false,tag="receivingInvoice",placeholder="Например, ТН-1043",error=d.invoiceNumber.isBlank())
             MposSupplyField("Дата",d.invoiceDate,{onMeta(d.copy(invoiceDate=it))},Modifier.weight(1f),enabled,numeric=false,tag="receivingDate",placeholder="ГГГГ-ММ-ДД",error=d.invoiceDate.isBlank() || runCatching {java.time.LocalDate.parse(d.invoiceDate)}.isFailure,
                 onOpen={calendar=true})
         }
-        if(d.order==null) PurchaseSupplierSelect("Поставщик",d.supplier?.id.orEmpty(),listOf("" to "Без поставщика")+suppliers.map {it.id to it.name},onSupplier,enabled)
         Column(Modifier.fillMaxWidth()) {
-            d.lines.forEach {l->key(l.product.id) {ReceivingInvoiceRow(l,enabled,onLine,onUnit,d.order==null,onRemove,l.product.id in suggested,onAmount,onReviewAmount)}}
-            if(d.order==null) PurchaseAction("Добавить товар",onAdd,enabled=enabled,style=ActionStyle.Outline)
+            d.lines.forEach {l->key(l.product.id) {ReceivingInvoiceRow(l,enabled,onLine,onUnit,d.order==null || l.outsideOrder,onRemove,l.product.id in suggested,onAmount,onReviewAmount)}}
+            if(d.order==null) PurchaseAction("Добавить товар",onAdd,Modifier.fillMaxWidth().padding(top=8.dp),enabled,ActionStyle.Outline)
         }
         val total=runCatching {receivingMoney(d.lines.fold(0L) {sum,l->Math.addExact(sum,ReceivingRules.lineTotal(l) ?: 0L)})}.getOrDefault("—")
         Row(Modifier.fillMaxWidth().padding(vertical=18.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) {
@@ -143,11 +146,12 @@ internal fun receivingDiscrepancy(record: PostedReceiving)=record.draft.order!=n
         val wide=maxWidth>=820.dp
         val heading: @Composable (Modifier)->Unit={modifier->Column(modifier,verticalArrangement=Arrangement.spacedBy(5.dp)) {
             Text(p.name,fontSize=14.sp,fontWeight=FontWeight.Bold)
+            if(l.outsideOrder) Text("Вне заказа",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             Text((ReceivingAmountDefaults.unitPrice(l) ?: "—")+" BYN / "+unitLabel(p.unit),fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
         }}
         val fields: @Composable ()->Unit={Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.Bottom) {
             MposSupplyField("Принято",l.quantity,{v->onLine(p.id) {it.copy(quantity=v)}},Modifier.weight(1f),enabled,tag="receivingQty:${p.id}")
-            PurchaseSelect("Единица",l.unit,units(p.unit)+PurchaseDraftRules.packs.map {it to purchaseUnitLabel(it)},{onUnit(p.id,it)},enabled,Modifier.weight(1f))
+            PurchaseSelect("Единица",l.unit,units(p.unit)+listOf("pack" to "упаковка"),{onUnit(p.id,it)},enabled,Modifier.weight(1f))
             if(packed) {
                 MposSupplyField("В единице",l.packSize,{v->onLine(p.id) {it.copy(packSize=v)}},Modifier.weight(1f),enabled)
                 PurchaseSelect("Единица внутри",l.contentUnit,units(p.unit),{v->onLine(p.id) {it.copy(contentUnit=v)}},enabled,Modifier.weight(1f))
@@ -162,6 +166,33 @@ internal fun receivingDiscrepancy(record: PostedReceiving)=record.draft.order!=n
         if(wide) Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
             heading(Modifier.weight(1f));Box(Modifier.weight(3f)) {fields()}
         } else Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {heading(Modifier.fillMaxWidth());fields()}
+    }
+    if(p.dynamicPrice!=null) {
+        Row(Modifier.fillMaxWidth().padding(bottom=12.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            MposSupplyField("НДС из ТТН за строку, BYN",l.inputVat,{value->onLine(p.id) {it.copy(inputVat=value)}},
+                Modifier.weight(1f),enabled)
+            MposSupplyField("Оптовая надбавка от производителя, %",l.wholesalePercent,
+                {value->onLine(p.id) {it.copy(wholesalePercent=value)}},Modifier.weight(1f),enabled)
+        }
+        if(l.wholesalePercent.replace(',','.').toBigDecimalOrNull()?.signum()==1)
+            MposSupplyField("Цена производителя без НДС за ${unitLabel(p.unit)}",l.manufacturerPrice,
+                {value->onLine(p.id) {it.copy(manufacturerPrice=value)}},Modifier.fillMaxWidth(),enabled)
+        Text("Сумма строки указывается с НДС. При прямой закупке введите оптовую надбавку 0.",
+            color=MaterialTheme.colorScheme.onSurfaceVariant,fontSize=12.sp)
+        val prices=runCatching {
+            val quantity=PurchaseDraftRules.expected(l.purchaseLine()) ?: return@runCatching null
+            val price=dynamicReceivingPrice(l,quantity) ?: return@runCatching null
+            val maximum=dynamicReceivingPrice(l.copy(product=p.copy(dynamicPrice=p.dynamicPrice.copy(desired=p.dynamicPrice.limit))),quantity)
+                ?: return@runCatching null
+            price to maximum
+        }.getOrNull()
+        if(prices!=null) {
+            val (price,maximum)=prices
+            Text("Цена продажи · ${price.toPlainString().replace('.',',')} BYN / ${unitLabel(p.unit)}",
+                Modifier.padding(top=8.dp),fontWeight=FontWeight.Bold)
+            Text("Максимум · ${maximum.toPlainString().replace('.',',')} BYN / ${unitLabel(p.unit)}",
+                Modifier.padding(bottom=8.dp),fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
     HorizontalDivider(color=MaterialTheme.colorScheme.outline)
 }

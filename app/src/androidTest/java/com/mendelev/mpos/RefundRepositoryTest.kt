@@ -37,6 +37,62 @@ class RefundRepositoryTest {
             delivery=if(delivery) DeliveryCharge("courier","Курьер",500,1) else null,parts=parts))
         return db.sales().receipt(SaleRepository(db).commit(saved))!!
     }
+    @Test fun weighedItemsKeepSeparateLinesAndRefundExactGrams(): Unit=runBlocking {
+        val db=memory()
+        try {
+            val catalog=CatalogRepository(db);catalog.initialize()
+            catalog.saveProduct(ProductInput("p",null,"Сыр",null,"31.99","0.01","1000",null,true,"create",
+                unit="g",displayUnit="g",details=ProductDetails(sellingBasis=WeightSale.BASIS)))
+            val work=WorkspaceRepository(db);work.initialize()
+            val owner=work.snapshot().cart.sessionId
+            reject {work.cart(CartAction.Add("p",1,emptySet(),null,"invalid"),"missing-weight",owner)}
+            work.cart(CartAction.Add("p",1,emptySet(),null,"first","375"),"first-add",owner)
+            work.cart(CartAction.Add("p",1,emptySet(),null,"second","375"),"second-add",owner)
+            val added=work.snapshot()
+            assertEquals(listOf("0.375","0.375"),added.cart.lines.map {it.quantity})
+            assertTrue(added.cart.lines.all {it.soldByWeight && it.unit=="kg"})
+            reject {work.cart(CartAction.SetQuantity("first","0.3011",added.cartRevision),"fractional-gram",owner)}
+            work.cart(CartAction.SetQuantity("first","0.301",added.cartRevision),"edit-weight",owner)
+            val shifts=ShiftRepository(db);shifts.initializeCashierFixture();val initial=shifts.snapshot()
+            shifts.open("open",initial.revision,null,initial.ownerId)
+            val w=work.snapshot();val s=shifts.snapshot()
+            val checkout=CheckoutRepository(db).save(0,CheckoutDraft("sale",w.cart.sessionId,w.cartRevision,s.active!!.id,s.revision,s.ownerId,
+                parts=listOf(PaymentInput("card",2163))))
+            val sales=SaleRepository(db)
+            val receiptId=sales.commit(checkout)
+            val receipt=sales.receipt(receiptId)!!.second
+            assertEquals(listOf(963L,1200L),receipt.quote.lines.map {it.net})
+            assertEquals(mapOf("p" to "676"),receipt.consumption)
+            assertEquals("324",db.catalog().balance("p")!!.quantity)
+            val refunds=RefundRepository(db)
+            val preview=refunds.preview(receiptId,s.ownerId)
+            val refundId=refunds.commit("refund",preview)
+            assertEquals(refundId,refunds.commit("refund",preview))
+            assertEquals("1000",db.catalog().balance("p")!!.quantity)
+        } finally {db.close()}
+    }
+
+    @Test fun stockUnitChangeCannotInvalidateAnAvailableRefund(): Unit=runBlocking {
+        val db=memory()
+        try {
+            val receipt=sale(db)
+            val item=db.catalog().product("p")!!
+            val balance=db.catalog().balance("p")!!
+            val draft=ProductInput(item.id,item.revision,item.name,item.categoryId,item.price,"2","4.5",balance.revision,
+                true,"change-unit-after-sale",unit="l",unitChangeConfirmed=true)
+            reject {CatalogRepository(db).saveProduct(draft)}
+            assertEquals(item,db.catalog().product("p"))
+            assertEquals(balance,db.catalog().balance("p"))
+            val refunds=RefundRepository(db)
+            val owner=ShiftRepository(db).snapshot().ownerId
+            refunds.commit("refund-before-unit-change",refunds.preview(receipt.id,owner))
+            val restored=db.catalog().balance("p")!!
+            CatalogRepository(db).saveProduct(draft.copy(expectedStockRevision=restored.revision,stock="5"))
+            assertEquals("l",db.catalog().product("p")!!.unit)
+            assertEquals("5",db.catalog().balance("p")!!.quantity)
+        } finally {db.close()}
+    }
+
     @Test fun deliveryRefundIsAtomicHistoricalAndReplaySurvivesCloseAndReopen(): Unit=runBlocking {
         val name="refund-${UUID.randomUUID()}.db"
         fun open()=Room.databaseBuilder(context,CatalogDatabase::class.java,name).build()

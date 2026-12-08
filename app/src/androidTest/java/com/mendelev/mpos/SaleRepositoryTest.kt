@@ -10,6 +10,7 @@ import com.mendelev.mpos.domain.sale.*
 import com.mendelev.mpos.domain.shift.*
 import com.mendelev.mpos.domain.workspace.*
 import kotlinx.coroutines.*
+import com.mendelev.mpos.smartx.*
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -18,15 +19,114 @@ import java.util.UUID
 class SaleRepositoryTest {
     private val context=InstrumentationRegistry.getInstrumentation().targetContext
     private suspend fun reject(block: suspend ()->Unit) {try {block();fail("Expected refusal")} catch(_:CatalogFailure) {}}
-    private suspend fun seed(db: CatalogDatabase): SavedCheckout {
+    private suspend fun seed(db: CatalogDatabase, payment: PaymentInput = PaymentInput("cash",200,500)): SavedCheckout {
         val catalog=CatalogRepository(db);catalog.initialize();catalog.saveCategory("c",null,"Категория","category")
         catalog.saveProduct(ProductInput("p",null,"Чай","c","2","1","10",null,true,"product"))
         val work=WorkspaceRepository(db);work.initialize()
         work.cart(CartAction.Add("p",1,emptySet(),null,"line"),"add",work.snapshot().cart.sessionId)
         val shifts=ShiftRepository(db);shifts.initializeCashierFixture();val initial=shifts.snapshot();shifts.open("open",initial.revision,null,initial.ownerId)
         val s=shifts.snapshot();val w=work.snapshot()
-        return CheckoutRepository(db).save(0,CheckoutDraft("sale",w.cart.sessionId,w.cartRevision,s.active!!.id,s.revision,s.ownerId,parts=listOf(PaymentInput("cash",200,500))))
+        return CheckoutRepository(db).save(0,CheckoutDraft("sale",w.cart.sessionId,w.cartRevision,s.active!!.id,s.revision,s.ownerId,parts=listOf(payment)))
     }
+    private class Terminal : SmartXTerminal {
+        val target = SmartXTarget("192.168.10.8","123","serial")
+        val evidence = SmartXEvidence("fiscal-id","3192","ref")
+        var charges = 0
+        var checks = 0
+        var operation: String? = null
+        var saleResponse: suspend () -> SmartXResult = { SmartXResult.Confirmed(evidence) }
+        override suspend fun info(ip: String) = SmartXInfo(target,true,true)
+        override suspend fun sale(target: SmartXTarget,payload: JSONObject,amount: Long): SmartXResult {
+            charges++
+            operation = payload.getString("operationId")
+            assertEquals(200L,amount)
+            assertEquals("2.00",payload.getString("cashless"))
+            assertEquals("INTERNAL",payload.getString("payment_method"))
+            assertFalse(payload.getJSONArray("itemList").getJSONObject(0).has("taxRate"))
+            return saleResponse()
+        }
+        override suspend fun status(target: SmartXTarget,operation: String,amount: Long): SmartXResult {
+            checks++
+            assertEquals(this.target,target)
+            assertEquals(this.operation,operation)
+            assertEquals(200L,amount)
+            return SmartXResult.Confirmed(evidence)
+        }
+    }
+
+    @Test fun smartXTimeoutSurvivesReopenAndCannotChargeAgain(): Unit=runBlocking {
+        val name = "smartx-${UUID.randomUUID()}.db"
+        fun open() = Room.databaseBuilder(context,CatalogDatabase::class.java,name).build()
+        var db = open()
+        val terminal = Terminal()
+        try {
+            val saved = seed(db,PaymentInput("card",200))
+            terminal.saleResponse = {
+                assertEquals(terminal.operation,SmartXCheckout(db).load()?.operationId)
+                throw java.net.SocketTimeoutException()
+            }
+            reject { SmartXPayments(db,terminal).start(saved,terminal.target) }
+            assertTrue(db.sales().history().isEmpty())
+            assertEquals("10",db.catalog().balance("p")!!.quantity)
+            db.close(); db=open()
+            val restored = CheckoutRepository(db).load()!!
+            assertEquals(saved,restored)
+            reject { CheckoutRepository(db).discard(restored.revision) }
+            reject { SaleRepository(db).commit(restored) }
+            reject { SmartXPayments(db,terminal).start(restored,terminal.target) }
+            val service = SmartXPayments(db,terminal)
+            val completed = service.resume(restored)
+            assertEquals(completed,service.resume(restored))
+            assertEquals(1,terminal.charges)
+            assertEquals(1,terminal.checks)
+            assertEquals(1,db.sales().history().size)
+            assertEquals("9",db.catalog().balance("p")!!.quantity)
+            assertEquals("3192",SaleRepository(db).receipt(completed)?.second?.terminalReceipt)
+            assertNull(SmartXCheckout(db).load())
+        } finally { db.close(); context.deleteDatabase(name) }
+    }
+
+    @Test fun smartXDefiniteRefusalCanRetryButLocalWriteFailureDoesNotChargeAgain(): Unit=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
+        val terminal=Terminal()
+        try {
+            val saved=seed(db,PaymentInput("card",200))
+            terminal.saleResponse={ SmartXResult.Rejected(440) }
+            reject { SmartXPayments(db,terminal).start(saved,terminal.target) }
+            assertNull(SmartXCheckout(db).load())
+            val refused=terminal.operation
+            terminal.saleResponse={ SmartXResult.Confirmed(terminal.evidence) }
+            val fault=SaleRepository(db,afterWrite={throw java.io.IOException("write failure")})
+            try {
+                SmartXPayments(db,terminal,fault).start(saved,terminal.target)
+                fail("Expected write failure")
+            } catch(_:java.io.IOException) {}
+            assertNotEquals(refused,terminal.operation)
+            assertEquals(terminal.evidence,SmartXCheckout(db).load()?.evidence)
+            assertTrue(db.sales().history().isEmpty())
+            assertEquals("10",db.catalog().balance("p")!!.quantity)
+            SmartXPayments(db,terminal).resume(saved)
+            assertEquals(2,terminal.charges)
+            assertEquals(0,terminal.checks)
+            assertEquals(1,db.sales().history().size)
+            assertEquals("9",db.catalog().balance("p")!!.quantity)
+        } finally {db.close()}
+    }
+
+    @Test fun smartXResponseRequiresMatchingAmountMethodAndFiscalDocument() {
+        val sale=JSONObject("""{"resultCode":200,"type":"SALE","registerNumberSKO":"123","uid":"fiscal","numberCheck":"78","total":"2.00","payments":[{"type":"Cashless","sum":"2.00"}]}""")
+        assertTrue(SmartXProtocol.saleResult(200,sale,"123",200) is SmartXResult.Confirmed)
+        assertTrue(SmartXProtocol.saleResult(200,sale,"123",201) is SmartXResult.Unknown)
+        assertTrue(SmartXProtocol.saleResult(200,sale,"456",200) is SmartXResult.Unknown)
+        sale.put("resultCode",410)
+        assertTrue(SmartXProtocol.saleResult(400,sale,"123",200) is SmartXResult.Unknown)
+        val status=JSONObject("""{"operationId":"same","operationType":"Sale","isSucceed":true,"uid":"fiscal","header":{"currency":"BYN","chequeNumber":78},"total":"2.00","payments":[{"type":"Cashless","sum":"2.00"}]}""")
+        assertTrue(SmartXProtocol.statusResult(200,status,"same",200) is SmartXResult.Confirmed)
+        assertTrue(SmartXProtocol.statusResult(200,status,"other",200) is SmartXResult.Unknown)
+        status.getJSONArray("payments").getJSONObject(0).put("type","Cash")
+        assertTrue(SmartXProtocol.statusResult(200,status,"same",200) is SmartXResult.Unknown)
+    }
+
     @Test fun atomicSaleReplayReopenHistoricalSnapshotAndClosePreview(): Unit=runBlocking {
         val name="sale-${UUID.randomUUID()}.db";fun open()=Room.databaseBuilder(context,CatalogDatabase::class.java,name).build()
         var db=open()

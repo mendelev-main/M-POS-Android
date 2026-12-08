@@ -6,13 +6,13 @@ import java.math.RoundingMode
 import java.time.LocalDate
 
 /** Economic baseline used only for a draft preview. A future posting must read it again. */
-data class ReceivingProduct(val id: String,val name: String,val unit: String,val revision: Long,val stockRevision: Long,val stock: String,val cost: String,val noStockTracking: Boolean)
-data class ReceivingLine(val product: ReceivingProduct,val quantity: String,val unit: String,val packSize: String,val contentUnit: String,val total: String="",val priceMode: String="total",val unitPrice: String="") {
+data class ReceivingProduct(val id: String,val name: String,val unit: String,val revision: Long,val stockRevision: Long,val stock: String,val cost: String,val noStockTracking: Boolean,val dynamicPrice: DynamicPrice?=null)
+data class ReceivingLine(val product: ReceivingProduct,val quantity: String,val unit: String,val packSize: String,val contentUnit: String,val total: String="",val priceMode: String="total",val unitPrice: String="",val outsideOrder: Boolean=false,val scanAmountUnreviewed: Boolean=false,val inputVat: String="",val wholesalePercent: String="",val manufacturerPrice: String="") {
     fun purchaseLine()=PurchaseLine(product.id,product.revision,product.name,product.unit,quantity,unit,packSize,contentUnit)
 }
 data class ReceivingSupplier(val id: String,val name: String,val revision: Long)
-data class ReceivingDraft(val id: String,val order: PurchaseOrder?,val invoiceNumber: String="",val invoiceDate: String="",val lines: List<ReceivingLine>,val supplier: ReceivingSupplier?=null,val working: Boolean=false) {
-    val key get()=order?.id ?: ReceivingRules.STANDALONE
+data class ReceivingDraft(val id: String,val order: PurchaseOrder?,val invoiceNumber: String="",val invoiceDate: String="",val lines: List<ReceivingLine>,val supplier: ReceivingSupplier?=null,val working: Boolean=false,val scanCounting: Boolean=false,val separateStandalone: Boolean=false) {
+    val key get()=order?.id ?: if(separateStandalone) ReceivingRules.standaloneKey(id) else ReceivingRules.STANDALONE
     val supplierName get()=order?.source?.supplierName ?: supplier?.name ?: "Без поставщика"
 }
 data class ReceivingRecord(val orderId: String,val revision: Long,val draft: ReceivingDraft?)
@@ -35,6 +35,18 @@ data class ReceivingCommand(val commandId: String,val actorId: String,val orderI
                 order.history.forEach {source(it.source);parts.addAll(listOf(it.requestVersion,it.at))}
             } else parts.addAll(listOf("standalone.v1",d.id,d.invoiceNumber,d.invoiceDate,d.supplier?.id,d.supplier?.name,d.supplier?.revision))
             d.lines.forEach {l->val p=l.product;parts.addAll(listOf(p.id,p.name,p.unit,p.revision,p.stockRevision,p.stock,p.cost,p.noStockTracking,l.quantity,l.unit,l.packSize,l.contentUnit,l.total));if(extended) parts.addAll(listOf(l.priceMode,l.unitPrice))}
+            if(d.lines.any {it.product.dynamicPrice!=null || it.inputVat.isNotEmpty() || it.wholesalePercent.isNotEmpty() || it.manufacturerPrice.isNotEmpty()}) {
+                parts.add("receiving.dynamic-price.v1")
+                d.lines.forEach {parts.addAll(listOf(it.product.dynamicPrice?.limit,it.product.dynamicPrice?.desired,it.inputVat,it.wholesalePercent,it.manufacturerPrice))}
+            }
+            if(d.scanCounting || d.lines.any {it.outsideOrder}) {
+                parts.addAll(listOf("receiving.scan.v1",d.scanCounting))
+                d.lines.forEach {parts.add(it.outsideOrder)}
+            }
+            if(d.lines.any {it.scanAmountUnreviewed}) {
+                parts.add("receiving.scan.amount.v1")
+                d.lines.forEach {parts.add(it.scanAmountUnreviewed)}
+            }
         }
         return CatalogRules.fingerprint(*parts.toTypedArray())
     }
@@ -45,6 +57,9 @@ data class ReceivingPreview(val lines: List<ReceivingPreviewLine>,val totalMinor
 }
 object ReceivingRules {
     const val STANDALONE="receiving:standalone"
+    fun standaloneKey(id: String)="$STANDALONE:$id"
+    fun isStandaloneKey(key: String)=key==STANDALONE || key.startsWith("$STANDALONE:")
+    fun standaloneId(key: String)=key.removePrefix("$STANDALONE:")
     fun quantity(raw: String): BigDecimal {
         val n=raw.toBigDecimalOrNull() ?: throw CatalogFailure("receiving","Повреждён складской baseline")
         val canonical=CatalogRules.canonical(n.abs());PurchaseDraftRules.number(canonical)
@@ -72,7 +87,7 @@ object ReceivingRules {
     }
     fun validateWorking(d: ReceivingDraft) {
         if(d.invoiceDate.length>64 || d.invoiceDate.any {it.isISOControl()} || d.lines.size>10000) throw CatalogFailure("receiving","Слишком большой черновик")
-        d.lines.forEach {l->listOf(l.quantity,l.packSize,l.total,l.unitPrice).forEach {
+        d.lines.forEach {l->listOf(l.quantity,l.packSize,l.total,l.unitPrice,l.inputVat,l.wholesalePercent,l.manufacturerPrice).forEach {
             if(it.length>64 || it.any {c->c.isISOControl()}) throw CatalogFailure("receiving","Слишком длинное число")
         }}
         validate(d.copy(working=false,invoiceDate="",lines=d.lines.map {it.copy(quantity="",packSize="",total="",unitPrice="")}))
@@ -81,16 +96,20 @@ object ReceivingRules {
         if(d.working) {validateWorking(d);return}
 
         PurchaseDraftRules.id(d.id);val order=d.order
-        if(order!=null) {PurchaseOrderRules.validate(order);require(order.id!=STANDALONE && d.supplier==null)}
+        if(order!=null) {PurchaseOrderRules.validate(order);require(!isStandaloneKey(order.id) && d.supplier==null && !d.separateStandalone)}
+        if(d.separateStandalone) PurchaseDraftRules.id(d.key)
         d.supplier?.let {PurchaseDraftRules.id(it.id);require(it.revision>=1 && CatalogRules.name(it.name)==it.name)}
         if(order!=null && order.status!="pending") throw CatalogFailure("receiving","Основание черновика должно быть ожидающим заказом")
         if(d.invoiceNumber.length>120 || d.invoiceNumber.any {it.isISOControl()}) throw CatalogFailure("receiving","Номер накладной: до 120 символов")
         if(d.invoiceDate.isNotEmpty()) try {require(d.invoiceDate.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")));require(LocalDate.parse(d.invoiceDate).year>=1)} catch(_:Exception) {throw CatalogFailure("receiving","Дата накладной: ГГГГ-ММ-ДД")}
         if((order!=null && d.lines.isEmpty()) || d.lines.map {it.product.id}.distinct().size!=d.lines.size) throw CatalogFailure("receiving","Проверьте строки приёмки")
         val ids=order?.let {(it.source.lines+it.history.flatMap {h->h.source.lines}).map {it.productId}.toSet()}
-        if(order!=null && (!ids!!.containsAll(d.lines.map {it.product.id}) || !d.lines.map {it.product.id}.containsAll(order.source.lines.map {it.productId}))) throw CatalogFailure("receiving","Нельзя заменить или убрать строки заказа: для недопоставки укажите 0")
+        if(order!=null && (!ids!!.containsAll(d.lines.filterNot {it.outsideOrder}.map {it.product.id}) || !d.lines.map {it.product.id}.containsAll(order.source.lines.map {it.productId}))) throw CatalogFailure("receiving","Нельзя заменить или убрать строки заказа: для недопоставки укажите 0")
+        val orderedIds=order?.source?.lines?.map {it.productId}?.toSet().orEmpty()
+        if(d.lines.any {it.outsideOrder && (order==null || it.product.id in orderedIds)})
+            throw CatalogFailure("receiving","Проверьте товары вне заказа")
         d.lines.forEach {l->
-            val p=l.product;PurchaseDraftRules.id(p.id)
+            val p=l.product;PurchaseDraftRules.id(p.id);p.dynamicPrice?.validated()
             if(p.revision<1 || p.stockRevision<1 || CatalogRules.name(p.name)!=p.name) throw CatalogFailure("receiving","Повреждён снимок товара")
             quantity(p.stock);val cost=PurchaseDraftRules.number(p.cost) ?: throw CatalogFailure("receiving","Не указана себестоимость baseline")
             if(cost.signum()<0) throw CatalogFailure("receiving","Некорректная себестоимость")
@@ -104,7 +123,7 @@ object ReceivingRules {
         }
     }
     fun open(id: String,o: PurchaseOrder,products: List<ReceivingProduct>): ReceivingDraft {
-        if(o.status!="pending" || o.id==STANDALONE) throw CatalogFailure("receiving","Заказ недоступен для приёмки")
+        if(o.status!="pending" || isStandaloneKey(o.id)) throw CatalogFailure("receiving","Заказ недоступен для приёмки")
         return ReceivingDraft(id,o,lines=o.source.lines.mapIndexed {i,l->
             val p=products.find {it.id==l.productId && it.unit==l.stockUnit} ?: throw CatalogFailure("receiving","Товар «${l.productName}» недоступен")
             ReceivingLine(p,if(o.expectedQuantities[i]==null) "" else l.quantity,l.unit,l.packSize,l.contentUnit)
@@ -113,7 +132,10 @@ object ReceivingRules {
     /** Explicit order edits determine pending lines; posted receipts are never changed. */
     fun synchronizeOrder(d: ReceivingDraft,o: PurchaseOrder,products: List<ReceivingProduct>): ReceivingDraft {
         val ids=o.source.lines.map {it.productId}.toSet()
-        return rebase(d.copy(lines=d.lines.filter {it.product.id in ids}),o,products)
+        val retained=d.lines.filter {it.product.id in ids || it.outsideOrder}.map {
+            if(it.outsideOrder && it.product.id in ids) it.copy(outsideOrder=false) else it
+        }
+        return rebase(d.copy(lines=retained),o,products)
     }
     fun rebase(d: ReceivingDraft,o: PurchaseOrder?,products: List<ReceivingProduct>): ReceivingDraft {
         if(o?.id!=d.order?.id || (o!=null && o.status!="pending")) throw CatalogFailure("receiving","Заказ уже не ожидает приёмку")

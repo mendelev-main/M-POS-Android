@@ -23,6 +23,45 @@ class PurchaseOrderRepositoryTest {
         return PurchaseCommand("place",actor,repo.snapshot().revision,PurchaseAction.Place("o",d))
     }
     private suspend fun reject(block: suspend ()->Unit) {try {block();fail("Expected refusal")} catch(_:CatalogFailure) {}}
+    @Test fun orderLearnsStockOnceWhilePendingAndKeepsManualMinimum(): Unit=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
+        try {
+            val catalog=CatalogRepository(db);catalog.initialize()
+            val product=ProductInput("p",null,"Сыр",null,"10","5","3",null,true,"cheese",unit="kg")
+            catalog.saveProduct(product)
+            val repo=PurchaseDraftRepository(db)
+            val owner=repo.snapshot().ownerId
+            SupplierRepository(db).commit(SupplierCommand("supplier-min",owner,SupplierAction.Save("s",null,"Поставка",setOf("p"))))
+            suspend fun place(suffix: String) {
+                val s=repo.snapshot()
+                val draft=PurchaseDraft("d-$suffix","s",1,"Поставка",listOf(s.products.single().blankLine().copy(quantity="10")))
+                repo.commit(PurchaseCommand("save-$suffix",owner,s.revision,PurchaseAction.Save(draft)))
+                assertEquals(s.products.single().minimumStock,repo.snapshot().products.single().minimumStock)
+                val command=PurchaseCommand("place-$suffix",owner,s.revision+1,PurchaseAction.Place("order-$suffix",draft))
+                repo.commit(command)
+                assertEquals("order-$suffix",repo.commit(command))
+            }
+            place("first")
+            assertEquals("3",repo.snapshot().products.single().minimumStock)
+            assertEquals(listOf("3"),db.productDetails("p").minimumStockSamples)
+            val balance=db.catalog().balance("p")!!
+            db.catalog().updateBalance(balance.copy(quantity="2",revision=2))
+            place("overlap")
+            assertEquals(listOf("3"),db.productDetails("p").minimumStockSamples)
+            for(order in repo.snapshot().orders) {
+                PurchaseOrderRepository(db).commit(PurchaseOrderCommand("cancel-"+order.id,owner,order.id,order.revision,PurchaseOrderAction.Cancel))
+            }
+            place("next")
+            assertEquals("2.5",repo.snapshot().products.single().minimumStock)
+            val current=db.catalog().product("p")!!
+            catalog.saveProduct(product.copy(expectedRevision=current.revision,expectedStockRevision=2,stockEdited=false,
+                commandId="manual-minimum",minimumStock="7"))
+            assertTrue(db.productDetails("p").minimumStockSamples.isEmpty())
+            place("manual")
+            assertEquals("7",repo.snapshot().products.single().minimumStock)
+        } finally {db.close()}
+    }
+
     @Test fun submitReopenReplayHistoricalSnapshotsAndDefaultsWithoutStockWrites(): Unit=runBlocking {
         val name="order-${UUID.randomUUID()}.db"
         fun open()=Room.databaseBuilder(context,CatalogDatabase::class.java,name).build()

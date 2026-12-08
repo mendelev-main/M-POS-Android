@@ -4,9 +4,40 @@ import com.mendelev.mpos.domain.catalog.*
 import java.math.BigDecimal
 
 data class PurchaseProduct(val id: String,val name: String,val revision: Long,val unit: String,val category: String,
-    val stock: String,val purchaseUnit: String="",val packSize: String="") {
+    val stock: String,val purchaseUnit: String="",val packSize: String="",val minimumStock: String?=null) {
+    fun stockLevel(): PurchaseStockLevel {
+        val minimum=minimumStock?.toBigDecimalOrNull() ?: return PurchaseStockLevel.NORMAL
+        val current=stock.toBigDecimalOrNull() ?: return PurchaseStockLevel.NORMAL
+        return when {
+            current<minimum -> PurchaseStockLevel.BELOW_MINIMUM
+            current<=minimum*BigDecimal("1.2") -> PurchaseStockLevel.NEAR_MINIMUM
+            else -> PurchaseStockLevel.NORMAL
+        }
+    }
+
     fun blankLine()=PurchaseLine(id,revision,name,unit,"",purchaseUnit.ifBlank {unit},packSize,unit)
 }
+internal object PurchaseMinimumStock {
+    fun estimate(samples: List<String>): String {
+        val sorted=samples.map(String::toBigDecimal).sorted()
+        val middle=sorted.size/2
+        val median=if(sorted.size%2==1) sorted[middle]
+            else (sorted[middle-1]+sorted[middle]).divide(BigDecimal("2"),12,java.math.RoundingMode.HALF_UP)
+        return CatalogRules.canonical(median)
+    }
+
+    fun sample(currentMinimum: String?, previous: List<String>, stock: String?): List<String>? {
+        if(currentMinimum!=null && (previous.isEmpty() || estimate(previous)!=currentMinimum)) return null
+        val quantity=stock?.toBigDecimalOrNull() ?: return null
+        if(quantity.signum()<=0) return null
+        val canonical=CatalogRules.canonical(quantity)
+        if(runCatching {CatalogRules.decimal(canonical,12,"Остаток")}.isFailure) return null
+        return ((if(currentMinimum==null) emptyList() else previous)+canonical).takeLast(3)
+    }
+}
+
+enum class PurchaseStockLevel { NORMAL, BELOW_MINIMUM, NEAR_MINIMUM }
+
 data class PurchaseLine(val productId: String,val productRevision: Long,val productName: String,val stockUnit: String,
     val quantity: String,val unit: String,val packSize: String="",val contentUnit: String=stockUnit)
 data class PurchaseDraft(val id: String,val supplierId: String,val supplierRevision: Long,val supplierName: String,val lines: List<PurchaseLine>,val note: String="")
@@ -58,6 +89,22 @@ object PurchaseDraftRules {
         l.quantity.isNotBlank() && runCatching {number(l.quantity)?.signum()!=0}.getOrDefault(true)
     }
     val packs=setOf("pack","box","bottle")
+    const val PACKAGE="pack"
+
+    /** The editor uses current units. Saved legacy orders and receipts retain their original quantities. */
+    fun editableUnit(line: PurchaseLine): PurchaseLine = when(line.unit) {
+        "box" -> line.copy(unit=PACKAGE)
+        "bottle" -> {
+            val quantity=runCatching {
+                if(number(line.quantity)?.signum()==0) "0" else expected(line)?.let(CatalogRules::canonical).orEmpty()
+            }.getOrDefault("")
+            line.copy(unit=line.stockUnit,quantity=quantity,packSize="",contentUnit=line.stockUnit)
+        }
+        else -> line
+    }
+
+    fun editableUnits(draft: PurchaseDraft): PurchaseDraft =
+        draft.copy(lines=draft.lines.map(::editableUnit))
     fun id(value: String) {if(value.isBlank() || value.length>200) throw CatalogFailure("purchase","Некорректный идентификатор закупки")}
     fun number(raw: String): BigDecimal? {
         if(raw.isBlank()) return null

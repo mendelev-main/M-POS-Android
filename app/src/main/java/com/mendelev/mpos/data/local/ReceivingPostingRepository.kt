@@ -37,7 +37,7 @@ class ReceivingPostingRepository(private val db: CatalogDatabase,private val clo
                 val p=db.catalog().product(l.product.id) ?: throw CatalogFailure("conflict","Товар недоступен")
                 val b=db.catalog().balance(p.id) ?: throw CatalogFailure("conflict","Остаток недоступен")
                 if(p.type!="simple") throw CatalogFailure("receiving","Составной товар нельзя принимать на склад")
-                ReceivingProduct(p.id,p.name,p.unit,p.revision,b.revision,b.quantity,p.cost,p.noStockTracking)
+                ReceivingProduct(p.id,p.name,p.unit,p.revision,b.revision,b.quantity,p.cost,p.noStockTracking,db.productDetails(p.id).dynamicPrice)
             }
             val result=ReceivingPostingRules.preview(d,order,products,c.costPolicy)
             if(result.hasOverage && !c.overageConfirmed) throw CatalogFailure("overage","Подтвердите превышение заказа")
@@ -48,15 +48,25 @@ class ReceivingPostingRepository(private val db: CatalogDatabase,private val clo
             val now=clock.millis();require(now>=0)
             val id=UUID.randomUUID().toString();val record=PostedReceiving(id,c.commandId,c.actorId,now,c.revision,d,c.overageConfirmed,c.costPolicy,result,shift.actorName,shift.zoneId)
             ReceivingPostingRules.validate(record)
+            val updatedCosts=mutableMapOf<String,ReceivedCostChange>()
+            val linesByProduct=d.lines.associateBy {it.product.id}
             result.lines.filter {it.actual.toBigDecimal().signum()>0}.forEach {l->
                 val p=db.catalog().product(l.productId)!!
-                db.catalog().updateProduct(p.copy(cost=l.newCost,revision=Math.addExact(p.revision,1)));afterWrite?.invoke()
+                val received=linesByProduct.getValue(l.productId)
+                val line=received.purchaseLine()
+                val price=dynamicReceivingPrice(received,l.actual.toBigDecimal())
+                val format=PurchaseDraftRules.editableUnit(line)
+                val updated=p.copy(cost=l.newCost,price=price?.stripTrailingZeros()?.toPlainString() ?: p.price,revision=Math.addExact(p.revision,1),
+                    purchaseLabel=format.unit,packSize=PurchaseOrderRules.defaultPackSize(format))
+                db.catalog().updateProduct(updated);afterWrite?.invoke()
+                if(updated.price==p.price) updatedCosts[p.id]=ReceivedCostChange(p.revision,updated.revision,l.newCost.toBigDecimal())
                 if(!l.noStockTracking) {
                     val balance=db.catalog().balance(l.productId)!!
                     db.catalog().movement(MovementEntity(UUID.randomUUID().toString(),l.productId,l.actual,"receiving",CatalogRules.fingerprint("receiving.stock.v1",c.commandId,l.productId),now,id));afterWrite?.invoke()
                     db.catalog().updateBalance(balance.copy(quantity=l.newStock,revision=Math.addExact(balance.revision,1)));afterWrite?.invoke()
                 }
             }
+            if(WorkspaceRepository(db).updateCurrentReceivingCosts(updatedCosts)) afterWrite?.invoke()
             PostedReceivingRecordStore(db).append(record) {afterWrite?.invoke()}
             if(order!=null) {
             val received=order.copy(status="received",revision=Math.addExact(order.revision,1),updatedAt=now,receivingId=id,receivedAt=now,receivedBy=c.actorId)

@@ -63,6 +63,7 @@ internal class InventoryRecordStore(private val db: CatalogDatabase) {
             if(rows.size.toLong()!=h.count || rows.withIndex().any {it.value.first!=it.index.toLong()}) bad()
         }.map {it.second}
     }
+    fun hasActiveProduct(id: String): Boolean=head(header()).draft?.products?.any {it.id==id}==true
     suspend fun state(): State=db.withTransaction {
         val h=header()
         val d=head(h).copy(history=history(h))

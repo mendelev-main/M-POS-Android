@@ -40,6 +40,7 @@ internal object NativeSnapshotDatabase {
     /** Caller holds the coherent source Room transaction. No live source file escapes except pinned JPEGs. */
     private suspend fun cloneAndPin(db:CatalogDatabase,photos:ProductPhotoStore,directory:File,deviceContext:android.content.Context?,
         trace:NativeCaptureTrace?,pinOwner:PhotoPinOwner):PinnedSnapshot {
+        com.mendelev.mpos.data.local.SmartXCheckout(db).requireNone()
         trace?.enteredRoom()
         val context=currentCoroutineContext();val source=db.openHelper.writableDatabase
         if(source.version!=NativeBackupArchive.SCHEMA_VERSION) throw BackupFailure("version","Версия базы не поддерживается")

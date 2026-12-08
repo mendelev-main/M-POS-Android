@@ -30,6 +30,12 @@ import kotlinx.coroutines.withContext
     val scanner = remember(context) { ScannerInput.get(context) }
     val scope = rememberCoroutineScope()
     var devices by remember(scanner) { mutableStateOf(scanner.devices()) }
+    var connected by remember(scanner) { mutableStateOf(emptyList<ScannerDevice>()) }
+    DisposableEffect(scanner) {
+        val disconnect=scanner.observeConnectedDevices {connected=it}
+        onDispose {disconnect()}
+    }
+
     var enrolling by remember(generation) { mutableStateOf(false) }
     var testing by remember(generation) { mutableStateOf(false) }
     var candidate by remember(generation) { mutableStateOf<ScannerDevice?>(null) }
@@ -57,7 +63,10 @@ import kotlinx.coroutines.withContext
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        if (enrolling) feedback(e.message ?: "Не удалось проверить ценник",true)
+                        if (enrolling && authorized()) {
+                            candidate = device
+                            status = "${device.name} · Код считан. ${e.message ?: "Товар не удалось проверить"}"
+                        }
                     } finally {
                         testing = false
                     }
@@ -76,12 +85,25 @@ import kotlinx.coroutines.withContext
         }, enabled = !enrolling && !testing)
     }, body = {
         devices.forEach { device ->
-            SettingsDirectoryRow(device.name, "Зарегистрирован", Modifier.fillMaxWidth(),
+            val connection=if(connected.any {it.descriptor==device.descriptor}) "Подключён" else "Отключён"
+            SettingsDirectoryRow(device.name, "Зарегистрирован · $connection", Modifier.fillMaxWidth(),
                 if (enrolling) null else {{ selected = device; status = "" }})
         }
-        if (devices.isEmpty() && !enrolling) Text("Сканеры пока не добавлены")
+        val available=connected.filter {device->devices.none {it.descriptor==device.descriptor}}
+        available.forEach { device ->
+            val subtitle=if(candidate?.descriptor==device.descriptor) "Выбран для регистрации" else "Подключён как клавиатура · Нажмите, чтобы добавить"
+            SettingsDirectoryRow(device.name,subtitle,Modifier.fillMaxWidth(),if(testing) null else {{
+                if(authorized()) {
+                    selected=null
+                    enrolling=true
+                    candidate=device
+                    status=""
+                }
+            }})
+        }
+        if(connected.isEmpty()) Text("Android не видит подключённый сканер как клавиатуру. Проверьте режим Bluetooth HID.")
         if (enrolling) {
-            Text("Подключите сканер как Bluetooth-клавиатуру и считайте ценник. Суффикс — Enter.")
+            Text("Выберите сканер из списка или считайте код. Суффикс — Enter или Tab.")
             MposButton("Настройки Bluetooth", { context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) },
                 enabled = !testing, style = ActionStyle.Outline)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

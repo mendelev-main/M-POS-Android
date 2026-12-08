@@ -56,6 +56,7 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
     var search by rememberSaveable { mutableStateOf("") }
     var editingState by rememberSaveable { mutableStateOf(false) }
     val editing=editingState
+    var weightGrams by rememberSaveable { mutableStateOf("") }
     var configId by rememberSaveable { mutableStateOf<String?>(null) }
     var configOwner by rememberSaveable { mutableStateOf("") }
     var configRevision by rememberSaveable { mutableStateOf(0L) }
@@ -83,8 +84,8 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
     fun configure(p: WorkspaceProduct) {
         val active=currentSnapshot
         if(editing) return
-        if(p.groups.isNotEmpty() || p.price.toBigDecimal().signum()==0) {
-            configId=p.id;configRevision=p.revision;configOwner=active?.cart?.sessionId ?: "";selected=emptyList();manual="";model.dismiss()
+        if(p.sellingBasis==WeightSale.BASIS || p.groups.isNotEmpty() || p.price.toBigDecimal().signum()==0) {
+            configId=p.id;configRevision=p.revision;configOwner=active?.cart?.sessionId ?: "";selected=emptyList();manual="";weightGrams="";model.dismiss()
         } else model.add(p,expectedOwner=active?.cart?.sessionId)
     }
     val scanner = remember(printerContext) { com.mendelev.mpos.scanner.ScannerInput.get(printerContext) }
@@ -227,7 +228,13 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
         if(configId!=null) MposWebModal(product?.name ?: "Товар недоступен",{configId=null;model.dismiss()},!busy,wide=true) {
             if(product==null || product.revision!=configRevision) MposNotice("Товар изменился. Закройте окно и выберите его заново",true)
             else {
+                val weighted=product.sellingBasis==WeightSale.BASIS
+                val kg=if(weighted) runCatching {WeightSale.kilograms(weightGrams).toBigDecimal()}.getOrNull() else java.math.BigDecimal.ONE
                 Column(Modifier.heightIn(max=350.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    if(weighted) {
+                        MposField(weightGrams,{weightGrams=it;model.dismiss()},"Вес, г",Modifier.fillMaxWidth().testTag("workspaceWeightGrams"),!busy,numeric=true)
+                        Text("${money(product.price)} / кг",style=MaterialTheme.typography.labelLarge)
+                    }
                     product.groups.forEach { g ->
                         Text(g.name,style=MaterialTheme.typography.labelLarge)
                         val columns=if(LocalConfiguration.current.screenWidthDp>700) 3 else 2
@@ -257,9 +264,11 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
                         val base=if(product.price.toBigDecimal().signum()==0) CatalogRules.decimal(manual,2,"Цена").toBigDecimal().also {
                             if(it.signum()<=0) throw CatalogFailure("price","Укажите цену больше 0")
                         } else product.price.toBigDecimal()
-                        ModifierRules.selectionPrice(base,product.groups,selected.toSet(),requireComplete=false)
+                        val rate=ModifierRules.selectionPrice(base,product.groups,selected.toSet(),requireComplete=false)
+                        if(weighted) kg?.let {com.mendelev.mpos.domain.shift.ShiftRules.money(com.mendelev.mpos.domain.sale.SaleMoney.minor(rate*it))}
+                        else money(CatalogRules.canonical(rate))
                     }
-                    Text(pricePreview.getOrNull()?.let {"Итого: ${money(CatalogRules.canonical(it))}"} ?: "Укажите корректную цену для расчёта суммы",
+                    Text(pricePreview.getOrNull()?.let {"Итого: $it"} ?: if(weighted) "Введите вес целым числом в граммах" else "Укажите корректную цену для расчёта суммы",
                         style=MaterialTheme.typography.titleMedium,modifier=Modifier.fillMaxWidth().padding(top=12.dp,bottom=4.dp).testTag("workspaceConfigurationTotal"))
                 }
                 ui.message?.let {message->
@@ -268,7 +277,7 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
                 Spacer(Modifier.height(20.dp))
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                     MposPosControl("Отмена",{configId=null;model.dismiss()},Modifier.weight(1f),!busy,PosControl.Secondary,height=48.dp,radius=16.dp)
-                    MposPosControl("Добавить в заказ",{model.add(product,selected.toSet(),manual.takeIf { product.price.toBigDecimal().signum()==0 },configOwner) {configId=null}},Modifier.weight(1f),!busy,PosControl.Cash,height=48.dp,radius=16.dp)
+                    MposPosControl("Добавить в заказ",{model.add(product,selected.toSet(),manual.takeIf { product.price.toBigDecimal().signum()==0 },configOwner,weightGrams.takeIf {weighted}) {configId=null}},Modifier.weight(1f),!busy && kg!=null,PosControl.Cash,height=48.dp,radius=16.dp)
                 }
             }
         }

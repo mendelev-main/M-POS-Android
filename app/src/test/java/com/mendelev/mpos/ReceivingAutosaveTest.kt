@@ -1,6 +1,7 @@
 package com.mendelev.mpos
 
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import com.mendelev.mpos.data.local.*
 import com.mendelev.mpos.domain.warehouse.*
 import com.mendelev.mpos.feature.receiving.ReceivingViewModel
@@ -39,17 +40,93 @@ class ReceivingAutosaveTest {
         }
     }
     private suspend fun saved(m: ReceivingViewModel)=withTimeout(5000) {m.state.first {!it.pending && !it.saving && !it.dirty && it.autoError==null}}
-    private fun fixture(seed: (Fake)->Unit={},block: suspend (Fake,ReceivingViewModel,CoroutineDispatcher)->Unit)=runBlocking {
+    private fun fixture(seed: (Fake)->Unit={},scanCounting: Boolean=false,block: suspend (Fake,ReceivingViewModel,CoroutineDispatcher)->Unit)=runBlocking {
         val main=newSingleThreadContext("receiving-autosave-test");Dispatchers.setMain(main);val store=ViewModelStore()
+        var modelJob: Job?=null
         try {
             val f=Fake().also(seed);val m=withContext(main) {ReceivingViewModel(f).also {store.put("fixture",it)}}
+            modelJob=m.viewModelScope.coroutineContext[Job]
             withTimeout(5000) {m.state.first {it.snapshot!=null && !it.pending}}
-            withContext(main) {m.open("o")};saved(m)
+            withContext(main) {m.open("o",scanCounting)};saved(m)
             block(f,m,main)
-        } finally {withContext(main) {store.clear()};Dispatchers.resetMain();main.close()}
+        } finally {
+            withContext(main) {store.clear()}
+            modelJob?.join()
+            Dispatchers.resetMain()
+            main.close()
+        }
     }
+    @Test fun scannedOrderStartsAtZeroAndResumeRetainsActualQuantities()=fixture(scanCounting=true) {f,m,main->
+        assertEquals("0",m.state.value.form!!.lines.single().quantity)
+        assertTrue(m.state.value.suggestedAmounts.isEmpty())
+        withContext(main) {
+            assertTrue(m.addScannedQuantity(f.product,"2.125",false))
+            assertTrue(m.addScannedQuantity(f.product,"0.125",false))
+        }
+        saved(m)
+        assertEquals("2.25",f.data.records.single().draft!!.lines.single().quantity)
+        assertEquals("4.50",m.state.value.form!!.lines.single().total)
+        withContext(main) {m.saveAndExit()}
+        withTimeout(5000) {m.state.first {it.form==null && !it.pending}}
+        withContext(main) {m.open("o",scanCounting=true)}
+        saved(m)
+        assertEquals("2.25",m.state.value.form!!.lines.single().quantity)
+        assertEquals("10",f.data.products.single().stock)
+    }
+
+    @Test fun scanMarksManualAmountForReviewWithoutNoticeAndKeepsReviewAcrossReopen()=fixture(scanCounting=true) {f,m,main->
+        withContext(main) {
+            assertTrue(m.addScannedQuantity(f.product,"2",false))
+            m.amount("p","3.45")
+            assertTrue(m.addScannedQuantity(f.product,"1",false))
+        }
+        saved(m)
+        assertNull(m.notices.value)
+        assertEquals("3.45",m.state.value.form!!.lines.single().total)
+        assertEquals(setOf("p"),m.state.value.amountsToReview)
+        withContext(main) {m.saveAndExit()}
+        withTimeout(5000) {m.state.first {it.form==null && !it.pending}}
+        withContext(main) {m.open("o",scanCounting=true)}
+        saved(m)
+        assertEquals(setOf("p"),m.state.value.amountsToReview)
+        withContext(main) {m.next()}
+        assertNull(m.state.value.preview)
+        withContext(main) {m.reviewAmount("p");m.next()}
+        val ready=withTimeout(5000) {m.state.first {it.preview!=null && !it.pending}}
+        assertEquals(345L,ready.preview!!.totalMinor)
+        assertFalse(f.data.records.single().draft!!.lines.single().scanAmountUnreviewed)
+    }
+
+    @Test fun openingNewStandaloneLeavesOldStandaloneAndLinkedDraftsIntact()=fixture {f,m,main->
+        val first=ReceivingRules.standaloneKey("first")
+        val second=ReceivingRules.standaloneKey("second")
+        withContext(main) {m.standalone(first)}
+        saved(m)
+        withContext(main) {m.change {it.copy(invoiceNumber="old")};m.standalone(second)}
+        withTimeout(5000) {m.state.first {it.form?.key==second && !it.pending && !it.saving && !it.dirty}}
+        assertEquals(setOf("o",first,second),f.data.records.map {it.orderId}.toSet())
+        assertEquals("old",f.data.records.single {it.orderId==first}.draft!!.invoiceNumber)
+    }
+
+    @Test fun manualReceiptRequiresExplicitChoiceBeforeResetAndExplicitConsentForExtra()=fixture {f,m,main->
+        val extra=f.product.copy(id="extra",name="Соус",unit="piece")
+        f.data=f.data.copy(products=f.data.products+extra)
+        withContext(main) {
+            m.change {it.copy(invoiceNumber="123")}
+            assertFalse(m.addScannedQuantity(extra,"1",false))
+            assertTrue(m.beginScanCounting(reset=true))
+            assertTrue(m.addScannedQuantity(extra,"1",true))
+        }
+        saved(m)
+        val draft=f.data.records.single().draft!!
+        assertEquals("123",draft.invoiceNumber)
+        assertEquals("0",draft.lines.first().quantity)
+        assertTrue(draft.lines.last().outsideOrder)
+        assertEquals("1",draft.lines.last().quantity)
+    }
+
     @Test fun partialInputSurvivesCodecAndExitButCannotBePosted()=fixture {f,m,main->
-        withContext(main) {m.change {it.copy(invoiceDate="2026-")};m.line("p") {it.copy(unit="box",packSize="0,",quantity="3")}}
+        withContext(main) {m.change {it.copy(invoiceDate="2026-")};m.line("p") {it.copy(unit="pack",packSize="0,",quantity="3")}}
         saved(m)
         val saved=f.data.records.single().draft!!
         assertEquals("2026-",saved.invoiceDate);assertEquals("0,",saved.lines.single().packSize)

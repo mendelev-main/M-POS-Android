@@ -26,7 +26,8 @@ import java.math.BigDecimal
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable fun ReceivingScreen(model: ReceivingViewModel,posting: ReceivingPostingViewModel,requestedOrder: String?,consumeRequest: ()->Unit,
-    onSection: ((MposFolderTab)->Unit)?=null,onBack: ()->Unit) {
+    onSection: ((MposFolderTab)->Unit)?=null,catalog: com.mendelev.mpos.data.local.CatalogRepository?=null,
+    initialScan: String?=null,consumeScan: ()->Unit={},onCreateScannedProduct: (String,String)->Unit={_,_->},onBack: ()->Unit) {
     MposSupplyTheme {
     val administration by com.mendelev.mpos.core.access.Administration.session.state.collectAsStateWithLifecycle()
     val ui by model.state.collectAsStateWithLifecycle();val d=ui.form;val snapshot=ui.snapshot
@@ -55,12 +56,13 @@ import java.math.BigDecimal
     LaunchedEffect(administration.generation,post.pending,post.unresolved) {posting.reopenForms()}
     // A request is acknowledged only after the form is actually opened. Refresh may
     // set pending before this effect runs, even when its captured UI was still idle.
-    LaunchedEffect(requestedOrder,d?.order?.id) {
-        if(requestedOrder!=null && d?.order?.id==requestedOrder) consumeRequest()
+    LaunchedEffect(requestedOrder,d?.key) {
+        if(requestedOrder!=null && d?.key==requestedOrder) consumeRequest()
     }
-    LaunchedEffect(requestedOrder,ui.pending,ui.snapshot,locked,ui.blocked,d?.order?.id) {
-        if(requestedOrder!=null && d?.order?.id!=requestedOrder && snapshot!=null && !locked && !ui.blocked && ui.canEdit) {
-            posting.acknowledge();showHistory=false;model.open(requestedOrder)
+    LaunchedEffect(requestedOrder,ui.pending,ui.snapshot,locked,ui.blocked,d?.key) {
+        if(requestedOrder!=null && d?.key!=requestedOrder && snapshot!=null && !locked && !ui.blocked && ui.canEdit) {
+            posting.acknowledge();showHistory=false
+            if(ReceivingRules.isStandaloneKey(requestedOrder)) model.standalone(requestedOrder) else model.open(requestedOrder,scanCounting=initialScan!=null)
         }
     }
     fun back() {if(!locked) {if(d==null) onBack() else if(d.order!=null && order?.status!="pending") {model.discard();model.close();onBack()} else {requestedSection=MposFolderTab.Supplies;model.saveAndExit()}}}
@@ -81,7 +83,7 @@ import java.math.BigDecimal
         if(d!=null) ReceivingDocument(d,snapshot?.suppliers.orEmpty(),editable,
             onExit=::back,onNext=model::next,onSupplier=model::supplier,onMeta={next->model.change {next}},
             onLine=model::line,onUnit=model::unit,onMode=model::priceMode,onAdd={search="";dialog="product"},onRemove=model::remove,
-            navigationEnabled=!locked,suggested=ui.suggestedAmounts,onReviewAmount=model::reviewAmount,onAmount=model::amount)
+            navigationEnabled=!locked,suggested=ui.amountsToReview,onReviewAmount=model::reviewAmount,onAmount=model::amount)
     }
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding().semantics {testTagsAsResourceId=true}.testTag("receivingScreen")) {
@@ -91,9 +93,6 @@ import java.math.BigDecimal
             },Modifier.weight(1f).fillMaxWidth().padding(horizontal=20.dp,vertical=16.dp),enabled=!locked && preview==null) {
                 notice()
                 if(d!=null) document()
-                else if(!locked && requestedOrder==null && requestedSection==null) {
-                    MposSupplyAction("Поставки",{if(onSection!=null) onSection(MposFolderTab.Supplies) else onBack()},kind=PosControl.Outline)
-                }
             }
     }
     val notice by model.notices.collectAsStateWithLifecycle()
@@ -103,6 +102,9 @@ import java.math.BigDecimal
     if((preview!=null || post.committed!=null) && dialog==null) ReceivingConfirmationWindow(preview,locked,ui.dirty,model::dismissPreview,
         onConfirm={if(preview!=null) posting.post(snapshot!!.ownerId,snapshot.records.single {it.orderId==d!!.key}.revision,d!!,preview.hasOverage)},
         posting=post,onRetryTtn=posting::retryTtn,onCloseSaved=posting::closeSaved,onRetryPost=posting::retry)
+    if(catalog!=null && requestedSection==null) ReceivingScanner(
+        catalog,model,editable && preview==null && dialog==null && detail==null && requestedOrder==null,
+        initialScan,consumeScan,{code->d?.let {onCreateScannedProduct(code,it.key)}})
     if(dialog!=null) MposDialog("Добавить товар",{if(!locked) dialog=null},!locked) {
         when(dialog) {
             "product" -> {

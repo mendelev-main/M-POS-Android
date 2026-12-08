@@ -27,6 +27,29 @@ class SkuScanTest {
         assertEquals("A", frame.push(0, 810, true))
     }
 
+    @Test fun expiredScanCannotMatchItsTrailingCharacters() {
+        val frame=SkuScanFrame()
+        frame.push('X'.code,10,false)
+        frame.expire()
+        assertTrue(frame.hasInput)
+        frame.push('A'.code,800,false)
+        assertNull(frame.push(0,810,true))
+        assertFalse(frame.hasInput)
+        frame.push('A'.code,900,false)
+        assertEquals("A",frame.push(0,910,true))
+    }
+
+    @Test fun catalogLookupDistinguishesUnknownAndDuplicateArticles() {
+        val product=WorkspaceProduct("one","Чай","","2",1,"piece",sku="000123")
+        val duplicate=product.copy(id="two")
+        assertEquals(listOf(product),scannerMatches(listOf(product),"000123"))
+        assertTrue(scannerMatches(listOf(product),"123").isEmpty())
+        assertEquals(listOf(product,duplicate),scannerMatches(listOf(product,duplicate),"000123"))
+        val draft=com.mendelev.mpos.feature.products.ProductDraft(
+            details=com.mendelev.mpos.domain.catalog.ProductDetails(sku="000123"),dirty=true)
+        assertEquals("000123",com.mendelev.mpos.feature.products.ProductDraft.parse(draft.json()).details?.sku)
+    }
+
     @Test fun lookupUsesTheExactExistingArticleAndRejectsAmbiguousCodes() {
         val product = WorkspaceProduct("one", "Чай", "", "2", 1, "piece", sku = "TEA-01")
         assertEquals(product, scannerProduct(listOf(product), "TEA-01"))

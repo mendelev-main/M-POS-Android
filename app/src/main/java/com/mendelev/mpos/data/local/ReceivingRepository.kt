@@ -11,27 +11,34 @@ import java.util.UUID
 
 object ReceivingCodec {
     const val KEY="receiving-drafts"
-    fun encode(rows: List<ReceivingRecord>): String=JSONObject().put("version",4).put("items",JSONArray(rows.map {r->
+    fun encode(rows: List<ReceivingRecord>): String=JSONObject().put("version",when {
+        rows.any {r->r.draft?.lines?.any {l->l.product.dynamicPrice!=null || l.inputVat.isNotEmpty() || l.wholesalePercent.isNotEmpty() || l.manufacturerPrice.isNotEmpty()}==true} -> 7
+        rows.any {r->r.orderId!=ReceivingRules.STANDALONE && ReceivingRules.isStandaloneKey(r.orderId) ||
+            r.draft?.lines?.any {it.scanAmountUnreviewed}==true} -> 6
+        rows.any {r->r.draft?.let {d->d.scanCounting || d.lines.any {it.outsideOrder}}==true} -> 5
+        else -> 4
+    }).put("items",JSONArray(rows.map {r->
         JSONObject().put("orderId",r.orderId).put("revision",r.revision).put("draft",r.draft?.let {d->
-            JSONObject().put("id",d.id).put("working",d.working).put("order",d.order?.let {JSONObject(PurchaseOrderCodec.encode(listOf(it)))} ?: JSONObject.NULL)
+            JSONObject().put("id",d.id).put("working",d.working).apply {if(d.scanCounting) put("scanCounting",true)}.put("order",d.order?.let {JSONObject(PurchaseOrderCodec.encode(listOf(it)))} ?: JSONObject.NULL)
                 .put("supplier",d.supplier?.let {JSONObject().put("id",it.id).put("name",it.name).put("revision",it.revision)} ?: JSONObject.NULL)
                 .put("invoiceNumber",d.invoiceNumber).put("invoiceDate",d.invoiceDate).put("lines",JSONArray(d.lines.map {l->val p=l.product
-                    JSONObject().put("product",JSONObject().put("id",p.id).put("name",p.name).put("unit",p.unit).put("revision",p.revision).put("stockRevision",p.stockRevision).put("stock",p.stock).put("cost",p.cost).put("noStockTracking",p.noStockTracking))
-                        .put("quantity",l.quantity).put("unit",l.unit).put("packSize",l.packSize).put("contentUnit",l.contentUnit).put("total",l.total).put("priceMode",l.priceMode).put("unitPrice",l.unitPrice)
+                    JSONObject().put("product",JSONObject().put("id",p.id).put("name",p.name).put("unit",p.unit).put("revision",p.revision).put("stockRevision",p.stockRevision).put("stock",p.stock).put("cost",p.cost).put("noStockTracking",p.noStockTracking).apply {p.dynamicPrice?.let {put("dynamicPrice",dynamicPriceFields(it))}})
+                        .put("quantity",l.quantity).put("unit",l.unit).put("packSize",l.packSize).put("contentUnit",l.contentUnit).put("total",l.total).put("priceMode",l.priceMode).put("unitPrice",l.unitPrice).apply {if(l.outsideOrder) put("outsideOrder",true);if(l.scanAmountUnreviewed) put("scanAmountUnreviewed",true);if(l.inputVat.isNotEmpty()) put("inputVat",l.inputVat);if(l.wholesalePercent.isNotEmpty()) put("wholesalePercent",l.wholesalePercent);if(l.manufacturerPrice.isNotEmpty()) put("manufacturerPrice",l.manufacturerPrice)}
                 }))
         } ?: JSONObject.NULL)
     })).toString()
     fun decode(raw: String): List<ReceivingRecord> {
         try {
-            val j=JSONObject(raw);require(j.get("version") is Number && j.get("version").toString() in setOf("1","2","3","4"));val version=j.get("version").toString();val rows=j.getJSONArray("items")
+            val j=JSONObject(raw);require(j.get("version") is Number && j.get("version").toString() in setOf("1","2","3","4","5","6","7"));val version=j.get("version").toString();val rows=j.getJSONArray("items")
             fun long(o: JSONObject,k: String): Long {require(o.get(k) is Number);return o.get(k).toString().toLong()}
             return (0 until rows.length()).map {i->
                 val r=rows.getJSONObject(i);val orderId=r.getString("orderId");PurchaseDraftRules.id(orderId);require(r.has("draft"))
                 val d=if(r.isNull("draft")) null else r.getJSONObject("draft").let {d->require(d.has("order"));val a=d.getJSONArray("lines")
                     ReceivingDraft(d.getString("id"),if(d.isNull("order")) {require(version!="1");null} else PurchaseOrderCodec.decode(d.getJSONObject("order").toString()).single(),d.getString("invoiceNumber"),d.getString("invoiceDate"),
                         (0 until a.length()).map {n->val l=a.getJSONObject(n);val p=l.getJSONObject("product");require(p.get("noStockTracking") is Boolean)
-                            ReceivingLine(ReceivingProduct(p.getString("id"),p.getString("name"),p.getString("unit"),long(p,"revision"),long(p,"stockRevision"),p.getString("stock"),p.getString("cost"),p.getBoolean("noStockTracking")),l.getString("quantity"),l.getString("unit"),l.getString("packSize"),l.getString("contentUnit"),l.getString("total"),if(version in setOf("3","4")) l.getString("priceMode") else "total",if(version in setOf("3","4")) l.getString("unitPrice") else "")
-                        },if(version!="1") {require(d.has("supplier"));if(d.isNull("supplier")) null else d.getJSONObject("supplier").let {ReceivingSupplier(it.getString("id"),it.getString("name"),long(it,"revision"))}} else null,if(version=="4") {require(d.get("working") is Boolean);d.getBoolean("working")} else false).also {ReceivingRules.validate(it);require(it.key==orderId)}
+                            ReceivingLine(ReceivingProduct(p.getString("id"),p.getString("name"),p.getString("unit"),long(p,"revision"),long(p,"stockRevision"),p.getString("stock"),p.getString("cost"),p.getBoolean("noStockTracking"),p.optJSONObject("dynamicPrice")?.let(::readDynamicPrice)),l.getString("quantity"),l.getString("unit"),l.getString("packSize"),l.getString("contentUnit"),l.getString("total"),if(version>="3") l.getString("priceMode") else "total",if(version>="3") l.getString("unitPrice") else "",version>="5" && l.has("outsideOrder") && l.getBoolean("outsideOrder"),version>="6" && l.has("scanAmountUnreviewed") && l.getBoolean("scanAmountUnreviewed"),l.optString("inputVat"),l.optString("wholesalePercent"),l.optString("manufacturerPrice"))
+                        },if(version!="1") {require(d.has("supplier"));if(d.isNull("supplier")) null else d.getJSONObject("supplier").let {ReceivingSupplier(it.getString("id"),it.getString("name"),long(it,"revision"))}} else null,if(version>="4") {require(d.get("working") is Boolean);d.getBoolean("working")} else false,version>="5" && d.has("scanCounting") && d.getBoolean("scanCounting"),
+                        separateStandalone=version>="6" && orderId!=ReceivingRules.STANDALONE && ReceivingRules.isStandaloneKey(orderId)).also {ReceivingRules.validate(it);require(it.key==orderId)}
                 }
                 ReceivingRecord(orderId,long(r,"revision"),d).also {require(it.revision>=1)}
             }.also {require(it.map {it.orderId}.distinct().size==it.size && it.mapNotNull {it.draft?.id}.distinct().size==it.count {it.draft!=null})}
@@ -50,7 +57,7 @@ class ReceivingRepository(private val db: CatalogDatabase,private val clock: Clo
         return db.withTransaction {
             val records=db.workspace().document(ReceivingCodec.KEY)?.let {ReceivingCodec.decode(it.payload)}.orEmpty()
             val products=db.catalog().allProducts().filter {it.type=="simple"}.map {p->val b=db.catalog().balance(p.id) ?: error("Нет складского baseline")
-                ReceivingProduct(p.id,p.name,p.unit,p.revision,b.revision,b.quantity,p.cost,p.noStockTracking)
+                ReceivingProduct(p.id,p.name,p.unit,p.revision,b.revision,b.quantity,p.cost,p.noStockTracking,db.productDetails(p.id).dynamicPrice)
             }
             ReceivingSnapshot(db.catalog().config()!!.ownerId,PurchaseOrderStore(db).all().sortedByDescending {it.createdAt},records,products,db.workspace().document(SupplierCodec.KEY)?.let {SupplierCodec.decode(it.payload)}.orEmpty().filterNot {it.deleted}.map {ReceivingSupplier(it.id,it.name,it.revision)},PostedReceivingStore(db).all())
         }

@@ -36,6 +36,61 @@ class StandaloneReceivingRepositoryTest {
             assertEquals("5",db.catalog().product(p)!!.price);assertNull(db.catalog().product(p)!!.packSize)
         } finally {db.close();context.deleteDatabase(name)}
     }
+    @Test fun dynamicPriceIsPostedAtomicallyWithGrossCostAndSurvivesReplay(): Unit=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
+        try {
+            val existing=standaloneInvoice(db,openShift=true)
+            val id=existing.lines.single().product.id
+            val product=db.catalog().product(id)!!
+            val details=ProductDetails(dynamicPrice=DynamicPrice("25","25"))
+            val key=ProductDetailsCodec.PREFIX+id
+            db.workspace().put(WorkspaceDocument(key,product.revision,ProductDetailsCodec.encode(id,details)))
+            val receiving=ReceivingRepository(db)
+            val draft=ReceivingRules.rebase(existing,null,receiving.snapshot().products).let {d->
+                d.copy(lines=d.lines.map {it.copy(quantity="10",total="120",inputVat="20",wholesalePercent="0")})
+            }
+            val saved=save(db,draft)
+            val command=ReceivingPostCommand("dynamic-post",saved.actorId,1,draft)
+            try {
+                ReceivingPostingRepository(db,afterWrite={throw IllegalStateException("rollback")}).commit(command)
+                fail("Expected rollback")
+            } catch(_:IllegalStateException) {}
+            assertEquals(product,db.catalog().product(id))
+            val posting=ReceivingPostingRepository(db)
+            val receipt=posting.commit(command)
+            assertEquals(receipt,posting.commit(command))
+            assertEquals("14.5",db.catalog().product(id)?.price)
+            assertEquals("12",db.catalog().product(id)?.cost)
+            assertEquals(draft,posting.history().single().draft)
+        } finally {db.close()}
+    }
+
+    @Test fun separateScanDraftCanPostWithoutOverwritingAnotherSavedInvoice(): Unit=runBlocking {
+        val name="parallel-standalone-${UUID.randomUUID()}.db"
+        fun open()=Room.databaseBuilder(context,CatalogDatabase::class.java,name).build()
+        var db=open()
+        try {
+            val existing=standaloneInvoice(db,openShift=true)
+            save(db,existing,id="save-earlier")
+            val scanned=existing.copy(id="scanned",invoiceNumber="TTN-SCAN",separateStandalone=true,
+                lines=existing.lines.map {it.copy(scanAmountUnreviewed=true)})
+            val saveScan=save(db,scanned,id="save-scan")
+            db.close();db=open()
+            val drafts=ReceivingRepository(db)
+            assertEquals(listOf(existing,scanned),drafts.snapshot().records.map {it.draft})
+            val posting=ReceivingPostingRepository(db)
+            reject {posting.commit(ReceivingPostCommand("unreviewed",saveScan.actorId,1,scanned))}
+            val reviewed=scanned.copy(lines=scanned.lines.map {it.copy(scanAmountUnreviewed=false)})
+            save(db,reviewed,revision=1,id="review-scan")
+            val command=ReceivingPostCommand("post-scan",saveScan.actorId,2,reviewed)
+            val receipt=posting.commit(command)
+            assertEquals(receipt,posting.commit(command))
+            assertEquals(reviewed,posting.history().single().draft)
+            assertEquals(existing,drafts.snapshot().records.mapNotNull {it.draft}.single())
+            assertEquals("20",db.catalog().balance(scanned.lines.single().product.id)?.quantity)
+        } finally {db.close();context.deleteDatabase(name)}
+    }
+
     @Test fun saveAndPostingWriteFailuresSqlAbortAndLostReplyAreAtomic(): Unit=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
         try {

@@ -76,7 +76,7 @@ private fun displayCash(raw: String)=runCatching {ShiftRules.money(ShiftRules.ca
             cart.lines.forEach {line->
                 val net=quote?.lines?.find {it.id==line.id}
                 Row(Modifier.fillMaxWidth().clickable(enabled=enabled,onClickLabel="Параметры оплаты",onClick=onOptions).padding(vertical=5.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                    Text("${line.name} × ${line.quantity.replace('.',',')}",Modifier.weight(1f),fontSize=13.5.sp,lineHeight=18.5.sp)
+                    Text("${line.name} × ${line.quantity.replace('.',',')}${if(line.soldByWeight) " кг" else ""}",Modifier.weight(1f),fontSize=13.5.sp,lineHeight=18.5.sp)
                     Text(net?.net?.let {ShiftRules.money(it)} ?: "—",fontSize=13.5.sp,lineHeight=18.5.sp)
                 }
                 if((net?.discount ?: 0)>0) Row(Modifier.fillMaxWidth()) {Text("↳ Скидка",Modifier.weight(1f),fontSize=12.sp,color=MaterialTheme.colorScheme.primary);Text("−${ShiftRules.money(net!!.discount)}",fontSize=12.sp,color=MaterialTheme.colorScheme.primary)}

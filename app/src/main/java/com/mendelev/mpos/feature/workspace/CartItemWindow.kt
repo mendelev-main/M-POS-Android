@@ -25,6 +25,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.mendelev.mpos.core.ui.*
 import com.mendelev.mpos.domain.catalog.CatalogRules
+import com.mendelev.mpos.domain.catalog.WeightSale
 import com.mendelev.mpos.domain.sale.SaleDiscount
 import com.mendelev.mpos.domain.settings.SettingEntry
 import com.mendelev.mpos.domain.workspace.CartLine
@@ -37,7 +38,8 @@ internal fun cartItemStep(quantity: String,original: String,delta: Int): String 
 /** Pinned openCartItemModal: local draft, one atomic Save, no writes on +/- or Cancel. */
 @Composable internal fun CartItemWindow(line: CartLine,currentDiscount: SaleDiscount?,discounts: List<SettingEntry>,busy: Boolean,error: String?,onClose: ()->Unit,
     onSave: (String,String,String,SaleDiscount?)->Unit) {
-    var quantity by rememberSaveable(line.id) {mutableStateOf(line.quantity)}
+    var quantity by rememberSaveable(line.id) {mutableStateOf(if(line.soldByWeight) WeightSale.grams(line.quantity) else line.quantity)}
+    val saleQuantity=if(line.soldByWeight) runCatching {WeightSale.kilograms(quantity)}.getOrNull() else quantity
     var comment by rememberSaveable(line.id) {mutableStateOf(line.comment)}
     val matches=discounts.find {it.id==line.discountId && currentDiscount==SaleDiscount(it.type,it.value,it.name)}
     var selected by rememberSaveable(line.id) {mutableStateOf(if(currentDiscount==null) "" else matches?.id ?: "__saved_discount__")}
@@ -50,13 +52,21 @@ internal fun cartItemStep(quantity: String,original: String,delta: Int): String 
         Surface(Modifier.padding(20.dp).widthIn(max=560.dp).fillMaxWidth().heightIn(max=(LocalConfiguration.current.screenHeightDp*.92f).dp).testTag("cartItemWindow"),shape=RoundedCornerShape(22.dp),color=c.surface) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(28.dp)) {
                 Text(line.name,fontSize=18.sp,lineHeight=24.sp,fontWeight=FontWeight.ExtraBold,modifier=Modifier.padding(bottom=16.dp))
-                CartItemLabel("Количество")
-                Row(Modifier.fillMaxWidth().padding(top=6.dp,bottom=16.dp),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically) {
-                    Spacer(Modifier.weight(1f))
-                    MposPosControl("−",{quantity=cartItemStep(quantity,line.quantity,-1)},Modifier.width(46.dp).testTag("workspaceMinus:${line.id}"),!busy,height=46.dp,radius=14.dp,fontSize=24f,horizontalPadding=0.dp)
-                    Box(Modifier.widthIn(min=52.dp),contentAlignment=Alignment.Center) {Text(quantity,Modifier.testTag("cartItemQuantity"),fontSize=22.sp,lineHeight=30.sp,fontWeight=FontWeight.ExtraBold)}
-                    MposPosControl("+",{quantity=cartItemStep(quantity,line.quantity,1)},Modifier.width(46.dp).testTag("workspacePlus:${line.id}"),!busy,height=46.dp,radius=14.dp,fontSize=24f,horizontalPadding=0.dp)
-                    Spacer(Modifier.weight(1f))
+                if(line.soldByWeight) {
+                    MposField(quantity,{quantity=it},"Вес, г",Modifier.fillMaxWidth().testTag("cartItemQuantity"),!busy,numeric=true)
+                    saleQuantity?.let {
+                        val amount=com.mendelev.mpos.domain.sale.SaleMoney.minor(it.toBigDecimal()*line.unitPrice.toBigDecimal())
+                        Text("Сумма до скидки: ${com.mendelev.mpos.domain.shift.ShiftRules.money(amount)}",Modifier.padding(bottom=16.dp))
+                    }
+                } else {
+                    CartItemLabel("Количество")
+                    Row(Modifier.fillMaxWidth().padding(top=6.dp,bottom=16.dp),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically) {
+                        Spacer(Modifier.weight(1f))
+                        MposPosControl("−",{quantity=cartItemStep(quantity,line.quantity,-1)},Modifier.width(46.dp).testTag("workspaceMinus:${line.id}"),!busy,height=46.dp,radius=14.dp,fontSize=24f,horizontalPadding=0.dp)
+                        Box(Modifier.widthIn(min=52.dp),contentAlignment=Alignment.Center) {Text(quantity,Modifier.testTag("cartItemQuantity"),fontSize=22.sp,lineHeight=30.sp,fontWeight=FontWeight.ExtraBold)}
+                        MposPosControl("+",{quantity=cartItemStep(quantity,line.quantity,1)},Modifier.width(46.dp).testTag("workspacePlus:${line.id}"),!busy,height=46.dp,radius=14.dp,fontSize=24f,horizontalPadding=0.dp)
+                        Spacer(Modifier.weight(1f))
+                    }
                 }
                 CartItemLabel("Комментарий к товару")
                 BasicTextField(comment,{comment=it},enabled=!busy,textStyle=TextStyle(fontSize=15.sp,color=c.onSurface,fontFamily=FontFamily.Monospace,lineHeight=18.sp),modifier=Modifier.fillMaxWidth().testTag("cartItemComment"),decorationBox={inner->
@@ -93,7 +103,7 @@ internal fun cartItemStep(quantity: String,original: String,delta: Int): String 
                 if(!validChoice) MposNotice("Скидка больше не существует. Выберите другую или «Без скидки».",true)
                 Row(Modifier.fillMaxWidth().padding(top=18.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                     MposPosControl("Отмена",onClose,Modifier.weight(1f),!busy,PosControl.Secondary,height=48.dp,radius=16.dp,fontSize=14.5f)
-                    MposPosControl("Сохранить",{onSave(quantity,comment,if(selected=="__saved_discount__") line.discountId else selected,selectedValue)},Modifier.weight(1f).testTag("cartItemSave"),!busy && validChoice,PosControl.Cash,height=48.dp,radius=16.dp,fontSize=14.5f)
+                    MposPosControl("Сохранить",{saleQuantity?.let {onSave(it,comment,if(selected=="__saved_discount__") line.discountId else selected,selectedValue)}},Modifier.weight(1f).testTag("cartItemSave"),!busy && validChoice && saleQuantity!=null,PosControl.Cash,height=48.dp,radius=16.dp,fontSize=14.5f)
                 }
             }
         }

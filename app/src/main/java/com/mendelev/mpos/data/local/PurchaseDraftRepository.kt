@@ -45,7 +45,7 @@ class PurchaseDraftRepository(private val db: CatalogDatabase,private val clock:
     private suspend fun products(): List<PurchaseProduct> {
         val cats=db.catalog().categorySnapshot().associate {it.id to it.name};val stocks=db.catalog().allBalances().associate {it.productId to it.quantity}
         return db.catalog().allProducts().filter {it.type=="simple"}.sortedWith(compareBy({CatalogRules.key(it.name)},{it.id})).map {
-            PurchaseProduct(it.id,it.name,it.revision,it.unit,cats[it.categoryId] ?: "Без категории",stocks[it.id] ?: "0",it.purchaseLabel,it.packSize ?: "")
+            PurchaseProduct(it.id,it.name,it.revision,it.unit,cats[it.categoryId] ?: "Без категории",stocks[it.id] ?: "0",it.purchaseLabel,it.packSize ?: "",it.minimumStock.takeUnless { _ -> it.noStockTracking })
         }
     }
     override suspend fun snapshot(): PurchaseSnapshot {
@@ -86,11 +86,26 @@ class PurchaseDraftRepository(private val db: CatalogDatabase,private val clock:
             if(place!=null) {
                 if(old==null || old!=draft) throw CatalogFailure("conflict","Сначала сохраните текущий черновик перед формированием заказа")
                 val order=PurchaseOrderRules.create(place.orderId,place.draft,now)
-                PurchaseOrderStore(db).append(order);afterWrite?.invoke()
+                val orderStore=PurchaseOrderStore(db)
+                val alreadyOrdered=orderStore.all().asSequence().filter {it.status=="pending"}
+                    .flatMap {it.source.lines.asSequence()}.map {it.productId}.toSet()
+                orderStore.append(order);afterWrite?.invoke()
                 order.source.lines.forEach {l->
                     SplitPaymentRepository(db).requireProductUnlocked(l.productId)
                     val product=db.catalog().product(l.productId) ?: throw CatalogFailure("product","Товар недоступен")
-                    db.catalog().updateProduct(product.copy(revision=Math.addExact(product.revision,1),purchaseLabel=l.unit,packSize=PurchaseOrderRules.defaultPackSize(l)))
+                    val detailsKey=ProductDetailsCodec.PREFIX+product.id
+                    val localDetails=if(!product.noStockTracking && product.id !in alreadyOrdered)
+                        db.workspace().document(detailsKey)?.let {ProductDetailsCodec.decode(it.payload,product.id)} else null
+                    val samples=if(product.noStockTracking || product.id in alreadyOrdered) null else PurchaseMinimumStock.sample(
+                        product.minimumStock,localDetails?.minimumStockSamples.orEmpty(),db.catalog().balance(product.id)?.quantity)
+                    val revision=Math.addExact(product.revision,1)
+                    db.catalog().updateProduct(product.copy(revision=revision,purchaseLabel=l.unit,packSize=PurchaseOrderRules.defaultPackSize(l),
+                        minimumStock=samples?.let(PurchaseMinimumStock::estimate) ?: product.minimumStock))
+                    if(samples!=null) {
+                        val details=(localDetails ?: db.productDetails(product.id)).copy(minimumStockSamples=samples)
+                        db.workspace().put(WorkspaceDocument(detailsKey,revision,ProductDetailsCodec.encode(product.id,details)))
+                        afterWrite?.invoke()
+                    }
                     afterWrite?.invoke()
                 }
             }

@@ -1,10 +1,12 @@
 package com.mendelev.mpos.scanner
 
-/** One HID keyboard report, committed by Enter. Never look up a truncated or timed-out frame. */
+/** One HID keyboard report, committed by a terminator. Never look up a truncated or timed-out frame. */
 internal class SkuScanFrame {
     private val text = StringBuilder()
     private var last = 0L
     private var invalid = false
+
+    val hasInput: Boolean get() = text.isNotEmpty() || invalid
 
     fun push(character: Int, at: Long, end: Boolean): String? {
         if (at - last > 350 && text.isNotEmpty()) invalid = true
@@ -20,6 +22,11 @@ internal class SkuScanFrame {
             else if (!invalid) text.appendCodePoint(character)
         }
         return null
+    }
+
+    fun expire() {
+        invalid = true
+        text.clear()
     }
 
     fun clear() {

@@ -45,12 +45,12 @@ internal class CatalogNumbers(private val rows: List<ProductRow>,components: Lis
     }
 }
 private fun catalogMoney(value: BigDecimal?)=value?.setScale(2,RoundingMode.HALF_UP)?.toPlainString()?.replace('.',',')?.plus(" BYN") ?: "—"
-@Composable internal fun CatalogPage(state: CatalogUi,search: String,onSearch: (String)->Unit,filter: String?,onFilter: (String?)->Unit,admin: Boolean,onCategories: ()->Unit,onAdd: ()->Unit,onEdit: (ProductRow)->Unit,modifier: Modifier=Modifier) {
+@Composable internal fun CatalogPage(state: CatalogUi,search: String,onSearch: (String)->Unit,filter: String?,onFilter: (String?)->Unit,admin: Boolean,onCategories: ()->Unit,onAdd: ()->Unit,onEdit: (ProductRow)->Unit,modifier: Modifier=Modifier,scannedProductId: String?=null) {
     val c=MaterialTheme.colorScheme
     val sorted=remember(state.products) {state.products.sortedWith {a,b->CatalogPresentationRules.compareNames(a.product.name,b.product.name).takeIf {it!=0} ?: a.product.id.compareTo(b.product.id)}}
     val categories=remember(sorted) {sorted.map {it.product.categoryId to (it.categoryName ?: "Без категории")}.distinctBy {it.first}.sortedWith {a,b->CatalogPresentationRules.compareNames(a.second,b.second)}}
     val selected=filter.takeIf {id->categories.any {"category:"+(it.first ?: "")==id}}
-    val visible=remember(sorted,selected,search) {sorted.filter {(selected==null || it.product.categoryId.orEmpty()==selected.removePrefix("category:")) && CatalogPresentationRules.matches(it.product.name,it.categoryName ?: "Без категории",search)}}
+    val visible=remember(sorted,selected,search,scannedProductId) {if(scannedProductId!=null) sorted.filter {it.product.id==scannedProductId} else sorted.filter {(selected==null || it.product.categoryId.orEmpty()==selected.removePrefix("category:")) && CatalogPresentationRules.matches(it.product.name,it.categoryName ?: "Без категории",search)}}
     val numbers=remember(state.products,state.components,state.recipeBatchIds) {CatalogNumbers(state.products,state.components,state.recipeBatchIds)}
     Column(modifier.fillMaxSize().padding(start=26.dp,end=26.dp,top=22.dp,bottom=0.dp)) {
         BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom=14.dp)) {

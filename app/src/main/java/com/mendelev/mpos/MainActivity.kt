@@ -80,6 +80,23 @@ fun FoundationScreen(fixtureUrl: String? = null) {
     var route by rememberSaveable { mutableStateOf("workspace") }
     var supplySection by rememberSaveable {mutableStateOf(com.mendelev.mpos.core.ui.MposFolderTab.Supplies)}
     val context = LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(context) {
+        val paymentPending = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                com.mendelev.mpos.data.local.SmartXCheckout(com.mendelev.mpos.data.local.CatalogDatabase.get(context)).load()!=null
+            } catch(e:kotlinx.coroutines.CancellationException) { throw e }
+            catch(_:Exception) { false }
+        }
+        if(paymentPending) route="checkout"
+    }
+    val scanner=androidx.compose.runtime.remember(context) {com.mendelev.mpos.scanner.ScannerInput.get(context)}
+    val scannerScope=androidx.compose.runtime.rememberCoroutineScope()
+    val scannerProblems=androidx.compose.runtime.remember(scannerScope) {TransientMessages(scannerScope)}
+    val scannerNotice by scannerProblems.state.collectAsStateWithLifecycle()
+    androidx.compose.runtime.DisposableEffect(scanner,scannerProblems) {
+        val disconnect=scanner.listenForProblems {scannerProblems.show(it,isError=true)}
+        onDispose {disconnect()}
+    }
     val backend=androidx.compose.runtime.remember {com.mendelev.mpos.backend.BackendRuntime.get(context)}
     val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     androidx.compose.runtime.LaunchedEffect(lifecycle) {
@@ -107,6 +124,15 @@ fun FoundationScreen(fixtureUrl: String? = null) {
     var calendarDay by androidx.compose.runtime.remember {mutableStateOf(java.time.LocalDate.now())}
     androidx.compose.runtime.LaunchedEffect(Unit) {while(true) {kotlinx.coroutines.delay(60_000);calendarDay=java.time.LocalDate.now()}}
     var receivingOrder by rememberSaveable { mutableStateOf<String?>(null) }
+    var returnToSuppliesAfterProduct by rememberSaveable {mutableStateOf(false)}
+    var purchasePickerScan by rememberSaveable {mutableStateOf<String?>(null)}
+    var receivingScan by rememberSaveable {mutableStateOf<String?>(null)}
+    var receivingSku by rememberSaveable {mutableStateOf<String?>(null)}
+    val catalogAccess=androidx.compose.runtime.remember(context) {
+        com.mendelev.mpos.data.local.CatalogRepository(
+            com.mendelev.mpos.data.local.CatalogDatabase.get(context.applicationContext),
+            photos=com.mendelev.mpos.data.media.ProductPhotoStore(context.applicationContext.filesDir))
+    }
     val shiftUi by shiftModel.state.collectAsStateWithLifecycle()
     val admin by com.mendelev.mpos.core.access.Administration.session.state.collectAsStateWithLifecycle()
     var navigationRequest by rememberSaveable {mutableStateOf(0L)}
@@ -180,7 +206,8 @@ fun FoundationScreen(fixtureUrl: String? = null) {
                         val model: com.mendelev.mpos.feature.sale.SaleViewModel = viewModel(factory=object: ViewModelProvider.Factory {
                             @Suppress("UNCHECKED_CAST")
                             override fun <T: ViewModel> create(modelClass: Class<T>): T = com.mendelev.mpos.feature.sale.SaleViewModel(
-                                com.mendelev.mpos.data.local.CatalogDatabase.get(context.applicationContext),{work,discounts->com.mendelev.mpos.backend.LoyaltyCheckout.verify(context.applicationContext,work,discounts)}) as T
+                                com.mendelev.mpos.data.local.CatalogDatabase.get(context.applicationContext),{work,discounts->com.mendelev.mpos.backend.LoyaltyCheckout.verify(context.applicationContext,work,discounts)},
+                                smartXTarget=com.mendelev.mpos.smartx.SmartXSettings(context)::target) as T
                         })
                         val refunds: com.mendelev.mpos.feature.sale.RefundViewModel = viewModel(factory=object: ViewModelProvider.Factory {
                             @Suppress("UNCHECKED_CAST")
@@ -209,11 +236,18 @@ fun FoundationScreen(fixtureUrl: String? = null) {
                             override fun <T: ViewModel> create(modelClass: Class<T>): T = com.mendelev.mpos.feature.purchasing.PurchaseViewModel(
                                 com.mendelev.mpos.data.local.PurchaseDraftRepository(com.mendelev.mpos.data.local.CatalogDatabase.get(context.applicationContext))) as T
                         })
-                        com.mendelev.mpos.feature.purchasing.PurchaseScreen(model,{id->receivingOrder=id;route="receiving"},section=supplySection,onSection={supplySection=it}) {route="workspace"}
+                        com.mendelev.mpos.feature.purchasing.PurchaseScreen(
+                            model,{id->receivingScan=null;receivingOrder=id;route="receiving"},
+                            section=supplySection,onSection={supplySection=it},catalog=catalogAccess,
+                            initialScan=purchasePickerScan,consumeScan={purchasePickerScan=null},
+                            onScanReceipt={id,code->receivingOrder=id;receivingScan=code;route="receiving"},
+                            onCreateScannedProduct={code->receivingSku=code;returnToSuppliesAfterProduct=true;route="receivingProduct"}
+                        ) {route="workspace"}
                     }
                     "receiving" -> {
-                        val model: com.mendelev.mpos.feature.receiving.ReceivingViewModel = viewModel(factory=object: ViewModelProvider.Factory {
-                            @Suppress("UNCHECKED_CAST") override fun <T: ViewModel> create(modelClass: Class<T>): T = com.mendelev.mpos.feature.receiving.ReceivingViewModel(
+                        val receivingModel: com.mendelev.mpos.feature.receiving.ReceivingViewModel = viewModel(factory=object: ViewModelProvider.Factory {
+                            @Suppress("UNCHECKED_CAST")
+                            override fun <T: ViewModel> create(modelClass: Class<T>): T = com.mendelev.mpos.feature.receiving.ReceivingViewModel(
                                 com.mendelev.mpos.data.local.ReceivingRepository(com.mendelev.mpos.data.local.CatalogDatabase.get(context.applicationContext))) as T
                         })
                         val posting: com.mendelev.mpos.feature.receiving.ReceivingPostingViewModel = viewModel(factory=object: ViewModelProvider.Factory {
@@ -225,7 +259,14 @@ fun FoundationScreen(fixtureUrl: String? = null) {
                                     sendTtn={id,retry->com.mendelev.mpos.telegram.TelegramRuntime.get(appContext).confirmReceivingTtn(id,dataset,retry)}) as T
                             }
                         })
-                        com.mendelev.mpos.feature.receiving.ReceivingScreen(model,posting,receivingOrder,{receivingOrder=null},onSection={supplySection=it;route="purchaseOrders"}) {supplySection=com.mendelev.mpos.core.ui.MposFolderTab.Supplies;route="purchaseOrders"}
+                        com.mendelev.mpos.feature.receiving.ReceivingScreen(
+                            receivingModel,posting,receivingOrder,{receivingOrder=null},
+                            onSection={receivingScan=null;supplySection=it;route="purchaseOrders"},
+                            catalog=catalogAccess,initialScan=receivingScan,consumeScan={receivingScan=null},
+                            onCreateScannedProduct={code,key->
+                                receivingOrder=key;receivingSku=code;returnToSuppliesAfterProduct=false;route="receivingProduct"
+                            }
+                        ) {receivingScan=null;supplySection=com.mendelev.mpos.core.ui.MposFolderTab.Supplies;route="purchaseOrders"}
                     }
                     "analytics" -> {
                         com.mendelev.mpos.feature.access.AdminCapabilityContent(com.mendelev.mpos.core.access.AdminCapability.ANALYTICS,{route="settings"}) {
@@ -241,14 +282,24 @@ fun FoundationScreen(fixtureUrl: String? = null) {
                         val model: com.mendelev.mpos.feature.products.CatalogViewModel = viewModel(factory = object : ViewModelProvider.Factory {
                             @Suppress("UNCHECKED_CAST")
                             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                                com.mendelev.mpos.feature.products.CatalogViewModel(com.mendelev.mpos.data.local.CatalogRepository(
-                                    com.mendelev.mpos.data.local.CatalogDatabase.get(context.applicationContext),
-                                    photos=com.mendelev.mpos.data.media.ProductPhotoStore(context.applicationContext.filesDir))) as T
+                                com.mendelev.mpos.feature.products.CatalogViewModel(catalogAccess) as T
                         })
-                        com.mendelev.mpos.feature.products.CatalogScreen(model, { route = "settings" }, { route = "gallery" }, { route = "workspace" }, {route="shift"})
+                        com.mendelev.mpos.feature.products.CatalogScreen(model, { route = "settings" }, { route = "gallery" }, { route = "workspace" }, {route="shift"},
+                            receivingSku=receivingSku.takeIf {route=="receivingProduct"},
+                            onReturnToReceiving={saved->
+                                val code=receivingSku.takeIf {saved}
+                                if(returnToSuppliesAfterProduct) {
+                                    purchasePickerScan=code
+                                    route="purchaseOrders"
+                                } else {
+                                    receivingScan=code
+                                    route="receiving"
+                                }
+                                receivingSku=null
+                            })
                     }
                 }
-                MposTopNotice(printFeedback)
+                MposTopNotice(scannerNotice ?: printFeedback)
                 }
             }
         }

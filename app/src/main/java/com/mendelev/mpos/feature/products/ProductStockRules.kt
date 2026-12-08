@@ -6,6 +6,42 @@ import java.math.BigDecimal
 
 /** Editor quantities stay physical; a composite ingredient is not a count of its recipes. */
 internal object ProductStockRules {
+    fun convertStock(draft: ProductDraft, next: String, rawFactor: String): ProductDraft {
+        val factor=CatalogRules.decimal(rawFactor,12,"Коэффициент пересчёта").toBigDecimal()
+        if(factor.signum()<=0) throw CatalogFailure("unit","Укажите количество больше нуля")
+        fun scaled(raw: String, label: String): String {
+            if(raw.isBlank()) return ""
+            val quantity=raw.trim().replace(',','.').toBigDecimalOrNull()
+                ?: throw CatalogFailure("unit","Исправьте значение «$label»")
+            val result=CatalogRules.canonical(quantity*factor)
+            CatalogRules.decimal(result.removePrefix("-"),12,label)
+            return result
+        }
+        val cost=CatalogRules.decimal(draft.cost,12,"Себестоимость").toBigDecimal()
+        val details=draft.details?.copy(purchaseContentUnit=null,
+            sellingBasis=draft.details.sellingBasis?.takeUnless {it==WeightSale.BASIS && quantityUnit(next).dimension!="mass"})
+        val pack=draft.packSize.takeIf {draft.purchaseLabel in setOf("pack","box","bottle")}
+        val oldPackUnit=quantityUnit(draft.details?.purchaseContentUnit ?: draft.displayUnit)
+        val packInDisplay=pack?.takeIf(String::isNotBlank)?.let {
+            CatalogRules.canonical(oldPackUnit.convert(it.replace(',','.').toBigDecimal(),quantityUnit(draft.displayUnit)))
+        }.orEmpty()
+        return draft.copy(unit=next,displayUnit=next,stock=scaled(draft.stock,"Остаток"),stockEdited=true,
+            cost=CatalogRules.canonical(cost.divide(factor,12,java.math.RoundingMode.HALF_EVEN)),
+            minimumStock=scaled(draft.minimumStock,"Минимальный остаток"),
+            purchaseLabel=if(pack!=null) draft.purchaseLabel else "",
+            packSize=scaled(packInDisplay,"Упаковка"),details=details,unitChangeConfirmed=true)
+    }
+
+    fun changeWeightSale(draft: ProductDraft, enabled: Boolean): ProductDraft {
+        val details=(draft.details ?: ProductDetails()).copy(sellingBasis=if(enabled) WeightSale.BASIS else null)
+        if(!enabled || draft.expectedRevision!=null || quantityUnit(draft.unit).dimension=="mass") {
+            return draft.copy(details=details)
+        }
+        val purchaseLabel=draft.purchaseLabel.takeIf {it in setOf("pack","box","bottle")}.orEmpty()
+        return draft.copy(unit=WeightSale.UNIT,displayUnit=WeightSale.UNIT,purchaseLabel=purchaseLabel,
+            details=details.copy(purchaseContentUnit=null))
+    }
+
     /** One complete mass-based recipe becomes one piece; ingredient quantities stay physical. */
     fun changeYieldUnit(d: ProductDraft,next: String): ProductDraft {
         val onePiece=d.type=="composite" && quantityUnit(d.unit).dimension=="mass" && next=="piece"

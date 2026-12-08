@@ -39,8 +39,23 @@ private data class SupplyListEntry(val id: String,val at: Long,val order: Purcha
                 val visible=if(history) orders else orders.filter {it.status=="pending"}
                 val entries=(visible.map {SupplyListEntry("order:"+it.id,it.createdAt,order=it)}+
                     if(history) receipts.filter {it.draft.order==null}.map {SupplyListEntry("receipt:"+it.id,it.at,receipt=it)} else emptyList()).sortedWith(compareByDescending<SupplyListEntry> {it.at}.thenByDescending {it.id})
+                val standalone=if(history) emptyList() else drafts.mapNotNull {it.draft}.filter {it.order==null}
                 LazyColumn(Modifier.fillMaxSize(),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                    if(entries.isEmpty()) item {Text(if(history) "История поставок пуста" else "Нет поставок к приёмке",Modifier.padding(18.dp),color=MaterialTheme.colorScheme.onSurfaceVariant,fontSize=14.sp)}
+                    items(standalone,key={"standalone-draft:"+it.key}) {draft->
+                        Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.background,
+                            border=BorderStroke(1.dp,MaterialTheme.colorScheme.outline)) {
+                            Row(Modifier.fillMaxWidth().padding(14.dp),verticalAlignment=Alignment.CenterVertically,
+                                horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                                    Text("Приёмка без заказа",fontSize=16.sp,fontWeight=FontWeight.Bold)
+                                    Text("${draft.supplierName} · ${draft.invoiceNumber.takeIf {it.isNotBlank()}?.let {"ТТН № $it · "}.orEmpty()}${draft.lines.size} поз.",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                MposSupplyAction("Продолжить",{onReceive(draft.key)},Modifier.widthIn(min=134.dp),!locked,
+                                    PosControl.Receiving,height=44.dp,radius=16.dp)
+                            }
+                        }
+                    }
+                    if(entries.isEmpty() && standalone.isEmpty()) item {Text(if(history) "История поставок пуста" else "Нет поставок к приёмке",Modifier.padding(18.dp),color=MaterialTheme.colorScheme.onSurfaceVariant,fontSize=14.sp)}
                     items(entries,key={it.id}) {entry->
                         val order=entry.order
                         if(order!=null) {
@@ -127,6 +142,12 @@ private data class SupplyListEntry(val id: String,val at: Long,val order: Purcha
                         Text(line.productName,Modifier.weight(1f),fontSize=14.sp)
                         val actual=receipt?.draft?.lines?.find {it.product.id==line.productId}
                         Text(if(actual==null) PurchaseOrderRules.requested(line) else "${actual.quantity.replace('.',',')} ${purchaseUnitLabel(actual.unit)} / ${PurchaseOrderRules.requested(line)}",fontSize=13.sp)
+                    }
+                }
+                receipt?.draft?.lines.orEmpty().filter {it.outsideOrder}.forEach {line->
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(16.dp)) {
+                        Text(line.product.name+" · Вне заказа",Modifier.weight(1f),fontSize=14.sp)
+                        Text(line.quantity.replace('.',',')+" "+purchaseUnitLabel(line.unit),fontSize=13.sp)
                     }
                 }
                 if(order.source.note.isNotBlank()) Text(order.source.note,fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)

@@ -47,7 +47,9 @@ class WorkspaceAvailability(products: List<WorkspaceProduct>,graph: List<RecipeP
         return cache.computeIfAbsent(id) {
             if(stale) ProductAvailability.STALE
             else runCatching {
-                if(calculator.shortages(requests+RecipeRequest(p.id,BigDecimal.ONE,quantityUnit(p.unit)),stock,reserved).isEmpty()) ProductAvailability.AVAILABLE
+                val minimum=if(p.sellingBasis==WeightSale.BASIS) RecipeRequest(p.id,BigDecimal.ONE,QuantityUnit.G)
+                    else RecipeRequest(p.id,BigDecimal.ONE,quantityUnit(p.unit))
+                if(calculator.shortages(requests+minimum,stock,reserved).isEmpty()) ProductAvailability.AVAILABLE
                 else ProductAvailability.SHORTAGE
             }.getOrDefault(ProductAvailability.INVALID)
         }

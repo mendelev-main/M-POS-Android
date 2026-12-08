@@ -68,7 +68,7 @@ class BackendPublication(private val context: Context,private val http: BackendH
                 .put("sortOrder",c.sortOrder).put("isActive",true).put("availableOnline",(categoryChannels[c.id]?.order ?: true)).put("visibleInOnlineMenu",(categoryChannels[c.id]?.menu ?: true))}.toMutableList()
             if(work.products.any {it.categoryId.isBlank()}) catRows+=JSONObject().put("externalId","category:Без категории").put("name","Без категории").put("color","").put("sortOrder",catRows.size).put("isActive",true)
             val photos=linkedMapOf<String,String>()
-            val eligible=work.products.filter {p->p.groups.none {it.minimum.toInt()>0}}
+            val eligible=work.products.filter {p->p.sellingBasis!=WeightSale.BASIS && p.groups.none {it.minimum.toInt()>0}}
             val productRows=eligible.mapIndexed {index,p->
                 val origin=imported[p.id]
                 val metadata=origin?.metadata?.payload?.let {JSONObject(it).getJSONObject("values")} ?: JSONObject()
@@ -164,10 +164,14 @@ class BackendPublication(private val context: Context,private val http: BackendH
         val work=inputs.first;val alwaysAvailable=inputs.second
         val graph=work.graph.associateBy {it.id};val calculator=RecipeCalculator(work.graph)
         val items=work.products.map {p->
-            OnlineAvailability.item(imported[p.id] ?: p.id,p.id in alwaysAvailable) {
-            val node=graph.getValue(p.id)
-            if(node is RecipeProduct.Simple) {if(node.noStockTracking) null else work.balances[p.id] ?: BigDecimal.ZERO}
-                else calculator.physicalPortions(RecipeRequest(p.id,if(p.sellingBasis=="recipe-batch") (node as RecipeProduct.Composite).yield else BigDecimal.ONE,node.unit),work.balances)
+            val weighted=p.sellingBasis==WeightSale.BASIS
+            OnlineAvailability.item(imported[p.id] ?: p.id,!weighted && p.id in alwaysAvailable) {
+                val node=graph.getValue(p.id)
+                when {
+                    weighted -> BigDecimal.ZERO
+                    node is RecipeProduct.Simple -> if(node.noStockTracking) null else work.balances[p.id] ?: BigDecimal.ZERO
+                    else -> calculator.physicalPortions(RecipeRequest(p.id,if(p.sellingBasis=="recipe-batch") (node as RecipeProduct.Composite).yield else BigDecimal.ONE,node.unit),work.balances)
+                }
             }
         }
         currentCoroutineContext().ensureActive();same(s)

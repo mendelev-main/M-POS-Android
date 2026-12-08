@@ -5,6 +5,8 @@ import com.mendelev.mpos.core.operations.InstallationGate
 import com.mendelev.mpos.domain.catalog.*
 import com.mendelev.mpos.domain.sale.*
 import com.mendelev.mpos.domain.workspace.*
+import com.mendelev.mpos.smartx.SmartXProtocol
+import com.mendelev.mpos.smartx.SmartXTarget
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Clock
@@ -13,14 +15,14 @@ import java.util.UUID
 /** Historical payload is immutable and versioned independently from Room and the live cart. */
 object ReceiptCodec {
     fun encode(cart: CurrentCart,draft: CheckoutDraft,quote: SaleQuote,payment: SalePayment,
-        consumption: Map<String,String>,products: List<JSONObject>): String=JSONObject().put("version",1)
+        consumption: Map<String,String>,products: List<JSONObject>, smartX: JSONObject? = null): String=JSONObject().put("version",1)
         .put("currency","BYN").put("cart",JSONObject(WorkspaceCodec.cart(cart))).put("checkout",JSONObject(CheckoutCodec.encode(draft)))
         .put("gross",quote.gross).put("subtotal",quote.subtotal).put("discount",quote.discount).put("total",quote.total)
         .put("lines",JSONArray().also {a->quote.lines.forEach {a.put(JSONObject().put("id",it.id).put("gross",it.gross).put("discount",it.discount).put("net",it.net))}})
         .put("payments",JSONArray().also {a->payment.parts.forEach {a.put(JSONObject().put("method",it.method).put("amount",it.amount).put("given",it.given ?: JSONObject.NULL).put("change",it.change ?: JSONObject.NULL))}})
         .put("cash",payment.cash).put("card",payment.card).put("deliveryCashOut",payment.deliveryCashOut).put("expectedCashAfter",payment.expectedCashAfter)
         .put("consumption",JSONObject().also {j->consumption.toSortedMap().forEach {(id,q)->j.put(id,q)}})
-        .put("products",JSONArray(products)).toString()
+        .put("products",JSONArray(products)).put("smartx",smartX).toString()
     fun decode(raw: String): ReceiptSnapshot {
         val j=JSONObject(raw)
         if(j.getInt("version") !in 1..2 || j.getString("currency")!="BYN") throw CatalogFailure("receipt","Неизвестный формат чека")
@@ -31,11 +33,11 @@ object ReceiptCodec {
             j.getLong("gross"),j.getLong("subtotal"),j.getLong("discount"),draft.delivery,j.getLong("total")),
             SalePayment((0 until payments.length()).map {payments.getJSONObject(it).let {p->PaymentAllocation(p.getString("method"),p.getLong("amount"),if(p.isNull("given")) null else p.getLong("given"),if(p.isNull("change")) null else p.getLong("change"))}},
                 j.getLong("cash"),j.getLong("card"),j.getLong("deliveryCashOut"),j.getLong("expectedCashAfter")),
-            stock.keys().asSequence().associateWith {stock.getString(it)},(0 until products.length()).map {products.getJSONObject(it).toString()},if(j.getInt("version")==2) j.getString("originalReceiptJson") else null,if(j.getInt("version")==2) j.getJSONArray("paymentCorrections").toString() else "[]")
+            stock.keys().asSequence().associateWith {stock.getString(it)},(0 until products.length()).map {products.getJSONObject(it).toString()},if(j.getInt("version")==2) j.getString("originalReceiptJson") else null,if(j.getInt("version")==2) j.getJSONArray("paymentCorrections").toString() else "[]", j.optJSONObject("smartx")?.optString("receipt")?.takeIf { it.isNotBlank() })
     }
 }
 data class ReceiptSnapshot(val cart: CurrentCart,val checkout: CheckoutDraft,val quote: SaleQuote,val payment: SalePayment,
-    val consumption: Map<String,String>,val products: List<String>,val originalReceiptJson: String?=null,val paymentCorrections: String="[]")
+    val consumption: Map<String,String>,val products: List<String>,val originalReceiptJson: String?=null,val paymentCorrections: String="[]",val terminalReceipt: String?=null)
 
 class SaleRepository(private val db: CatalogDatabase,private val clock: Clock=Clock.systemDefaultZone(),private val afterWrite: (() -> Unit)?=null) {
     private fun conflict(): Nothing=throw CatalogFailure("conflict","Заказ или оплата изменились. Проверьте оплату заново")
@@ -59,19 +61,30 @@ class SaleRepository(private val db: CatalogDatabase,private val clock: Clock=Cl
             db.workspace().put(doc.copy(revision=doc.revision+1,payload="{\"version\":1,\"discarded\":true}"))
         }
     }}
-    /** The caller retains the submitted snapshot until outcome lookup/replay resolves any lost response. */
-    suspend fun commit(saved: SavedCheckout): String=InstallationGate.write {db.withTransaction {
-        val d=CheckoutCodec.decode(CheckoutCodec.encode(saved.draft))
-        val submitted=SavedCheckout(saved.revision,d)
-        require(d.commandId.isNotBlank() && d.commandId.length<=100)
-        val fp=CatalogRules.fingerprint("sale.commit.v1",saved.revision,CheckoutCodec.encode(d))
-        db.catalog().result(d.commandId)?.let {old->
-            if(old.fingerprint!=fp) conflict()
-            check(db.sales().receipt(old.resultId)?.commandId==d.commandId) {"Не найден сохранённый чек"}
-            return@withTransaction old.resultId
-        }
-        val progress=SplitPaymentRepository(db).requireReady(submitted)
-        if(CheckoutRepository(db).load()!=submitted) conflict()
+    internal suspend fun prepareSmartX(saved: SavedCheckout,target: SmartXTarget): Pair<SmartXAttempt, JSONObject> =
+        InstallationGate.write { db.withTransaction {
+            val smartX = SmartXCheckout(db)
+            smartX.requireNone()
+            if (db.catalog().result(saved.draft.commandId) != null) conflict()
+            val valid = validate(saved)
+            if (valid.progress != null || valid.payment.parts.singleOrNull()?.method != "card") conflict()
+            val attempt = SmartXAttempt(UUID.randomUUID().toString(), target, valid.quote.total)
+            val payload = SmartXProtocol.sale(attempt.operationId, valid.shift.actorName, valid.work.cart, valid.quote)
+            smartX.replace(null, attempt)
+            attempt to payload
+        } }
+
+    private data class ValidSale(
+        val progress: SplitProgress?, val shift: com.mendelev.mpos.domain.shift.Shift,
+        val shiftState: com.mendelev.mpos.domain.shift.ShiftSnapshot, val work: WorkspaceSnapshot,
+        val quote: SaleQuote, val payment: SalePayment, val consumption: Map<String,String>,
+        val productIds: Set<String>, val metadata: List<JSONObject>, val now: Long
+    )
+
+    private suspend fun validate(saved: SavedCheckout): ValidSale {
+        val d = saved.draft
+        val progress=SplitPaymentRepository(db).requireReady(saved)
+        if(CheckoutRepository(db).load()!=saved) conflict()
         val shiftRepo=ShiftRepository(db)
         val shift=shiftRepo.requireActive(d.shiftId,d.shiftRevision)
         val shiftState=shiftRepo.snapshot()
@@ -79,7 +92,7 @@ class SaleRepository(private val db: CatalogDatabase,private val clock: Clock=Cl
         val work=WorkspaceRepository(db).snapshot();val cart=work.cart
         OnlineOrderRepository(db).requirePayable(cart.sessionId)
         if(cart.sessionId!=d.sessionId || work.cartRevision!=d.cartRevision || cart.lines.isEmpty()) conflict()
-        if(cart.lines.any {CartEngine.stale(it,work.products)}) conflict()
+        if(SmartXCheckout(db).load()?.evidence==null && cart.lines.any {CartEngine.stale(it,work.products)}) conflict()
         if(d.discounts.keys.any {id->cart.lines.none {it.id==id}}) conflict()
         com.mendelev.mpos.domain.loyalty.LoyaltyRules.requireVerified(cart,d.discounts)
         val quote=com.mendelev.mpos.domain.loyalty.LoyaltyRules.quote(cart,d.discounts,d.delivery)
@@ -95,13 +108,38 @@ class SaleRepository(private val db: CatalogDatabase,private val clock: Clock=Cl
         val categories=db.catalog().categorySnapshot().associateBy {it.id}
         val metadata=entities.map {p->JSONObject().put("id",p.id).put("name",p.name).put("categoryId",p.categoryId ?: JSONObject.NULL)
             .put("categoryName",categories[p.categoryId]?.name ?: "").put("cost",p.cost).put("price",p.price).put("revision",p.revision)}
+        val now=clock.millis()
+        if(now<shift.openedAt) throw CatalogFailure("clock","Время продажи раньше открытия смены")
+        require(work.cartRevision<Long.MAX_VALUE && shiftState.revision<Long.MAX_VALUE && saved.revision<Long.MAX_VALUE)
+        return ValidSale(progress,shift,shiftState,work,quote,payment,consumption,productIds,metadata,now)
+    }
+
+    /** The caller retains the submitted snapshot until outcome lookup/replay resolves any lost response. */
+    suspend fun commit(saved: SavedCheckout): String = commit(saved,null)
+    internal suspend fun commit(saved: SavedCheckout,terminalOperation: String?): String=InstallationGate.write {db.withTransaction {
+        val d=CheckoutCodec.decode(CheckoutCodec.encode(saved.draft))
+        val submitted=SavedCheckout(saved.revision,d)
+        require(d.commandId.isNotBlank() && d.commandId.length<=100)
+        val fp=CatalogRules.fingerprint("sale.commit.v1",saved.revision,CheckoutCodec.encode(d))
+        db.catalog().result(d.commandId)?.let {old->
+            if(old.fingerprint!=fp) conflict()
+            check(db.sales().receipt(old.resultId)?.commandId==d.commandId) {"Не найден сохранённый чек"}
+            return@withTransaction old.resultId
+        }
+        val attempt = SmartXCheckout(db).load()
+        if (attempt != null && (attempt.evidence == null || attempt.operationId != terminalOperation))
+            throw CatalogFailure("smartx", "Нужно подтверждение оплаты от iKassa")
+        if (attempt == null && terminalOperation != null) conflict()
+        val (progress,shift,shiftState,work,quote,payment,consumption,productIds,metadata,now) = validate(submitted)
+        if (attempt != null && (payment.parts.singleOrNull()?.method != "card" || payment.card != attempt.amount)) conflict()
+        val cart = work.cart
         val prior=db.sales().inShift(shift.id)
         val number=Math.addExact(prior.lastOrNull()?.number ?: 0L,1L)
-        val now=clock.millis();if(now<shift.openedAt) throw CatalogFailure("clock","Время продажи раньше открытия смены")
-        require(work.cartRevision<Long.MAX_VALUE && shiftState.revision<Long.MAX_VALUE && saved.revision<Long.MAX_VALUE)
         val id=UUID.randomUUID().toString()
         db.sales().insert(ReceiptEntity(id,d.commandId,cart.sessionId,shift.id,number,now,quote.total,payment.cash,payment.card,payment.deliveryCashOut,
-            ReceiptCodec.encode(cart,d,quote,payment,consumption,metadata)));wrote()
+            ReceiptCodec.encode(cart,d,quote,payment,consumption,metadata,attempt?.let { a -> JSONObject().put("operationId",a.operationId)
+                .put("register",a.target.register).put("uid",a.evidence!!.uid)
+                .put("receipt",a.evidence.receipt).put("rrn",a.evidence.rrn) })));wrote()
         if(OnlineOrderRepository(db).markPaid(cart.sessionId)) wrote()
         if(LoyaltyOutbox(db).enqueue(db.sales().receipt(id)!!,cart,d.discounts)) wrote()
         productIds.forEach {db.sales().reference(ReceiptProductEntity(id,it));wrote()}
@@ -119,7 +157,6 @@ class SaleRepository(private val db: CatalogDatabase,private val clock: Clock=Cl
         if(progress!=null) {SplitPaymentRepository(db).finish(progress);wrote()}
         db.catalog().result(ResultEntity(d.commandId,fp,id));wrote()
         db.catalog().audit(AuditEntity(UUID.randomUUID().toString(),d.commandId,d.actorId,"sale.commit",id,now));wrote()
-        // No external adapter is configured. No synthetic print/sync jobs or network side effects.
         id
     }}
 }

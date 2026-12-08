@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.sp
 import com.mendelev.mpos.core.ui.*
 import com.mendelev.mpos.data.local.WorkspaceSnapshot
 import com.mendelev.mpos.domain.catalog.CatalogRules
+import com.mendelev.mpos.domain.catalog.WeightSale
 import com.mendelev.mpos.domain.catalog.unitLabel
 import com.mendelev.mpos.domain.sale.*
 import com.mendelev.mpos.domain.shift.ShiftRules
@@ -67,7 +68,7 @@ import java.util.UUID
         val maximum=available(id,toRight)
         val line=sourceLines.getValue(id)
         if(maximum.compareTo(BigDecimal.ONE)==0 && line.unit=="piece") move(id,toRight,maximum)
-        else {choice=id to toRight;quantity=CatalogRules.canonical(maximum);quantityError=null}
+        else {choice=id to toRight;quantity=if(line.soldByWeight) WeightSale.grams(maximum.toPlainString()) else CatalogRules.canonical(maximum);quantityError=null}
     }
     val height=(LocalConfiguration.current.screenHeightDp.dp-190.dp).coerceIn(300.dp,650.dp)
     MposDialog("Разделить чек",onClose,closable=!busy,maxWidth=1160.dp,contentPadding=24.dp,spacing=16.dp) {
@@ -89,7 +90,7 @@ import java.util.UUID
                                         Row(Modifier.fillMaxWidth().padding(14.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                                             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                                                 Text(line.name,fontSize=14.sp,fontWeight=FontWeight.Bold)
-                                                Text("${line.quantity} × ${posMoney(line.unitPrice.toBigDecimal())}",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Text("${line.quantity}${if(line.soldByWeight) " кг" else ""} × ${posMoney(line.unitPrice.toBigDecimal())}${if(line.soldByWeight) "/кг" else ""}",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                                                 val extra=(line.options.map {it.name}+listOfNotNull(source.sourceDiscounts[line.id]?.name,line.comment.takeIf {it.isNotBlank()})).joinToString(" · ")
                                                 if(extra.isNotEmpty()) Text(extra,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
@@ -122,12 +123,12 @@ import java.util.UUID
         val line=sourceLines.getValue(id);val maximum=available(id,toRight)
         MposDialog(if(toRight) "Перенести в новый чек" else "Вернуть в текущий чек",{choice=null},maxWidth=440.dp,contentPadding=24.dp) {
             Text(line.name,fontSize=16.sp,fontWeight=FontWeight.Bold)
-            Text("Доступно: ${CatalogRules.canonical(maximum)} ${unitLabel(line.unit)}",fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-            MposField(quantity,{quantity=it;quantityError=null},"Количество",Modifier.fillMaxWidth(),numeric=true,error=quantityError)
+            Text(if(line.soldByWeight) "Доступно: ${WeightSale.grams(maximum.toPlainString())} г" else "Доступно: ${CatalogRules.canonical(maximum)} ${unitLabel(line.unit)}",fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            MposField(quantity,{quantity=it;quantityError=null},if(line.soldByWeight) "Вес, г" else "Количество",Modifier.fillMaxWidth(),numeric=true,error=quantityError)
             Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                 MposButton("Отмена",{choice=null},Modifier.weight(1f),style=ActionStyle.Secondary)
                 MposButton("Перенести",{
-                    try {val q=CatalogRules.decimal(quantity.replace(',','.'),9,"Количество").toBigDecimal();move(id,toRight,q);choice=null}
+                    try {val q=(if(line.soldByWeight) WeightSale.kilograms(quantity) else CatalogRules.decimal(quantity,9,"Количество")).toBigDecimal();move(id,toRight,q);choice=null}
                     catch(e:Exception) {quantityError=e.message ?: "Проверьте количество"}
                 },Modifier.weight(1f),enabled=quantity.isNotBlank() && !stale && !busy)
             }

@@ -26,7 +26,7 @@ import java.time.format.DateTimeFormatter
 
 private fun money(value: Long)=ShiftRules.money(value)
 private fun date(value: Long)=DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm").withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(value))
-private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || refund.pending || refund.unresolved!=null || ui.unresolved!=null || ui.splitUncertain || (ui.split?.paid?.isNotEmpty()==true && ui.completed==null)
+private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.terminalOperation!=null || refund.pending || refund.unresolved!=null || ui.unresolved!=null || ui.splitUncertain || (ui.split?.paid?.isNotEmpty()==true && ui.completed==null)
 
 /** The history shell survives loading and selection; only its body can show a spinner. */
 @Composable fun SaleScreen(model: SaleViewModel,history: Boolean,onBack: ()->Unit,onHistory: ()->Unit,onShift: ()->Unit,refundModel: RefundViewModel) {
@@ -115,7 +115,7 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || refu
                     item {
                         Text("Оплата заказа",style=MaterialTheme.typography.headlineSmall)
                         Text(listOf(work.cart.details.label,OrderRules.typeLabel(work.cart.details.type)).filter {it.isNotBlank()}.joinToString(" · "))
-                        Text("Карта учитывается вручную. Банковский терминал не подключён.",style=MaterialTheme.typography.bodySmall)
+                        Text(if(model.terminalEnabled()) "Полная оплата картой проводится через iKassa. Раздельная оплата учитывается вручную." else "Карта учитывается вручную. Банковский терминал не подключён.",style=MaterialTheme.typography.bodySmall)
                         if(work.cart.lines.isEmpty()) Text("Заказ пуст. Добавьте товары в рабочей зоне",Modifier.testTag("checkoutEmpty"))
                         if(ui.shift?.active==null) {MposNotice("Откройте смену перед оплатой",true);MposButton("Перейти к смене",onShift,enabled=enabled,style=ActionStyle.Secondary)}
                     }
@@ -123,7 +123,7 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || refu
                         val discount=f.discounts[line.id] ?: DiscountField()
                         Surface(shape=MaterialTheme.shapes.large) {Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                             Text(line.name,style=MaterialTheme.typography.titleMedium)
-                            Text("${line.unitPrice} BYN × ${line.quantity}")
+                            Text(if(line.soldByWeight) "${line.quantity.replace('.',',')} кг × ${line.unitPrice} BYN/кг" else "${line.unitPrice} BYN × ${line.quantity}")
                             if(line.options.isNotEmpty()) Text(line.options.joinToString {it.name})
                             val discounts=presets.catalog.rows(com.mendelev.mpos.domain.settings.SettingKind.DISCOUNT)
                             if(discounts.isNotEmpty()) MposSelect("Шаблон скидки",discounts.find {it.name==discount.name && it.type==discount.type && it.value==discount.value}?.id.orEmpty(),listOf("" to "Своя скидка / без скидки")+discounts.map {it.id to it.name},{id->
@@ -175,6 +175,26 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || refu
         }
     }
     var printing by remember {mutableStateOf(false)}
+    var showTerminalPin by remember { mutableStateOf(false) }
+    var terminalPin by remember { mutableStateOf("") }
+    if(!history && (ui.terminalOperation!=null || ui.terminalBusy)) MposDialog("Оплата через iKassa",{},false,maxWidth=560.dp) {
+        (ui.terminalAmount ?: ui.quote?.total)?.let { Text(money(it),style=MaterialTheme.typography.headlineSmall) }
+        Text("Приложите карту, если терминал ожидает оплату. Для завершённой операции проверьте результат.")
+        ui.terminalOperation?.let { Text("Операция $it",style=MaterialTheme.typography.bodySmall) }
+        ui.message?.let { MposNotice(it,true) }
+        if(ui.terminalBusy) CircularProgressIndicator()
+        else {
+            MposButton("Проверить результат оплаты",model::checkTerminal,Modifier.fillMaxWidth(),busy=ui.pending)
+            if(showTerminalPin) {
+                MposField(terminalPin,{terminalPin=it.take(32)},"PIN СКО",password=true)
+                MposButton("Авторизовать и проверить",{
+                    val entered=terminalPin
+                    terminalPin="";showTerminalPin=false
+                    model.authorizeTerminal(entered)
+                },Modifier.fillMaxWidth(),enabled=terminalPin.isNotBlank(),style=ActionStyle.Outline)
+            } else MposButton("Авторизовать iKassa",{showTerminalPin=true},Modifier.fillMaxWidth(),style=ActionStyle.Outline)
+        }
+    }
     val paid=ui.completed
     if(!history && (paid!=null || ui.preview!=null && ui.form.mode=="card")) MposDialog(if(paid!=null) "Чек оплачен" else "Оплата картой",{if(paid!=null) model.finish(onBack) else model.dismissPreview()},!ui.pending,maxWidth=560.dp) {
         if(paid!=null) {
@@ -277,7 +297,7 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || refu
         if(customer.isNotEmpty()) Text(customer.joinToString(" · "),style=MaterialTheme.typography.bodySmall)
         s.cart.lines.forEach {line->
             val net=s.quote.lines.first {it.id==line.id}
-            ReceiptMoneyRow("${line.name} × ${line.quantity.replace('.',',')}",net.net,"receiptLine:${line.id}")
+            ReceiptMoneyRow("${line.name} × ${line.quantity.replace('.',',')}${if(line.soldByWeight) " кг" else ""}",net.net,"receiptLine:${line.id}")
             if(net.discount>0) ReceiptMoneyRow("↳ Скидка",-net.discount,accent=true)
             if(line.options.isNotEmpty()) Text("↳ "+line.options.joinToString(" · ") {it.name},style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
             if(line.comment.isNotBlank()) Text("Комментарий: ${line.comment}",style=MaterialTheme.typography.bodySmall)
