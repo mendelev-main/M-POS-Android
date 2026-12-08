@@ -55,6 +55,7 @@ class EmployeeRepository(private val db: CatalogDatabase,private val clock: Cloc
         val c=command.validated()
         val capability = if(c.action is EmployeeAction.Configure) AdminCapability.MANAGEMENT else AdminCapability.GENERAL
         val result=InstallationGate.write {db.adminTransaction(capability) {
+            SmartXRegisterStore(db).requireNone()
             val config=db.catalog().config() ?: error("Хранилище не открыто")
             if(config.ownerId!=c.actorId) throw CatalogFailure("owner","Недопустимый автор изменения сотрудников")
             outcome(c)?.let {return@adminTransaction it}

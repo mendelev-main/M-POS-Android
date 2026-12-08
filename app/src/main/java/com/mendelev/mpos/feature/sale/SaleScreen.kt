@@ -179,7 +179,7 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
     var terminalPin by remember { mutableStateOf("") }
     if(!history && (ui.terminalOperation!=null || ui.terminalBusy)) MposDialog("Оплата через iKassa",{},false,maxWidth=560.dp) {
         (ui.terminalAmount ?: ui.quote?.total)?.let { Text(money(it),style=MaterialTheme.typography.headlineSmall) }
-        Text("Приложите карту, если терминал ожидает оплату. Для завершённой операции проверьте результат.")
+        Text("Завершите операцию на терминале и проверьте результат.")
         ui.terminalOperation?.let { Text("Операция $it",style=MaterialTheme.typography.bodySmall) }
         ui.message?.let { MposNotice(it,true) }
         if(ui.terminalBusy) CircularProgressIndicator()

@@ -21,12 +21,12 @@ internal class SmartXPayments(
 
     /** Only this entry point can send SALE. It never sends an already-persisted attempt again. */
     suspend fun start(saved: SavedCheckout, target: SmartXTarget): String = operations.withLock {
-        val info = terminal.info(target.ip)
+        val info = terminal.info(target.ip, target.port)
         if (info.target != target) throw CatalogFailure("smartx", "По этому адресу отвечает другое СКО")
         if (!info.open) throw CatalogFailure("smartx", "Откройте смену в iKassa")
-        if (!info.internal) throw CatalogFailure("smartx", "На терминале недоступна встроенная оплата картой")
+        if (saved.draft.parts.singleOrNull()?.method == "card" && !info.internal) throw CatalogFailure("smartx", "На терминале недоступна встроенная оплата картой")
         val (attempt, payload) = sales.prepareSmartX(saved, target)
-        resolve(saved, attempt, request { terminal.sale(target, payload, attempt.amount) })
+        resolve(saved, attempt, request { terminal.sale(target, payload, attempt.amount, attempt.method, saved.draft.parts.single().given) })
     }
 
     suspend fun resume(saved: SavedCheckout): String = operations.withLock {
@@ -36,7 +36,7 @@ internal class SmartXPayments(
             checkNotNull(attempts.load())
         }
         if (attempt.evidence != null) return@withLock sales.commit(saved, attempt.operationId)
-        resolve(saved, attempt, request { terminal.status(attempt.target, attempt.operationId, attempt.amount) })
+        resolve(saved, attempt, request { terminal.status(attempt.target, attempt.operationId, attempt.amount, attempt.method, saved.draft.parts.single().given) })
     }
 
     private suspend fun request(block: suspend () -> SmartXResult): SmartXResult = try {

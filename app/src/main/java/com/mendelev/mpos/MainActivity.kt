@@ -81,13 +81,18 @@ fun FoundationScreen(fixtureUrl: String? = null) {
     var supplySection by rememberSaveable {mutableStateOf(com.mendelev.mpos.core.ui.MposFolderTab.Supplies)}
     val context = LocalContext.current
     androidx.compose.runtime.LaunchedEffect(context) {
-        val paymentPending = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val pendingRoute = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             try {
-                com.mendelev.mpos.data.local.SmartXCheckout(com.mendelev.mpos.data.local.CatalogDatabase.get(context)).load()!=null
+                val db=com.mendelev.mpos.data.local.CatalogDatabase.get(context)
+                when {
+                    com.mendelev.mpos.data.local.SmartXCheckout(db).load()!=null -> "checkout"
+                    com.mendelev.mpos.data.local.SmartXRegisterStore(db).load()!=null -> "shift"
+                    else -> null
+                }
             } catch(e:kotlinx.coroutines.CancellationException) { throw e }
-            catch(_:Exception) { false }
+            catch(_:Exception) { null }
         }
-        if(paymentPending) route="checkout"
+        if(pendingRoute!=null) route=pendingRoute
     }
     val scanner=androidx.compose.runtime.remember(context) {com.mendelev.mpos.scanner.ScannerInput.get(context)}
     val scannerScope=androidx.compose.runtime.rememberCoroutineScope()
@@ -114,7 +119,9 @@ fun FoundationScreen(fixtureUrl: String? = null) {
     val shiftModel: com.mendelev.mpos.feature.shift.ShiftViewModel = viewModel(factory=object: ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T: ViewModel> create(modelClass: Class<T>): T = com.mendelev.mpos.feature.shift.ShiftViewModel(
-            com.mendelev.mpos.data.local.ShiftRepository(com.mendelev.mpos.data.local.CatalogDatabase.get(context.applicationContext))) as T
+            com.mendelev.mpos.data.local.ShiftRepository(com.mendelev.mpos.data.local.CatalogDatabase.get(context.applicationContext),
+                terminalTarget=com.mendelev.mpos.smartx.SmartXSettings(context)::target,
+                terminalReportDestination={com.mendelev.mpos.telegram.TelegramRuntime.get(context).shiftReportDestination()})) as T
     })
     val inventoryModel: com.mendelev.mpos.feature.inventory.InventoryViewModel = viewModel(factory=object: ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST") override fun <T: ViewModel> create(modelClass: Class<T>): T = com.mendelev.mpos.feature.inventory.InventoryViewModel(

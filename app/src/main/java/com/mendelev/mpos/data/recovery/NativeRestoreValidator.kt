@@ -119,10 +119,20 @@ internal object NativeRestoreValidator {
         WebCandidateValidation.validate(db,validationSource)
         for(d in docs.values) {
             currentCoroutineContext().ensureActive()
-            require(d.revision>=0 && (d.id in known || d.id.startsWith(InventoryRecordStore.PREFIX) || d.id.startsWith(PostedReceivingRecordStore.PREFIX) || d.id.startsWith(ShiftCashRecordStore.PREFIX) || d.id.startsWith(com.mendelev.mpos.data.backup.NativeRuntimeSnapshot.PREFIX) || d.id.startsWith(WebReceiptIndex.PREFIX) || d.id.startsWith(WebShiftSummary.PREFIX) || LoyaltyEffectCodec.owns(d.id) || OnlineOrderCodec.owns(d.id) || ProductDetailsCodec.owns(d.id) || CategoryChannelsCodec.owns(d.id) || d.id.startsWith("parked:") || WebLegacyHistoryDocuments.owns(d.id) || WebImportedPaymentDocuments.owns(d.id) || WebSourceDocuments.owns(d.id) || WebProductMetadataDocuments.owns(d.id) || d.id in setOf(WebCandidateDatabase.BASELINE,WebCandidateDatabase.BASIS,WebOrderDefaults.KEY)))
+            require(d.revision>=0 && (d.id in known || d.id.startsWith(InventoryRecordStore.PREFIX) || d.id.startsWith(PostedReceivingRecordStore.PREFIX) || d.id.startsWith(ShiftCashRecordStore.PREFIX) || d.id.startsWith(com.mendelev.mpos.data.backup.NativeRuntimeSnapshot.PREFIX) || d.id.startsWith(WebReceiptIndex.PREFIX) || d.id.startsWith(WebShiftSummary.PREFIX) || SmartXZReportStore.owns(d.id) || LoyaltyEffectCodec.owns(d.id) || OnlineOrderCodec.owns(d.id) || ProductDetailsCodec.owns(d.id) || CategoryChannelsCodec.owns(d.id) || d.id.startsWith("parked:") || WebLegacyHistoryDocuments.owns(d.id) || WebImportedPaymentDocuments.owns(d.id) || WebSourceDocuments.owns(d.id) || WebProductMetadataDocuments.owns(d.id) || d.id in setOf(WebCandidateDatabase.BASELINE,WebCandidateDatabase.BASIS,WebOrderDefaults.KEY)))
             if(WebLegacyHistoryDocuments.owns(d.id) || WebImportedPaymentDocuments.owns(d.id) || WebProductMetadataDocuments.owns(d.id))require(d.revision==1L)
             // Part envelopes contain only integer version + escaped text. Fractional source facts are validated by the dedicated codec above.
             strict(d.payload)
+        }
+        for(d in docs.values.filter {SmartXZReportStore.owns(it.id)}) {
+            require(d.revision==1L)
+            if(d.id.startsWith(SmartXZReportStore.PREFIX)) {
+                require(db.shifts().shift(d.id.removePrefix(SmartXZReportStore.PREFIX))?.closedAt!=null)
+                SmartXZReport.fromJson(JSONObject(d.payload))
+            } else {
+                require(docs.containsKey(SmartXZReportStore.PREFIX+d.id.removePrefix(SmartXZReportStore.QUEUE)))
+                SmartXZReportStore.destination(d.payload)
+            }
         }
         docs.values.filter {OnlineOrderCodec.owns(it.id)}.forEach {d->
             val row=OnlineOrderCodec.decode(d.payload).single()
@@ -157,6 +167,7 @@ internal object NativeRestoreValidator {
         PostedReceivingStore(db).all()
         InventoryRecordStore(db).state()
         docs["checkout"]?.let {val j=JSONObject(it.payload);number(j,"version");if(j.has("discarded")) require(j.get("discarded") is Boolean);if(!j.optBoolean("discarded",false)) checkoutShape(j)}
+        require(SmartXRegisterStore.KEY !in docs) { "В копии есть незавершённая кассовая операция iKassa" }
         docs["checkout"]?.let { require(!org.json.JSONObject(it.payload).has(SmartXAttempt.FIELD)) {
             "В копии есть незавершённая оплата iKassa"
         } }

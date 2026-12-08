@@ -17,22 +17,36 @@ object MPosShiftReceiptImage {
     private data class Block(val row: MPosShiftReceipt.Row, val lines: List<String>, val height: Float)
 
     fun render(report: JSONObject): ByteArray {
+        val count = report.optJSONArray("cashMovements")?.length() ?: 0
+        return renderRows(MPosShiftReceipt.rows(report),MPosShiftReceipt.tops(report),
+            910f + if(count>0) 62f+count*46f else 0f,980)
+    }
+
+    internal fun renderFiscal(rows: List<MPosShiftReceipt.Row>): ByteArray {
+        var top=30f
+        val tops=rows.map {row->
+            val start=top
+            top+=if(row.kind==MPosShiftReceipt.Kind.SEPARATOR) 26f else row.size+13f
+            start
+        }
+        return renderRows(rows,tops,top+36f,0)
+    }
+
+    private fun renderRows(rows: List<MPosShiftReceipt.Row>, tops: List<Float>, baseHeight: Float, minimumHeight: Int): ByteArray {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
         fun style(row: MPosShiftReceipt.Row) {
             paint.textSize = row.size
             paint.typeface = Typeface.create(Typeface.MONOSPACE, if (row.bold) Typeface.BOLD else Typeface.NORMAL)
         }
-        val blocks = MPosShiftReceipt.rows(report).map { row ->
+        val blocks = rows.map { row ->
             style(row)
             val labelWidth = if (row.kind == MPosShiftReceipt.Kind.PAIR) CONTENT - paint.measureText(row.value) - 20f else CONTENT
             require(labelWidth >= 40f) { "Значение в сменном отчёте слишком длинное" }
             val lines = if (row.kind == MPosShiftReceipt.Kind.SEPARATOR) emptyList() else wrap(row.label, labelWidth, paint)
             Block(row, lines, if (row.kind == MPosShiftReceipt.Kind.SEPARATOR) 28f else maxOf(1, lines.size) * (row.size + 12f))
         }
-        val tops = MPosShiftReceipt.tops(report)
         val extra = blocks.sumOf { maxOf(0f, (it.lines.size-1)*(it.row.size+12f)).toDouble() }.toFloat()
-        val count = report.optJSONArray("cashMovements")?.length() ?: 0
-        val height = maxOf(980, ceil(910f + (if(count>0)62f+count*46f else 0f) + extra).toInt())
+        val height = maxOf(minimumHeight, ceil(baseHeight + extra).toInt())
         // Telegram photo dimensions must sum to <= 10,000. Fail explicitly rather than truncate cash movements.
         require(height <= 10_000 - WIDTH) { "Сменный отчёт слишком длинный для фотографии Telegram" }
         val bitmap = Bitmap.createBitmap(WIDTH, height, Bitmap.Config.ARGB_8888)

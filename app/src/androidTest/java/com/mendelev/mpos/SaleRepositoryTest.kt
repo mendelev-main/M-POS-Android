@@ -29,23 +29,35 @@ class SaleRepositoryTest {
         return CheckoutRepository(db).save(0,CheckoutDraft("sale",w.cart.sessionId,w.cartRevision,s.active!!.id,s.revision,s.ownerId,parts=listOf(payment)))
     }
     private class Terminal : SmartXTerminal {
-        val target = SmartXTarget("192.168.10.8","123","serial")
+        val target = SmartXTarget("192.168.10.8","123","serial",37123)
         val evidence = SmartXEvidence("fiscal-id","3192","ref")
         var charges = 0
         var checks = 0
         var operation: String? = null
         var saleResponse: suspend () -> SmartXResult = { SmartXResult.Confirmed(evidence) }
-        override suspend fun info(ip: String) = SmartXInfo(target,true,true)
-        override suspend fun sale(target: SmartXTarget,payload: JSONObject,amount: Long): SmartXResult {
+        override suspend fun info(ip: String, port: Int): SmartXInfo {
+            assertEquals(target.ip,ip)
+            assertEquals(target.port,port)
+            return SmartXInfo(target,true,true)
+        }
+        override suspend fun sale(target: SmartXTarget,payload: JSONObject,amount: Long,method: String,given: Long?): SmartXResult {
+            assertEquals(this.target,target)
             charges++
             operation = payload.getString("operationId")
             assertEquals(200L,amount)
-            assertEquals("2.00",payload.getString("cashless"))
-            assertEquals("INTERNAL",payload.getString("payment_method"))
+            if(method=="card") {
+                assertEquals("2.00",payload.getString("cashless"))
+                assertEquals("INTERNAL",payload.getString("payment_method"))
+            } else {
+                assertEquals("0",payload.getString("cashless"))
+                assertEquals("5.00",payload.getString("cash"))
+                assertEquals(500L,given)
+                assertFalse(payload.has("payment_method"))
+            }
             assertFalse(payload.getJSONArray("itemList").getJSONObject(0).has("taxRate"))
             return saleResponse()
         }
-        override suspend fun status(target: SmartXTarget,operation: String,amount: Long): SmartXResult {
+        override suspend fun status(target: SmartXTarget,operation: String,amount: Long,method: String,given: Long?): SmartXResult {
             checks++
             assertEquals(this.target,target)
             assertEquals(this.operation,operation)
@@ -113,11 +125,38 @@ class SaleRepositoryTest {
         } finally {db.close()}
     }
 
+    @Test fun smartXCashSaleKeepsTenderChangeAndExactCashBalance(): Unit=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
+        try {
+            val terminal=Terminal()
+            val draft=seed(db)
+            val receipt=SmartXPayments(db,terminal).start(draft,terminal.target)
+            val stored=SaleRepository(db).receipt(receipt)!!.second
+            assertEquals(200L,stored.payment.cash)
+            assertEquals(300L,stored.payment.parts.single().change)
+            assertEquals(200L,ShiftRepository(db).snapshot().currentCash)
+            assertEquals("9",db.catalog().balance("p")!!.quantity)
+        } finally { db.close() }
+    }
+
+    @Test fun smartXRestoresLegacyEndpointWithDefaultPort() {
+        val legacy = JSONObject("""{"ip":"192.168.10.8","register":"123","serial":"serial"}""")
+        assertEquals(37015,SmartXTarget.fromJson(legacy).port)
+        val custom = SmartXTarget.fromJson(legacy.put("port",37123))
+        assertEquals(37123,custom.port)
+        assertEquals(custom,SmartXTarget.fromJson(custom.json()))
+    }
+
     @Test fun smartXResponseRequiresMatchingAmountMethodAndFiscalDocument() {
         val sale=JSONObject("""{"resultCode":200,"type":"SALE","registerNumberSKO":"123","uid":"fiscal","numberCheck":"78","total":"2.00","payments":[{"type":"Cashless","sum":"2.00"}]}""")
         assertTrue(SmartXProtocol.saleResult(200,sale,"123",200) is SmartXResult.Confirmed)
         assertTrue(SmartXProtocol.saleResult(200,sale,"123",201) is SmartXResult.Unknown)
         assertTrue(SmartXProtocol.saleResult(200,sale,"456",200) is SmartXResult.Unknown)
+        val cash = JSONObject(sale.toString())
+        cash.getJSONArray("payments").getJSONObject(0).put("type","Cash").put("sum","5.00")
+        assertTrue(SmartXProtocol.saleResult(200,cash,"123",200,"cash",500) is SmartXResult.Confirmed)
+        assertTrue(SmartXProtocol.saleResult(200,cash,"123",200,"cash",400) is SmartXResult.Unknown)
+        assertTrue(SmartXProtocol.saleResult(200,cash,"123",200,"card") is SmartXResult.Unknown)
         sale.put("resultCode",410)
         assertTrue(SmartXProtocol.saleResult(400,sale,"123",200) is SmartXResult.Unknown)
         val status=JSONObject("""{"operationId":"same","operationType":"Sale","isSucceed":true,"uid":"fiscal","header":{"currency":"BYN","chequeNumber":78},"total":"2.00","payments":[{"type":"Cashless","sum":"2.00"}]}""")

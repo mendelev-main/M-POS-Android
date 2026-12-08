@@ -67,9 +67,10 @@ class SaleRepository(private val db: CatalogDatabase,private val clock: Clock=Cl
             smartX.requireNone()
             if (db.catalog().result(saved.draft.commandId) != null) conflict()
             val valid = validate(saved)
-            if (valid.progress != null || valid.payment.parts.singleOrNull()?.method != "card") conflict()
-            val attempt = SmartXAttempt(UUID.randomUUID().toString(), target, valid.quote.total)
-            val payload = SmartXProtocol.sale(attempt.operationId, valid.shift.actorName, valid.work.cart, valid.quote)
+            val method = valid.payment.parts.singleOrNull()?.method ?: conflict()
+            if (valid.progress != null) conflict()
+            val attempt = SmartXAttempt(UUID.randomUUID().toString(), target, valid.quote.total, method = method)
+            val payload = SmartXProtocol.sale(attempt.operationId, valid.shift.actorName, valid.work.cart, valid.quote, method, valid.payment.parts.single().given)
             smartX.replace(null, attempt)
             attempt to payload
         } }
@@ -82,6 +83,7 @@ class SaleRepository(private val db: CatalogDatabase,private val clock: Clock=Cl
     )
 
     private suspend fun validate(saved: SavedCheckout): ValidSale {
+        SmartXRegisterStore(db).requireNone()
         val d = saved.draft
         val progress=SplitPaymentRepository(db).requireReady(saved)
         if(CheckoutRepository(db).load()!=saved) conflict()
@@ -131,7 +133,7 @@ class SaleRepository(private val db: CatalogDatabase,private val clock: Clock=Cl
             throw CatalogFailure("smartx", "Нужно подтверждение оплаты от iKassa")
         if (attempt == null && terminalOperation != null) conflict()
         val (progress,shift,shiftState,work,quote,payment,consumption,productIds,metadata,now) = validate(submitted)
-        if (attempt != null && (payment.parts.singleOrNull()?.method != "card" || payment.card != attempt.amount)) conflict()
+        if (attempt != null && payment.parts.singleOrNull()?.let { it.method == attempt.method && it.amount == attempt.amount } != true) conflict()
         val cart = work.cart
         val prior=db.sales().inShift(shift.id)
         val number=Math.addExact(prior.lastOrNull()?.number ?: 0L,1L)

@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.*
 import java.util.UUID
 
 data class CashForm(val type: String,val shiftId: String,val revision: Long,val actor: String,val available: Long,val amount: String="",val note: String="")
-data class ShiftUi(val loading: Boolean=true,val pending: Boolean=false,val fatal: Boolean=false,val snapshot: ShiftSnapshot?=null,val message: String?=null,val cashForm: CashForm?=null,val cashUnresolved: ShiftCashCommand?=null,val cashHistory: List<ShiftCashMovement> = emptyList(),val cashiers: List<com.mendelev.mpos.domain.staff.Employee> = emptyList(),val staffLoading: Boolean=true,val staffMessage: String?=null,val dashboard: ShiftDashboard?=null,val dashboardMessage: String?=null,val historyLoading: Boolean=false,val historyMessage: String?=null,val committedCashId: String?=null)
+data class ShiftUi(val loading: Boolean=true,val pending: Boolean=false,val fatal: Boolean=false,val snapshot: ShiftSnapshot?=null,val message: String?=null,val cashForm: CashForm?=null,val cashUnresolved: ShiftCashCommand?=null,val cashHistory: List<ShiftCashMovement> = emptyList(),val cashiers: List<com.mendelev.mpos.domain.staff.Employee> = emptyList(),val staffLoading: Boolean=true,val staffMessage: String?=null,val dashboard: ShiftDashboard?=null,val dashboardMessage: String?=null,val historyLoading: Boolean=false,val historyMessage: String?=null,val committedCashId: String?=null,val terminalPending: String?=null)
 class ShiftViewModel(private val repo: ShiftRepository,private val cash: ShiftCashAccess=repo.cashAccess()): ViewModel() {
     private val mutable=MutableStateFlow(ShiftUi());val state=mutable.asStateFlow()
     private val feedback=com.mendelev.mpos.core.ui.TransientMessages(viewModelScope)
@@ -23,6 +23,7 @@ class ShiftViewModel(private val repo: ShiftRepository,private val cash: ShiftCa
     private fun watch() {val generation=++watchGeneration;watcher?.cancel();watcher=viewModelScope.launch {
         try {
             withContext(Dispatchers.IO) {repo.initialize()}
+            loadTerminalPending()
             repo.observe().flowOn(Dispatchers.IO).collect {s->val h=withContext(Dispatchers.IO) {s.last?.id?.let {cash.history(it)}.orEmpty()};if(generation==watchGeneration) publish(s,h)}
         } catch(e:CancellationException) {throw e}
         catch(_:Exception) {currentCoroutineContext().ensureActive();if(generation==watchGeneration) mutable.update {it.copy(loading=false,fatal=true,message="Не удалось прочитать смену. Перезапустите приложение")}}
@@ -64,9 +65,44 @@ class ShiftViewModel(private val repo: ShiftRepository,private val cash: ShiftCa
             catch(_:Exception) {mutable.update {it.copy(staffLoading=false,cashiers=emptyList(),staffMessage="Не удалось прочитать сотрудников. Повторите чтение")}}
         }
     }
+    private suspend fun loadTerminalPending(): Boolean {
+        val label=withContext(Dispatchers.IO) {repo.pendingTerminal()?.command?.kind?.label}
+        mutable.update {it.copy(terminalPending=label)}
+        return label!=null
+    }
+
+    fun resumeTerminal(pin: String?=null, shiftDone: (String,Boolean)->Unit) {
+        if(state.value.pending || state.value.terminalPending==null) return
+        mutable.update {it.copy(pending=true,message=null)}
+        viewModelScope.launch {
+            try {
+                val (command,snapshot)=withContext(Dispatchers.IO) {
+                    if(!pin.isNullOrBlank()) repo.authorizeTerminal(pin)
+                    repo.resumeTerminal() to repo.snapshot()
+                }
+                loadTerminalPending()
+                when(command.kind) {
+                    RegisterKind.DEPOSIT, RegisterKind.WITHDRAW -> {
+                        mutable.update {it.copy(cashUnresolved=command.cashCommand())}
+                        cashSaved()
+                    }
+                    RegisterKind.OPEN, RegisterKind.CLOSE -> {
+                        publish(snapshot)
+                        snapshot.last?.id?.let {shiftDone(it,command.kind==RegisterKind.CLOSE)}
+                        feedback.show(if(command.kind==RegisterKind.CLOSE) "Смена закрыта" else "Смена открыта")
+                    }
+                }
+            } catch(e:CancellationException) {throw e}
+            catch(e:Exception) {
+                loadTerminalPending()
+                mutable.update {it.copy(message=if(e is CatalogFailure) e.message else "Не удалось проверить результат iKassa")}
+            } finally {mutable.update {it.copy(pending=false)}}
+        }
+    }
+
     fun dismiss() {mutable.update {it.copy(message=null)}}
     private fun command(block: suspend (String) -> Unit,done: () -> Unit) {
-        if(state.value.loading || state.value.pending || state.value.fatal || state.value.cashForm!=null || state.value.cashUnresolved!=null) return
+        if(state.value.loading || state.value.pending || state.value.fatal || state.value.cashForm!=null || state.value.cashUnresolved!=null || state.value.terminalPending!=null) return
         mutable.update {it.copy(pending=true,message=null)}
         val id=UUID.randomUUID().toString()
         viewModelScope.launch {
@@ -74,9 +110,9 @@ class ShiftViewModel(private val repo: ShiftRepository,private val cash: ShiftCa
                 val next=withContext(Dispatchers.IO) {block(id);repo.snapshot()}
                 publish(next);done();feedback.show(if(next.active!=null) "Смена открыта" else "Смена закрыта")
             } catch(e:CancellationException) {throw e}
-            catch(e:CatalogFailure) {mutable.update {it.copy(message=e.message)}}
-            catch(e:IllegalStateException) {mutable.update {it.copy(message=e.message ?: "Не удалось сохранить смену")}}
-            catch(_:Exception) {mutable.update {it.copy(message="Не удалось сохранить смену. Повторите действие")}}
+            catch(e:CatalogFailure) {loadTerminalPending();mutable.update {it.copy(message=e.message)}}
+            catch(e:IllegalStateException) {loadTerminalPending();mutable.update {it.copy(message=e.message ?: "Не удалось сохранить смену")}}
+            catch(_:Exception) {loadTerminalPending();mutable.update {it.copy(message="Не удалось сохранить смену. Повторите действие")}}
             finally {mutable.update {it.copy(pending=false)}}
         }
     }
@@ -85,7 +121,7 @@ class ShiftViewModel(private val repo: ShiftRepository,private val cash: ShiftCa
     fun refresh() {if(!state.value.pending && state.value.cashUnresolved==null && state.value.cashForm==null) {mutable.update {it.copy(loading=true,fatal=false,message=null)};watch()}}
     fun cashOpen(type: String) {
         val ui=state.value;val s=ui.snapshot ?: return;val active=s.active ?: return
-        if(ui.pending || ui.loading || ui.fatal || ui.cashForm!=null || ui.cashUnresolved!=null) return
+        if(ui.pending || ui.loading || ui.fatal || ui.cashForm!=null || ui.cashUnresolved!=null || ui.terminalPending!=null) return
         mutable.update {it.copy(cashForm=CashForm(type,active.id,s.revision,active.actorId,s.currentCash),message=null)}
     }
     fun cashEdit(amount: String?=null,note: String?=null) {
@@ -95,7 +131,7 @@ class ShiftViewModel(private val repo: ShiftRepository,private val cash: ShiftCa
     fun cashClose() {if(!state.value.pending && state.value.cashUnresolved==null) mutable.update {it.copy(cashForm=null,message=null)}}
     fun cashSave() {
         val ui=state.value;val f=ui.cashForm ?: return
-        if(ui.pending || ui.fatal || ui.cashUnresolved!=null) return
+        if(ui.pending || ui.fatal || ui.cashUnresolved!=null || ui.terminalPending!=null) return
         try {val c=ShiftCashCommand(UUID.randomUUID().toString(),f.shiftId,f.revision,f.actor,f.type,ShiftCashRules.amount(f.amount),f.note.trim());c.validate();cashSubmit(c)}
         catch(e:Exception) {mutable.update {it.copy(message=e.message ?: "Проверьте сумму и комментарий")}}
     }
@@ -107,7 +143,9 @@ class ShiftViewModel(private val repo: ShiftRepository,private val cash: ShiftCa
             catch(e:CancellationException) {throw e}
             catch(e:Exception) {
                 try {
-                    if(withContext(Dispatchers.IO) {cash.outcome(c)}!=null) cashSaved()
+                    if(loadTerminalPending()) mutable.update {it.copy(cashForm=null,cashUnresolved=null,
+                        message=if(e is CatalogFailure) e.message else "Проверьте результат операции iKassa")}
+                    else if(withContext(Dispatchers.IO) {cash.outcome(c)}!=null) cashSaved()
                     else {val s=withContext(Dispatchers.IO) {repo.snapshot()};publish(s);mutable.update {it.copy(cashUnresolved=null,message=if(e is CatalogFailure) e.message else "Операция не сохранена. Повторите действие")}}
                 } catch(e2:CancellationException) {throw e2}
                 catch(_:Exception) {mutable.update {it.copy(cashUnresolved=c,message="Результат неизвестен. Проверьте результат той же операции")}}

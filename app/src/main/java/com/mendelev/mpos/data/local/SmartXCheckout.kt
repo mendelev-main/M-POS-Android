@@ -5,9 +5,8 @@ import com.mendelev.mpos.smartx.SmartXEvidence
 import com.mendelev.mpos.smartx.SmartXTarget
 import org.json.JSONObject
 
-internal data class SmartXAttempt(val operationId: String, val target: SmartXTarget, val amount: Long, val evidence: SmartXEvidence? = null) {
-    fun json(): JSONObject = JSONObject().put("operationId", operationId)
-        .put("ip", target.ip).put("register", target.register).put("serial", target.serial).put("amount", amount)
+internal data class SmartXAttempt(val operationId: String, val target: SmartXTarget, val amount: Long, val evidence: SmartXEvidence? = null, val method: String = "card") {
+    fun json(): JSONObject = target.json().put("operationId", operationId).put("amount", amount).put("method", method)
         .also { j -> evidence?.let {
             j.put("uid", it.uid).put("receipt", it.receipt).put("rrn", it.rrn)
         } }
@@ -15,9 +14,9 @@ internal data class SmartXAttempt(val operationId: String, val target: SmartXTar
     companion object {
         const val FIELD = "smartx"
         fun from(payload: JSONObject): SmartXAttempt? = if (!payload.has(FIELD)) null else payload.getJSONObject(FIELD).let { j ->
-            SmartXAttempt(j.getString("operationId"), SmartXTarget(j.getString("ip"), j.getString("register"), j.getString("serial")),
+            SmartXAttempt(j.getString("operationId"), SmartXTarget.fromJson(j),
                 j.getLong("amount"), if (!j.has("uid")) null else SmartXEvidence(j.getString("uid"), j.getString("receipt"),
-                    j.optString("rrn").takeIf { it.isNotBlank() }))
+                    j.optString("rrn").takeIf { it.isNotBlank() }), j.optString("method","card"))
         }
     }
 }

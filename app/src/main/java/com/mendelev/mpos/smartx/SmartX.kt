@@ -18,10 +18,20 @@ import java.math.BigDecimal
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
 
-data class SmartXTarget(val ip: String, val register: String, val serial: String) {
-    init { require(isLanIp(ip) && register.isNotBlank() && serial.isNotBlank()) }
+data class SmartXTarget(val ip: String, val register: String, val serial: String, val port: Int = DEFAULT_PORT) {
+    init { require(isLanIp(ip) && port in 1..65535 && register.isNotBlank() && serial.isNotBlank()) }
+
+    internal fun json(): JSONObject = JSONObject()
+        .put("ip", ip).put("port", port).put("register", register).put("serial", serial)
 
     companion object {
+        const val DEFAULT_PORT = 37015
+
+        internal fun fromJson(json: JSONObject): SmartXTarget = SmartXTarget(
+            json.getString("ip"), json.getString("register"), json.getString("serial"),
+            if (json.has("port")) json.getInt("port") else DEFAULT_PORT
+        )
+
         fun isLanIp(value: String): Boolean {
             val parts = value.split('.')
             if (parts.size != 4 || parts.any { !it.matches(Regex("0|[1-9][0-9]{0,2}")) }) return false
@@ -32,10 +42,11 @@ data class SmartXTarget(val ip: String, val register: String, val serial: String
     }
 }
 
-data class SmartXInfo(val target: SmartXTarget, val open: Boolean, val internal: Boolean)
+data class SmartXInfo(val target: SmartXTarget, val open: Boolean, val internal: Boolean,
+    val openShiftNumber: Long? = null, val openedAt: String? = null, val closedAt: String? = null)
 data class SmartXEvidence(val uid: String, val receipt: String, val rrn: String?)
 sealed interface SmartXResult {
-    data class Confirmed(val evidence: SmartXEvidence) : SmartXResult
+    data class Confirmed(val evidence: SmartXEvidence, val zReport: String? = null) : SmartXResult
     data class Rejected(val code: Int) : SmartXResult
     data class Unknown(val code: Int? = null) : SmartXResult
 }
@@ -45,7 +56,7 @@ internal object SmartXProtocol {
     private val preflightRejections = setOf(400,401,402,403,404,405,407,409,412,413,414,415,416,421,422,423,424,430,431,432,433,434,435,440,494,495)
     private fun money(minor: Long) = BigDecimal.valueOf(minor, 2).toPlainString()
 
-    fun sale(operation: String, cashier: String, cart: CurrentCart, quote: SaleQuote): JSONObject {
+    fun sale(operation: String, cashier: String, cart: CurrentCart, quote: SaleQuote, method: String = "card", given: Long? = null): JSONObject {
         fun invalid(message: String): Nothing = throw CatalogFailure("smartx", message)
         if (quote.total !in 1..MAX_MINOR) invalid("Сумма чека вне допустимого диапазона iKassa")
         val itemList = JSONArray()
@@ -69,36 +80,45 @@ internal object SmartXProtocol {
                 .put("price", money(it.fee)).put("amount", "1"))
         }
         if (itemList.length() > 150) invalid("В чеке iKassa может быть до 150 позиций")
+        require(method in setOf("cash", "card"))
+        if (method == "cash" && (given == null || given !in quote.total..MAX_MINOR))
+            invalid("Проверьте сумму наличных для iKassa")
         return JSONObject().put("operationId", operation).put("cashier", cashier).put("itemList", itemList)
-            .put("currency", "BYN").put("cash", "0").put("cashless", money(quote.total)).put("certificate", "0")
-            .put("payment_method", "INTERNAL").put("printCheque", true)
+            .put("currency", "BYN").put("cash", if (method == "cash") money(checkNotNull(given)) else "0")
+            .put("cashless", if (method == "card") money(quote.total) else "0").put("certificate", "0")
+            .put("payment_method", if (method == "card") "INTERNAL" else null).put("printCheque", true)
     }
 
-    private fun JSONObject.hasExactPayment(amount: Long): Boolean {
+    private fun JSONObject.hasExactPayment(amount: Long, method: String, given: Long?): Boolean {
         fun String.minor() = toBigDecimalOrNull()?.let { runCatching { it.movePointRight(2).longValueExact() }.getOrNull() }
         val payments = optJSONArray("payments") ?: return false
         if (payments.length() != 1 || optString("total").minor() != amount) return false
         val part = payments.optJSONObject(0) ?: return false
-        return part.optString("type") == "Cashless" && part.optString("sum").minor() == amount
+        val sum = part.optString("sum").minor() ?: return false
+        return when (method) {
+            "cash" -> part.optString("type") == "Cash" && (sum == amount || sum == given)
+            "card" -> part.optString("type") == "Cashless" && sum == amount
+            else -> false
+        }
     }
 
     private fun JSONObject.nonblank(key: String) = if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
 
-    fun saleResult(http: Int, json: JSONObject, register: String, amount: Long): SmartXResult {
+    fun saleResult(http: Int, json: JSONObject, register: String, amount: Long, method: String = "card", given: Long? = null): SmartXResult {
         val code = json.optInt("resultCode", -1)
         if (http !in listOf(200, 400) || json.optString("type") != "SALE") return SmartXResult.Unknown()
         if (code in preflightRejections) return SmartXResult.Rejected(code)
-        if (http != 200 || code != 200 || json.optString("registerNumberSKO") != register || !json.hasExactPayment(amount))
+        if (http != 200 || code != 200 || json.optString("registerNumberSKO") != register || !json.hasExactPayment(amount, method, given))
             return SmartXResult.Unknown(code.takeIf { it > 0 })
         val uid = json.nonblank("uid") ?: return SmartXResult.Unknown()
         val receipt = json.nonblank("numberCheck") ?: return SmartXResult.Unknown()
         return SmartXResult.Confirmed(SmartXEvidence(uid, receipt, json.nonblank("rrn")))
     }
 
-    fun statusResult(http: Int, json: JSONObject, operation: String, amount: Long): SmartXResult {
+    fun statusResult(http: Int, json: JSONObject, operation: String, amount: Long, method: String = "card", given: Long? = null): SmartXResult {
         val header = json.optJSONObject("header")
         if (http != 200 || json.optString("operationId") != operation || json.optString("operationType") != "Sale" ||
-            json.opt("isSucceed") != true || header?.optString("currency") != "BYN" || !json.hasExactPayment(amount)
+            json.opt("isSucceed") != true || header?.optString("currency") != "BYN" || !json.hasExactPayment(amount, method, given)
         ) return SmartXResult.Unknown()
         val uid = json.nonblank("uid") ?: return SmartXResult.Unknown()
         val receipt = header.nonblank("chequeNumber") ?: return SmartXResult.Unknown()
@@ -117,9 +137,9 @@ internal object SmartXProtocol {
 }
 
 interface SmartXTerminal {
-    suspend fun info(ip: String): SmartXInfo
-    suspend fun sale(target: SmartXTarget, payload: JSONObject, amount: Long): SmartXResult
-    suspend fun status(target: SmartXTarget, operation: String, amount: Long): SmartXResult
+    suspend fun info(ip: String, port: Int): SmartXInfo
+    suspend fun sale(target: SmartXTarget, payload: JSONObject, amount: Long, method: String, given: Long?): SmartXResult
+    suspend fun status(target: SmartXTarget, operation: String, amount: Long, method: String, given: Long?): SmartXResult
 }
 
 object SmartXHttp : SmartXTerminal {
@@ -127,8 +147,8 @@ object SmartXHttp : SmartXTerminal {
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .connectTimeout(4, TimeUnit.SECONDS).readTimeout(100, TimeUnit.SECONDS).build()
 
-    private suspend fun call(ip: String, operation: String, json: JSONObject, timeout: Long): Pair<Int, JSONObject> {
-        require(SmartXTarget.isLanIp(ip))
+    internal suspend fun call(ip: String, port: Int, operation: String, json: JSONObject, timeout: Long): Pair<Int, JSONObject> {
+        require(SmartXTarget.isLanIp(ip) && port in 1..65535)
         val bytes = json.toString().encodeToByteArray()
         val payload = object : RequestBody() {
             override fun contentType() = "application/json".toMediaType()
@@ -136,7 +156,7 @@ object SmartXHttp : SmartXTerminal {
             override fun isOneShot() = true
             override fun writeTo(sink: BufferedSink) { sink.write(bytes) }
         }
-        val request = Request.Builder().url("http://$ip:37015/v1").header("INTENT_OPERATION_TYPE", operation)
+        val request = Request.Builder().url("http://$ip:$port/v1").header("INTENT_OPERATION_TYPE", operation)
             .post(payload).build()
         return client.newCall(request).apply { this.timeout().timeout(timeout, TimeUnit.SECONDS) }
             .consumeResponse { response ->
@@ -146,20 +166,20 @@ object SmartXHttp : SmartXTerminal {
             }
     }
 
-    suspend fun authorize(ip: String, pin: String?) {
+    suspend fun authorize(ip: String, port: Int, pin: String?) {
         val body = JSONObject().put("pin", pin).put("rememberPin", false).put("returnToken", false)
-        val (http, json) = call(ip, "AUTH", body, 8)
+        val (http, json) = call(ip, port, "AUTH", body, 8)
         val code = json.optInt("resultCode", http)
         if (http != 200 || code != 200 || json.optString("type") != "AUTH")
             throw CatalogFailure("smartx", if (pin == null) "Требуется PIN СКО. Авторизуйте iKassa в сетевых настройках."
                 else "iKassa не подтвердила авторизацию (код $code)")
     }
 
-    override suspend fun info(ip: String): SmartXInfo {
-        var (http, json) = call(ip, "OTHER_INFO", JSONObject(), 8)
+    override suspend fun info(ip: String, port: Int): SmartXInfo {
+        var (http, json) = call(ip, port, "OTHER_INFO", JSONObject(), 8)
         if (json.optInt("resultCode", http) == 401) {
-            authorize(ip, null)
-            val retried = call(ip, "OTHER_INFO", JSONObject(), 8)
+            authorize(ip, port, null)
+            val retried = call(ip, port, "OTHER_INFO", JSONObject(), 8)
             http = retried.first
             json = retried.second
         }
@@ -167,18 +187,21 @@ object SmartXHttp : SmartXTerminal {
         if (http != 200 || code != 200 || json.optString("type") != "OTHER_INFO")
             throw CatalogFailure("smartx", SmartXProtocol.problem(code))
         val methods = json.getJSONArray("list_payment_method")
-        return SmartXInfo(SmartXTarget(ip, json.getString("registerNumberSKO"), json.getString("serialNumberSKO")),
-            json.getBoolean("shift_status"), (0 until methods.length()).any { methods.getString(it) == "INTERNAL" })
+        return SmartXInfo(SmartXTarget(ip, json.getString("registerNumberSKO"), json.getString("serialNumberSKO"), port),
+            json.getBoolean("shift_status"), (0 until methods.length()).any { methods.getString(it) == "INTERNAL" },
+            json.optLong("number_shift").takeIf { it > 0 },
+            json.optString("date_open_shift").takeIf { it.isNotBlank() && it != "null" },
+            json.optString("date_last_close_shift").takeIf { it.isNotBlank() && it != "null" })
     }
 
-    override suspend fun sale(target: SmartXTarget, payload: JSONObject, amount: Long): SmartXResult {
-        val (http, json) = call(target.ip, "SALE", payload, 100)
-        return SmartXProtocol.saleResult(http, json, target.register, amount)
+    override suspend fun sale(target: SmartXTarget, payload: JSONObject, amount: Long, method: String, given: Long?): SmartXResult {
+        val (http, json) = call(target.ip, target.port, "SALE", payload, 100)
+        return SmartXProtocol.saleResult(http, json, target.register, amount, method, given)
     }
 
-    override suspend fun status(target: SmartXTarget, operation: String, amount: Long): SmartXResult {
-        if (info(target.ip).target != target) throw CatalogFailure("smartx", "По этому адресу отвечает другое СКО")
-        val (http, json) = call(target.ip, "OPERATION_ID", JSONObject().put("operationId", operation), 8)
-        return SmartXProtocol.statusResult(http, json, operation, amount)
+    override suspend fun status(target: SmartXTarget, operation: String, amount: Long, method: String, given: Long?): SmartXResult {
+        if (info(target.ip, target.port).target != target) throw CatalogFailure("smartx", "По этому адресу отвечает другое СКО")
+        val (http, json) = call(target.ip, target.port, "OPERATION_ID", JSONObject().put("operationId", operation), 8)
+        return SmartXProtocol.statusResult(http, json, operation, amount, method, given)
     }
 }

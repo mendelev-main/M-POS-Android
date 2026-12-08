@@ -10,22 +10,46 @@ import com.mendelev.mpos.data.local.SmartXCheckout
 import com.mendelev.mpos.domain.catalog.CatalogFailure
 import org.json.JSONObject
 
+enum class SmartXIntegration(val label: String) {
+    CARD("Оплата картой"), CASH("Оплата наличными"), OPEN("Открытие смены"),
+    CLOSE("Закрытие смены"), MOVEMENTS("Изъятие и внесение наличных")
+}
+
+internal data class SmartXConfiguration(
+    val target: SmartXTarget,
+    val integrations: Set<SmartXIntegration>
+) {
+    fun json(): JSONObject = target.json().put("integrations", org.json.JSONArray(integrations.map { it.name }))
+    companion object {
+        fun fromJson(json: JSONObject): SmartXConfiguration {
+            val rows = json.optJSONArray("integrations")
+            val enabled = if (rows == null) setOf(SmartXIntegration.CARD) else
+                (0 until rows.length()).map { SmartXIntegration.valueOf(rows.getString(it)) }.toSet()
+            return SmartXConfiguration(SmartXTarget.fromJson(json), enabled)
+        }
+    }
+}
+
 /** Device-local binding: a restored database must never select another tablet's terminal. */
 internal class SmartXSettings(context: Context) {
     private val app = context.applicationContext
     private val preferences = app.getSharedPreferences("smartx-terminal", Context.MODE_PRIVATE)
 
-    fun target(): SmartXTarget? = preferences.getString("target", null)?.let {
-        JSONObject(it).let { j -> SmartXTarget(j.getString("ip"), j.getString("register"), j.getString("serial")) }
+    fun read(): SmartXConfiguration? = preferences.getString("target", null)?.let {
+        SmartXConfiguration.fromJson(JSONObject(it))
     }
 
-    suspend fun save(target: SmartXTarget?, generation: Long) = InstallationGate.write {
+    fun target(integration: SmartXIntegration): SmartXTarget? =
+        read()?.takeIf { integration in it.integrations }?.target
+
+    suspend fun save(config: SmartXConfiguration?, generation: Long) = InstallationGate.write {
         val db = CatalogDatabase.get(app)
         db.withTransaction {
             SmartXCheckout(db).requireNone()
+            com.mendelev.mpos.data.local.SmartXRegisterStore(db).requireNone()
             Administration.session.requireCapability(AdminCapability.NETWORK)
             if (!Administration.session.current(generation)) throw CatalogFailure("access", "Сессия администрирования закрыта")
-            val encoded = target?.let { JSONObject().put("ip", it.ip).put("register", it.register).put("serial", it.serial).toString() }
+            val encoded = config?.json()?.toString()
             check(preferences.edit().putString("target", encoded).commit()) { "Не удалось сохранить настройки терминала" }
         }
     }

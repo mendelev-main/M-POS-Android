@@ -1,6 +1,9 @@
 package com.mendelev.mpos.feature.settings
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -20,10 +23,11 @@ import kotlinx.coroutines.withContext
 internal fun SmartXSettingsCard(modifier: Modifier, generation: Long, onSaved: (String) -> Unit) {
     val context = LocalContext.current
     val settings = remember(context) { SmartXSettings(context) }
-    var target by remember(settings) { mutableStateOf(settings.target()) }
+    var config by remember(settings) { mutableStateOf(settings.read()) }
+    val target = config?.target
     var editing by remember(generation) { mutableStateOf(false) }
-    NetworkCard("Терминал iKassa", "Полная оплата банковской картой",
-        target?.let { "Подключён · ${it.ip}" } ?: "Подключение отключено", modifier, pending = false) {
+    NetworkCard("Терминал iKassa", "Оплаты и кассовые операции",
+        target?.let { "Подключён · ${it.ip}:${it.port}" } ?: "Подключение отключено", modifier, pending = false) {
         MposButton("Настроить", { editing = true }, Modifier.fillMaxWidth(), style = ActionStyle.Outline)
     }
     if (!editing) return
@@ -31,11 +35,15 @@ internal fun SmartXSettingsCard(modifier: Modifier, generation: Long, onSaved: (
     val scope = rememberCoroutineScope()
     var enabled by remember { mutableStateOf(target != null) }
     var ip by remember { mutableStateOf(target?.ip.orEmpty()) }
+    var portInput by remember { mutableStateOf((target?.port ?: SmartXTarget.DEFAULT_PORT).toString()) }
+    var integrations by remember { mutableStateOf(config?.integrations ?: setOf(SmartXIntegration.CARD)) }
     var pin by remember { mutableStateOf("") }
     var verified by remember { mutableStateOf<SmartXInfo?>(null) }
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
+    val port = portInput.toIntOrNull()?.takeIf { it in 1..65535 }
+    val validEndpoint = SmartXTarget.isLanIp(ip.trim()) && port != null
 
     fun perform(block: suspend () -> Unit) {
         if (busy) return
@@ -52,13 +60,14 @@ internal fun SmartXSettingsCard(modifier: Modifier, generation: Long, onSaved: (
 
     suspend fun checkTerminal(): SmartXInfo {
         val address = ip.trim()
+        val checkedPort = requireNotNull(port)
         val entered = pin.takeIf { it.isNotBlank() }
         pin = ""
         val info = withContext(Dispatchers.IO) {
-            if (entered != null) SmartXHttp.authorize(address, entered)
-            SmartXHttp.info(address)
+            if (entered != null) SmartXHttp.authorize(address, checkedPort, entered)
+            SmartXHttp.info(address, checkedPort)
         }
-        if (!info.internal) throw CatalogFailure("smartx", "Терминал ответил. Включите встроенную оплату картой в iKassa.")
+        if (SmartXIntegration.CARD in integrations && !info.internal) throw CatalogFailure("smartx", "Терминал ответил. Включите встроенную оплату картой в iKassa.")
         return info
     }
 
@@ -67,29 +76,53 @@ internal fun SmartXSettingsCard(modifier: Modifier, generation: Long, onSaved: (
             Text("Подключить к терминалу", Modifier.weight(1f))
             Switch(enabled, { enabled = it; problem = null; status = null }, enabled = !busy)
         }
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (enabled) {
-            MposField(ip, { ip = it; verified = null; problem = null; status = null },
-                "Локальный IP терминала", enabled = !busy)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                MposField(ip, { ip = it; verified = null; problem = null; status = null },
+                    "Локальный IP терминала", Modifier.weight(2f), enabled = !busy)
+                MposField(portInput, { value ->
+                    portInput = value.filter { it in '0'..'9' }.take(5)
+                    verified = null
+                    problem = null
+                    status = null
+                }, "Порт", Modifier.weight(1f), enabled = !busy, numeric = true,
+                    error = "От 1 до 65535".takeIf { portInput.isNotEmpty() && port == null })
+            }
             MposField(pin, { pin = it.take(32); verified = null }, "PIN СКО, если требуется", enabled = !busy, password = true)
-            Text("Включите режим сервера на Feitian F20 и подключите планшет к той же сети. Порт 37015.")
+            Text("Необходимо включить режим сервера на терминале")
             MposButton("Проверить связь", {
                 perform {
                     val info = checkTerminal()
                     verified = info
                     status = if (info.open) "Связь установлена · смена iKassa открыта" else "Связь установлена · смена iKassa закрыта"
                 }
-            }, Modifier.fillMaxWidth(), enabled = !busy && SmartXTarget.isLanIp(ip.trim()), style = ActionStyle.Outline)
+            }, Modifier.fillMaxWidth(), enabled = !busy && validEndpoint, style = ActionStyle.Outline)
+        }
+        Text("Интеграции", style = MaterialTheme.typography.titleMedium)
+        SmartXIntegration.entries.forEach { integration ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(integration.label, Modifier.weight(1f))
+                Switch(integration in integrations, { checked ->
+                    integrations = if (checked) integrations + integration else integrations - integration
+                    verified = null
+                    problem = null
+                    status = null
+                }, enabled = enabled && !busy)
+            }
+        }
         }
         status?.let { MposNotice(it) }
         problem?.let { MposNotice(it, true) }
         MposButton("Сохранить", {
             perform {
-                val selected = if (enabled) (verified ?: checkTerminal()).target else null
+                val selected = if (enabled) SmartXConfiguration((verified ?: checkTerminal()).target, integrations) else null
                 withContext(Dispatchers.IO) { settings.save(selected, generation) }
-                target = selected
+                config = selected
                 editing = false
                 onSaved("Настройки терминала сохранены")
             }
-        }, Modifier.fillMaxWidth(), enabled = !busy && (!enabled || SmartXTarget.isLanIp(ip.trim())), busy = busy)
+        }, Modifier.fillMaxWidth(), enabled = !busy && (!enabled || validEndpoint), busy = busy)
     }
 }

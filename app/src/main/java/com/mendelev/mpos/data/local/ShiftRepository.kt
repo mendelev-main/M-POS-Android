@@ -4,15 +4,41 @@ import androidx.room.withTransaction
 import com.mendelev.mpos.core.operations.InstallationGate
 import com.mendelev.mpos.domain.catalog.*
 import com.mendelev.mpos.domain.shift.*
+import com.mendelev.mpos.smartx.SmartXIntegration
+import com.mendelev.mpos.smartx.SmartXTarget
 import kotlinx.coroutines.flow.*
 import java.time.Clock
 import java.util.UUID
 
-class ShiftRepository(private val db: CatalogDatabase,private val clock: Clock=Clock.systemDefaultZone(),private val afterWrite: (() -> Unit)?=null) {
+class ShiftRepository(private val db: CatalogDatabase,private val clock: Clock=Clock.systemDefaultZone(),private val afterWrite: (() -> Unit)?=null,
+    private val terminalTarget: (SmartXIntegration)->SmartXTarget?={null},
+    private val terminalReportDestination: ()->String?={null}) {
     private val dao=db.shifts()
     suspend fun dashboard(before: ShiftHistoryCursor?=null)=db.shiftDashboard(before)
     fun employeeAccess(): EmployeeAccess=EmployeeRepository(db)
-    fun cashAccess(): ShiftCashAccess=ShiftCashRepository(db,clock)
+    fun cashAccess(): ShiftCashAccess=ShiftCashRepository(db,clock,terminalTarget={terminalTarget(SmartXIntegration.MOVEMENTS)})
+    private fun register() = SmartXRegister(db,this,ShiftCashRepository(db,clock))
+    internal suspend fun pendingTerminal() = SmartXRegisterStore(db).load()
+    internal suspend fun resumeTerminal() = register().resume()
+    internal suspend fun authorizeTerminal(pin: String) {
+        val target = checkNotNull(pendingTerminal()).target
+        com.mendelev.mpos.smartx.SmartXHttp.authorize(target.ip,target.port,pin)
+    }
+    internal suspend fun previewTerminal(command: RegisterCommand, cash: ShiftCashRepository): String {
+        check(db.inTransaction())
+        val s = snapshot()
+        check(s.revision < Long.MAX_VALUE && db.catalog().result(command.id) == null)
+        return with(command) {
+            when (kind) {
+                RegisterKind.OPEN -> ShiftRules.open(s,revision,shift,EmployeeRepository(db).cashier(actor),id,clock.millis(),clock.zone.id).actorName
+                RegisterKind.CLOSE -> ShiftRules.close(s,checkNotNull(shift),revision,token,amount,actor,clock.millis()).actorName
+                RegisterKind.DEPOSIT, RegisterKind.WITHDRAW -> {
+                    cash.movement(cashCommand(),s)
+                    checkNotNull(s.active).actorName
+                }
+            }
+        }
+    }
     suspend fun initialize() {CatalogRepository(db).initialize();db.withTransaction {dao.initialize(ShiftRegisterEntity())}}
     fun observe(): Flow<ShiftSnapshot> = dao.observe().filterNotNull().map {snapshot()}
     suspend fun snapshot(): ShiftSnapshot=db.withTransaction {
@@ -50,20 +76,41 @@ class ShiftRepository(private val db: CatalogDatabase,private val clock: Clock=C
         db.catalog().result(ResultEntity(command,fp,shift.id));afterWrite?.invoke()
         db.catalog().audit(AuditEntity(UUID.randomUUID().toString(),command,shift.actorId,"shift.$action",shift.id,clock.millis()));afterWrite?.invoke()
     }
-    suspend fun open(command: String,revision: Long,previousId: String?,actor: String): String=InstallationGate.write {db.withTransaction {
+    suspend fun open(command: String,revision: Long,previousId: String?,actor: String): String {
+        val target = terminalTarget(SmartXIntegration.OPEN)
+        if (target == null) return openLocal(command,revision,previousId,actor)
+        db.withTransaction { replay(command,CatalogRules.fingerprint("shift.open.v1",revision,previousId,actor)) }?.let { return it }
+        return register().start(RegisterCommand(RegisterKind.OPEN,command,revision,previousId,actor),target)
+    }
+    internal suspend fun openLocal(command: String,revision: Long,previousId: String?,actor: String,
+        attempt: RegisterAttempt?=null): String=InstallationGate.write {db.withTransaction {
         val fp=CatalogRules.fingerprint("shift.open.v1",revision,previousId,actor)
         replay(command,fp)?.let {return@withTransaction it}
+        SmartXRegisterStore(db).consume(attempt,command)
         val state=snapshot();check(state.revision<Long.MAX_VALUE)
         val shift=ShiftRules.open(state,revision,previousId,EmployeeRepository(db).cashier(actor),UUID.randomUUID().toString(),clock.millis(),clock.zone.id)
         dao.insert(shift.entity());afterWrite?.invoke();record(command,fp,shift,state.revision,"open");shift.id
     }}
-    suspend fun close(command: String,id: String,revision: Long,token: String,counted: Long,actor: String): String=InstallationGate.write {db.withTransaction {
+    suspend fun close(command: String,id: String,revision: Long,token: String,counted: Long,actor: String): String {
+        val target = terminalTarget(SmartXIntegration.CLOSE)
+        if (target == null) return closeLocal(command,id,revision,token,counted,actor)
+        db.withTransaction { replay(command,CatalogRules.fingerprint("shift.close.v1",id,revision,token,counted,actor)) }?.let { return it }
+        return register().start(RegisterCommand(RegisterKind.CLOSE,command,revision,id,actor,counted,token),target)
+    }
+    internal suspend fun closeLocal(command: String,id: String,revision: Long,token: String,counted: Long,actor: String,
+        attempt: RegisterAttempt?=null): String=InstallationGate.write {db.withTransaction {
         val fp=CatalogRules.fingerprint("shift.close.v1",id,revision,token,counted,actor)
         replay(command,fp)?.let {return@withTransaction it}
+        SmartXRegisterStore(db).consume(attempt,command)
         val state=snapshot();check(state.revision<Long.MAX_VALUE)
         SplitPaymentRepository(db).requireNone()
         val shift=ShiftRules.close(state,id,revision,token,counted,actor,clock.millis())
-        dao.update(shift.entity());afterWrite?.invoke();record(command,fp,shift,state.revision,"close");shift.id
+        dao.update(shift.entity());afterWrite?.invoke()
+        if(attempt?.zReport!=null) {
+            val recipient=runCatching {terminalReportDestination()}.getOrNull()
+            SmartXZReportStore(db).record(id,attempt,recipient)
+        }
+        record(command,fp,shift,state.revision,"close");shift.id
     }}
     /** Future sale must call this inside its own Room transaction, never just from a button. */
     suspend fun requireActive(id: String,revision: Long): Shift {

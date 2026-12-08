@@ -31,6 +31,7 @@ class TelegramRuntime private constructor(private val context: Context) {
     private val journal=FileTelegramJournal(File(context.noBackupFilesDir,"telegram-delivery-v1")) {com.mendelev.mpos.data.backup.NativeRuntimeSnapshot.journalKey(context,it)}
     private val transport: TelegramTransport=TelegramHttpTransport()
     private val delivery=TelegramDelivery(journal,transport)
+    private val shiftGroupDelivery=ClosedShiftGroupDelivery(delivery)
     private val ttnDelivery=ReceivingTtnDelivery(journal,delivery)
     private val mutable=MutableStateFlow<String?>(null);val status=mutable.asStateFlow()
     private val working=MutableStateFlow(0);val pending=working.asStateFlow()
@@ -45,6 +46,7 @@ class TelegramRuntime private constructor(private val context: Context) {
     init { scope.launch {while(isActive) {
         try {sendInventoryReports()} catch(e:CancellationException) {throw e} catch(_:Exception) { /* Retry reading durable completed inventories next pass. */ }
         try {sendReceivingTtn()} catch(e:CancellationException) {throw e} catch(_:Exception) { /* Persisted receipts remain eligible on the next pass. */ }
+        try {sendQueuedTerminalReports()} catch(e:CancellationException) {throw e} catch(_:Exception) { /* Keep saved reports for the next pass. */ }
         delay(30_000)
     }}}
     private suspend fun sendInventoryReports() {
@@ -172,6 +174,43 @@ class TelegramRuntime private constructor(private val context: Context) {
             }
         }
     }
+    internal fun shiftReportDestination(): String? = settingsStore().read()
+        .takeIf {it.enabled && it.shiftClosed && it.botToken.isNotBlank() && it.chatId.isNotBlank()}
+        ?.let(::destination)
+
+    private suspend fun sendClosedGroup(s: TelegramSettings,id: String,guard: ()->Unit): List<String> {
+        val recipient=destination(s)
+        val db=CatalogDatabase.get(context)
+        val reports=SmartXZReportStore(db)
+        val terminal: (suspend ()->TelegramMessage)? = if(reports.isPending(id,recipient)) {
+            { SmartXZReceipt.message(checkNotNull(reports.find(id))) }
+        } else null
+        val results=shiftGroupDelivery.send(id,recipient,s,guard,{shiftMessage(db.closedShiftSummary(id))},terminal)
+        if(terminal!=null && results.all {it.sent}) {
+            com.mendelev.mpos.core.operations.InstallationGate.write {guard();reports.sent(id,recipient)}
+        }
+        return results.mapIndexedNotNull {index,result->
+            val title=if(index==0) "Рабочая группа" else "Z-отчёт iKassa"
+            if(result.skipped) null else "$title: ${result.message}"
+        }
+    }
+
+    private suspend fun sendQueuedTerminalReports() {
+        val dataset=com.mendelev.mpos.data.recovery.AppDataset.paths(context).id
+        if(com.mendelev.mpos.data.recovery.AppDataset.runtime.blocking.value!=null) return
+        val s=settingsStore().read()
+        if(!s.enabled || !s.shiftClosed || s.botToken.isBlank() || s.chatId.isBlank()) return
+        val network=context.getSystemService(android.net.ConnectivityManager::class.java)
+        if(network.getNetworkCapabilities(network.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)!=true) return
+        fun guard() {check(com.mendelev.mpos.data.recovery.AppDataset.runtime.blocking.value==null &&
+            com.mendelev.mpos.data.recovery.AppDataset.paths(context).id==dataset && settingsStore().read()==s)}
+        for(id in SmartXZReportStore(CatalogDatabase.get(context)).pending(destination(s))) {
+            guard()
+            val delivered=sendClosedGroup(s,id,::guard)
+            if(delivered.isNotEmpty()) mutable.value=delivered.joinToString(" · ")
+        }
+    }
+
     fun shiftCommitted(id: String,closed: Boolean) {
         launch {
             val s=settingsStore().read()
@@ -182,20 +221,18 @@ class TelegramRuntime private constructor(private val context: Context) {
             val results=mutableListOf<String>()
             if(s.chatId.isNotBlank() && (if(closed) s.shiftClosed else s.shiftOpened)) {
                 try {
-                    val db=CatalogDatabase.get(context)
-                    val result=delivery.send("shift:${if(closed) "closed" else "opened"}:$id:${destination(s)}",s,beforeSend=::guard) {
-                        if(closed) {
-                            val summary=ShiftRepository(db).dashboard().summaries.single {it.shift.id==id}
-                            shiftMessage(summary)
-                        } else {
+                    if(closed) results+=sendClosedGroup(s,id,::guard)
+                    else {
+                        val db=CatalogDatabase.get(context)
+                        val result=delivery.send("shift:opened:$id:${destination(s)}",s,beforeSend=::guard) {
                             val (shift,number)=db.withTransaction {
                                 val shift=db.shifts().shift(id) ?: error("Не найдена смена")
                                 shift to ShiftReadIndex(db).numbers(listOf(id)).getValue(id)
                             }
                             TelegramMessage(TelegramMessages.opened(shift.actorName,com.mendelev.mpos.print.PrintDocuments.date(shift.openedAt),number))
                         }
+                        if(!result.skipped) results+="Рабочая группа: ${result.message}"
                     }
-                    if(!result.skipped) results+="Рабочая группа: ${result.message}"
                 } catch(e:CancellationException) {throw e}
                 catch(e:Exception) {results+="Рабочая группа: ${TelegramFailure.safe(e)}"}
             }

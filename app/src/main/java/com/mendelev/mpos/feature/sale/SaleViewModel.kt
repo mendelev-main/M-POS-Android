@@ -9,6 +9,7 @@ import com.mendelev.mpos.domain.shift.*
 import com.mendelev.mpos.domain.catalog.CatalogFailure
 import com.mendelev.mpos.domain.workspace.CartAction
 import com.mendelev.mpos.smartx.SmartXHttp
+import com.mendelev.mpos.smartx.SmartXIntegration
 import com.mendelev.mpos.smartx.SmartXTarget
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -27,7 +28,7 @@ data class SaleUi(val loading: Boolean=true,val autoCommitting: Boolean=false,va
     val paymentEditing: Pair<ReceiptEntity,ReceiptSnapshot>?=null,val paymentEditError: String?=null,val unresolved: SavedCheckout?=null,val split: SplitProgress?=null,val partPreview: SplitPart?=null,val splitUncertain: Boolean=false,val loyaltyBlocked: Boolean=false,val terminalOperation: String?=null,val terminalAmount: Long?=null,val terminalBusy: Boolean=false)
 class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: suspend (WorkspaceSnapshot,Map<String,SaleDiscount>)->WorkspaceSnapshot={work,_->
     if(work.cart.loyalty?.selected?.isNotEmpty()==true) throw CatalogFailure("loyalty","Проверка лояльности недоступна");work
-},private val historyPage: suspend (ReceiptHistoryCursor)->ReceiptHistoryPageResult={ReceiptHistoryPaging(db).page(it)},private val smartXTarget: ()->SmartXTarget?={null}): ViewModel() {
+},private val historyPage: suspend (ReceiptHistoryCursor)->ReceiptHistoryPageResult={ReceiptHistoryPaging(db).page(it)},private val smartXTarget: (SmartXIntegration)->SmartXTarget?={null}): ViewModel() {
     private val repo=SaleRepository(db);private val checkout=CheckoutRepository(db);private val splits=SplitPaymentRepository(db)
     private val smartX = SmartXPayments(db,SmartXHttp,repo)
     private val mutable=MutableStateFlow(SaleUi());val state=mutable.asStateFlow()
@@ -189,7 +190,7 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
         return com.mendelev.mpos.domain.loyalty.LoyaltyRules.quote(cart,discounts,delivery)
     }
     fun estimate(): SaleQuote?=runCatching {quote(state.value)}.getOrNull()
-    fun terminalEnabled(): Boolean = runCatching { smartXTarget()!=null }.getOrDefault(false)
+    fun terminalEnabled(): Boolean = runCatching { smartXTarget(SmartXIntegration.CARD)!=null }.getOrDefault(false)
     fun prepare()=prepare(false)
     fun prepare(autoCommit: Boolean) {
         val ui=state.value;if(ui.loading || ui.pending || ui.fatal || ui.unresolved!=null || ui.completed!=null || ui.split!=null || ui.terminalOperation!=null) return
@@ -198,7 +199,11 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
             var preparedSuccessfully=false
             var target: SmartXTarget?=null
             try {
-                if(ui.form.mode=="card") target=smartXTarget()
+                target=when(ui.form.mode) {
+                    "card" -> smartXTarget(SmartXIntegration.CARD)
+                    "cash" -> smartXTarget(SmartXIntegration.CASH)
+                    else -> null
+                }
                 val prepared=withContext(Dispatchers.IO) {
                     val discounts=ui.form.discounts.filterValues {it.type!="none"}.mapValues {SaleDiscount(it.value.type,it.value.value,it.value.name)}
                     val w=verifyLoyalty(ui.work!!,discounts);mutable.update {it.copy(work=w)}
@@ -249,7 +254,7 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
         if(state.value.terminalOperation==null || pin.isBlank()) return
         runTerminal {
             val attempt=checkNotNull(SmartXCheckout(db).load())
-            SmartXHttp.authorize(attempt.target.ip,pin)
+            SmartXHttp.authorize(attempt.target.ip,attempt.target.port,pin)
             smartX.resume(saved)
         }
     }

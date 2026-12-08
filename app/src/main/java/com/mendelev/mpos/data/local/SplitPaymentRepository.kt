@@ -46,6 +46,7 @@ class SplitPaymentRepository(private val db: CatalogDatabase,private val afterWr
     suspend fun requireNone() {
         check(db.inTransaction())
         SmartXCheckout(db).requireNone()
+        SmartXRegisterStore(db).requireNone()
         if(load()!=null) throw CatalogFailure("split","Сначала завершите сохранённую раздельную оплату")
     }
     suspend fun requireProductUnlocked(id: String) {
@@ -84,6 +85,7 @@ class SplitPaymentRepository(private val db: CatalogDatabase,private val afterWr
         command
     }}
     private suspend fun validateContext(d: CheckoutDraft,allowIncomplete: Boolean): Long {
+        SmartXRegisterStore(db).requireNone()
         val shift=ShiftRepository(db).snapshot()
         if(shift.active?.id!=d.shiftId || shift.revision!=d.shiftRevision || shift.active?.actorId!=d.actorId) conflict()
         val now=System.currentTimeMillis()
