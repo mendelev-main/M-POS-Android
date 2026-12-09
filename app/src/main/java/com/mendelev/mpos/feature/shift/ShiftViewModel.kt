@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.mendelev.mpos.data.local.*
 import com.mendelev.mpos.domain.catalog.CatalogFailure
 import com.mendelev.mpos.domain.shift.*
+import com.mendelev.mpos.smartx.SmartXInfo
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import java.util.UUID
@@ -13,6 +14,8 @@ data class CashForm(val type: String,val shiftId: String,val revision: Long,val 
 data class ShiftUi(val loading: Boolean=true,val pending: Boolean=false,val fatal: Boolean=false,val snapshot: ShiftSnapshot?=null,val message: String?=null,val cashForm: CashForm?=null,val cashUnresolved: ShiftCashCommand?=null,val cashHistory: List<ShiftCashMovement> = emptyList(),val cashiers: List<com.mendelev.mpos.domain.staff.Employee> = emptyList(),val staffLoading: Boolean=true,val staffMessage: String?=null,val dashboard: ShiftDashboard?=null,val dashboardMessage: String?=null,val historyLoading: Boolean=false,val historyMessage: String?=null,val committedCashId: String?=null,val terminalPending: String?=null)
 class ShiftViewModel(private val repo: ShiftRepository,private val cash: ShiftCashAccess=repo.cashAccess()): ViewModel() {
     private val mutable=MutableStateFlow(ShiftUi());val state=mutable.asStateFlow()
+    private val closePreview=MutableStateFlow<SmartXInfo?>(null)
+    internal val terminalClosePreview=closePreview.asStateFlow()
     private val feedback=com.mendelev.mpos.core.ui.TransientMessages(viewModelScope)
     val notices=feedback.state
     private var watcher: Job?=null
@@ -117,7 +120,31 @@ class ShiftViewModel(private val repo: ShiftRepository,private val cash: ShiftCa
         }
     }
     fun open(revision: Long,previous: String?,actor: String,done: () -> Unit)=command({repo.open(it,revision,previous,actor)},done)
-    fun close(id: String,revision: Long,token: String,counted: String,actor: String,done: () -> Unit)=command({repo.close(it,id,revision,token,com.mendelev.mpos.domain.shift.ShiftRules.cash(counted),actor)},done)
+    internal fun terminalCloseEnabled() = repo.terminalCloseEnabled()
+
+    internal fun loadTerminalClose() {
+        if (state.value.pending) return
+        closePreview.value = null
+        if (!terminalCloseEnabled()) return
+        mutable.update { it.copy(pending=true, message=null) }
+        viewModelScope.launch {
+            try { closePreview.value = withContext(Dispatchers.IO) { repo.previewTerminalClose() } }
+            catch (e: CancellationException) { throw e }
+            catch (e: CatalogFailure) { mutable.update { it.copy(message=e.message) } }
+            catch (_: Exception) { mutable.update { it.copy(message="Не удалось прочитать остаток наличных F20") } }
+            finally { mutable.update { it.copy(pending=false) } }
+        }
+    }
+
+    fun close(id: String,revision: Long,token: String,counted: String,actor: String,done: () -> Unit) {
+        val approved = closePreview.value
+        if (terminalCloseEnabled() && approved == null) return
+        command({
+            val amount = ShiftRules.cash(counted)
+            closePreview.value = null
+            repo.close(it,id,revision,token,amount,actor,approved)
+        },done)
+    }
     fun refresh() {if(!state.value.pending && state.value.cashUnresolved==null && state.value.cashForm==null) {mutable.update {it.copy(loading=true,fatal=false,message=null)};watch()}}
     fun cashOpen(type: String) {
         val ui=state.value;val s=ui.snapshot ?: return;val active=s.active ?: return

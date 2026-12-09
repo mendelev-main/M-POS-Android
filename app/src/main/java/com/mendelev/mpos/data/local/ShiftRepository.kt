@@ -6,6 +6,7 @@ import com.mendelev.mpos.domain.catalog.*
 import com.mendelev.mpos.domain.shift.*
 import com.mendelev.mpos.smartx.SmartXIntegration
 import com.mendelev.mpos.smartx.SmartXTarget
+import com.mendelev.mpos.smartx.SmartXInfo
 import kotlinx.coroutines.flow.*
 import java.time.Clock
 import java.util.UUID
@@ -24,18 +25,15 @@ class ShiftRepository(private val db: CatalogDatabase,private val clock: Clock=C
         val target = checkNotNull(pendingTerminal()).target
         com.mendelev.mpos.smartx.SmartXHttp.authorize(target.ip,target.port,pin)
     }
-    internal suspend fun previewTerminal(command: RegisterCommand, cash: ShiftCashRepository): String {
+    internal suspend fun validateTerminalCommand(command: RegisterCommand, cash: ShiftCashRepository) {
         check(db.inTransaction())
         val s = snapshot()
         check(s.revision < Long.MAX_VALUE && db.catalog().result(command.id) == null)
-        return with(command) {
+        with(command) {
             when (kind) {
-                RegisterKind.OPEN -> ShiftRules.open(s,revision,shift,EmployeeRepository(db).cashier(actor),id,clock.millis(),clock.zone.id).actorName
-                RegisterKind.CLOSE -> ShiftRules.close(s,checkNotNull(shift),revision,token,amount,actor,clock.millis()).actorName
-                RegisterKind.DEPOSIT, RegisterKind.WITHDRAW -> {
-                    cash.movement(cashCommand(),s)
-                    checkNotNull(s.active).actorName
-                }
+                RegisterKind.OPEN -> ShiftRules.open(s,revision,shift,EmployeeRepository(db).cashier(actor),id,clock.millis(),clock.zone.id)
+                RegisterKind.CLOSE -> ShiftRules.close(s,checkNotNull(shift),revision,token,amount,actor,clock.millis())
+                RegisterKind.DEPOSIT, RegisterKind.WITHDRAW -> cash.movement(cashCommand(),s)
             }
         }
     }
@@ -91,11 +89,16 @@ class ShiftRepository(private val db: CatalogDatabase,private val clock: Clock=C
         val shift=ShiftRules.open(state,revision,previousId,EmployeeRepository(db).cashier(actor),UUID.randomUUID().toString(),clock.millis(),clock.zone.id)
         dao.insert(shift.entity());afterWrite?.invoke();record(command,fp,shift,state.revision,"open");shift.id
     }}
-    suspend fun close(command: String,id: String,revision: Long,token: String,counted: Long,actor: String): String {
+    internal fun terminalCloseEnabled() = terminalTarget(SmartXIntegration.CLOSE) != null
+    internal suspend fun previewTerminalClose(): SmartXInfo? =
+        terminalTarget(SmartXIntegration.CLOSE)?.let { register().previewClose(it) }
+
+    suspend fun close(command: String,id: String,revision: Long,token: String,counted: Long,actor: String, approved: SmartXInfo? = null): String {
         val target = terminalTarget(SmartXIntegration.CLOSE)
+        if (approved != null && approved.target != target) throw CatalogFailure("smartx", "Подключение F20 изменилось. Проверьте данные заново")
         if (target == null) return closeLocal(command,id,revision,token,counted,actor)
         db.withTransaction { replay(command,CatalogRules.fingerprint("shift.close.v1",id,revision,token,counted,actor)) }?.let { return it }
-        return register().start(RegisterCommand(RegisterKind.CLOSE,command,revision,id,actor,counted,token),target)
+        return register().start(RegisterCommand(RegisterKind.CLOSE,command,revision,id,actor,counted,token),target,approved)
     }
     internal suspend fun closeLocal(command: String,id: String,revision: Long,token: String,counted: Long,actor: String,
         attempt: RegisterAttempt?=null): String=InstallationGate.write {db.withTransaction {

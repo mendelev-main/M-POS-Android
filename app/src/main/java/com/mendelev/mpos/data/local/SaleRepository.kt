@@ -61,7 +61,9 @@ class SaleRepository(private val db: CatalogDatabase,private val clock: Clock=Cl
             db.workspace().put(doc.copy(revision=doc.revision+1,payload="{\"version\":1,\"discarded\":true}"))
         }
     }}
-    internal suspend fun prepareSmartX(saved: SavedCheckout,target: SmartXTarget): Pair<SmartXAttempt, JSONObject> =
+    internal suspend fun prepareSmartX(
+        saved: SavedCheckout, target: SmartXTarget, previewOnly: Boolean = false, expectedRequest: String? = null
+    ): Pair<SmartXAttempt, JSONObject> =
         InstallationGate.write { db.withTransaction {
             val smartX = SmartXCheckout(db)
             smartX.requireNone()
@@ -69,9 +71,12 @@ class SaleRepository(private val db: CatalogDatabase,private val clock: Clock=Cl
             val valid = validate(saved)
             val method = valid.payment.parts.singleOrNull()?.method ?: conflict()
             if (valid.progress != null) conflict()
-            val attempt = SmartXAttempt(UUID.randomUUID().toString(), target, valid.quote.total, method = method)
-            val payload = SmartXProtocol.sale(attempt.operationId, valid.shift.actorName, valid.work.cart, valid.quote, method, valid.payment.parts.single().given)
-            smartX.replace(null, attempt)
+            val operationId = expectedRequest?.let { JSONObject(it).getString("operationId") } ?: UUID.randomUUID().toString()
+            val attempt = SmartXAttempt(operationId, target, valid.quote.total, method = method)
+            val payload = SmartXProtocol.sale(attempt.operationId, valid.work.cart, valid.quote, method, valid.payment.parts.single().given)
+            if (expectedRequest != null && payload.toString() != expectedRequest) conflict()
+            kotlin.coroutines.coroutineContext[com.mendelev.mpos.core.access.AdminAuthorization]?.requireCurrent()
+            if (!previewOnly) smartX.replace(null, attempt)
             attempt to payload
         } }
 

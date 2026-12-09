@@ -21,35 +21,49 @@ internal enum class RegisterKind(val wire: String, val label: String, val status
 
 internal data class RegisterCommand(
     val kind: RegisterKind, val id: String, val revision: Long, val shift: String?, val actor: String,
-    val amount: Long = 0, val token: String = "", val note: String = ""
+    val amount: Long = 0, val token: String = "", val note: String = "", val currency: String = "BYN"
 ) {
     fun cashCommand() = ShiftCashCommand(id, checkNotNull(shift), revision, actor,
         if (kind == RegisterKind.DEPOSIT) "deposit" else "withdrawal", amount, note)
 
     fun json() = JSONObject().put("kind", kind.name).put("id", id).put("revision", revision)
-        .put("shift", shift).put("actor", actor).put("amount", amount).put("token", token).put("note", note)
+        .put("shift", shift).put("actor", actor).put("amount", amount).put("token", token).put("note", note).put("currency", currency)
 
     companion object {
         fun fromJson(j: JSONObject) = RegisterCommand(RegisterKind.valueOf(j.getString("kind")), j.getString("id"),
             j.getLong("revision"), j.optString("shift").takeIf { it.isNotBlank() }, j.getString("actor"),
-            j.getLong("amount"), j.getString("token"), j.getString("note"))
+            j.getLong("amount"), j.getString("token"), j.getString("note"), j.optString("currency", "BYN"))
     }
 }
 
 internal data class RegisterAttempt(
     val operation: String, val command: RegisterCommand, val target: SmartXTarget,
     val previousClose: String?, val previousOpen: String?, val confirmation: String? = null,
-    val terminalShiftNumber: Long? = null, val zReport: String? = null
+    val terminalShiftNumber: Long? = null, val zReport: String? = null,
+    val withdrawalsBeforeClose: Map<String, Long> = emptyMap(),
+    val nextWithdrawalReady: Boolean = false, val readyToClose: Boolean = false
 ) {
     fun json(): JSONObject = JSONObject().put("operation", operation).put("command", command.json())
         .put("target", target.json()).put("previousClose", previousClose).put("previousOpen", previousOpen)
         .put("confirmation", confirmation).put("terminalShiftNumber", terminalShiftNumber).put("zReport", zReport)
+        .put("withdrawalsBeforeClose", JSONObject(withdrawalsBeforeClose))
+        .put("nextWithdrawalReady", nextWithdrawalReady).put("readyToClose", readyToClose)
+
+    fun terminalWithdrawal(): RegisterAttempt {
+        val currency = withdrawalsBeforeClose.keys.min()
+        val amount = withdrawalsBeforeClose.getValue(currency)
+        return copy(command = command.copy(kind = RegisterKind.WITHDRAW, amount = amount, token = "", currency = currency),
+            withdrawalsBeforeClose = emptyMap(), nextWithdrawalReady = false)
+    }
 
     companion object {
         fun fromJson(j: JSONObject) = RegisterAttempt(j.getString("operation"), RegisterCommand.fromJson(j.getJSONObject("command")),
             SmartXTarget.fromJson(j.getJSONObject("target")), j.optString("previousClose").takeIf { it.isNotBlank() },
             j.optString("previousOpen").takeIf { it.isNotBlank() }, j.optString("confirmation").takeIf { it.isNotBlank() },
-            j.optLong("terminalShiftNumber").takeIf { it > 0 }, j.optString("zReport").takeIf { it.isNotBlank() })
+            j.optLong("terminalShiftNumber").takeIf { it > 0 }, j.optString("zReport").takeIf { it.isNotBlank() },
+            j.optJSONObject("withdrawalsBeforeClose")?.let { amounts ->
+                amounts.keys().asSequence().associateWith { amounts.getLong(it) }
+            }.orEmpty(), j.optBoolean("nextWithdrawalReady"), j.optBoolean("readyToClose"))
     }
 }
 
@@ -82,7 +96,7 @@ internal class SmartXRegisterStore(private val db: CatalogDatabase) {
 
 internal interface SmartXRegisterTerminal {
     suspend fun info(ip: String, port: Int): SmartXInfo
-    suspend fun submit(attempt: RegisterAttempt, cashier: String): SmartXResult
+    suspend fun submit(attempt: RegisterAttempt, printCheque: Boolean = true): SmartXResult
     suspend fun status(attempt: RegisterAttempt): SmartXResult
 }
 
@@ -93,13 +107,18 @@ internal object SmartXRegisterHttp : SmartXRegisterTerminal {
         ?.let { runCatching { it.movePointRight(2).longValueExact() }.getOrNull() }
     private fun confirmed(id: String) = SmartXResult.Confirmed(SmartXEvidence(id, id, null))
 
-    override suspend fun submit(attempt: RegisterAttempt, cashier: String): SmartXResult {
+    internal fun requestBody(attempt: RegisterAttempt, printCheque: Boolean = true): JSONObject {
         val c = attempt.command
-        val body = JSONObject().put("cashier", cashier).put("printCheque", true)
+        val body = JSONObject().put("cashier", SmartXProtocol.TERMINAL_CASHIER).put("printCheque", printCheque)
         if (c.kind.statusType != null) body.put("operationId", attempt.operation)
-            .put("currency", "BYN").put("sum", BigDecimal.valueOf(c.amount, 2).toPlainString())
+            .put("currency", c.currency).put("sum", BigDecimal.valueOf(c.amount, 2).toPlainString())
         else body.put("bankShiftRequired", true)
-        val (http, json) = SmartXHttp.call(attempt.target.ip, attempt.target.port, c.kind.wire, body, 45)
+        return body
+    }
+
+    override suspend fun submit(attempt: RegisterAttempt, printCheque: Boolean): SmartXResult {
+        val body = requestBody(attempt, printCheque)
+        val (http, json) = SmartXHttp.call(attempt.target.ip, attempt.target.port, attempt.command.kind.wire, body, 45)
         return response(attempt,http,json)
     }
 
@@ -120,7 +139,8 @@ internal object SmartXRegisterHttp : SmartXRegisterTerminal {
                 }
             } else null
             RegisterKind.DEPOSIT, RegisterKind.WITHDRAW -> json.text("uid")
-                ?.takeIf { type == c.kind.wire && json.amount("sum") == c.amount }?.let(::confirmed)
+                ?.takeIf { type == c.kind.wire && json.amount("sum") == c.amount &&
+                    (json.text("currency") == null || json.text("currency") == c.currency) }?.let(::confirmed)
         } ?: SmartXResult.Unknown()
     }
 
@@ -146,7 +166,7 @@ internal object SmartXRegisterHttp : SmartXRegisterTerminal {
         val header = json.optJSONObject("header")
         if (http != 200 || json.optString("operationId") != attempt.operation ||
             json.optString("operationType") != attempt.command.kind.statusType ||
-            header?.optString("currency") != "BYN" || json.amount("total") != attempt.command.amount) return SmartXResult.Unknown()
+            header?.optString("currency") != attempt.command.currency || json.amount("total") != attempt.command.amount) return SmartXResult.Unknown()
         val uid = json.text("uid")
         if (json.opt("isSucceed") == false && uid == null) return SmartXResult.Rejected(440)
         return uid?.takeIf { json.opt("isSucceed") == true && header?.text("chequeNumber") != null }
@@ -163,29 +183,103 @@ internal class SmartXRegister(
     companion object { private val mutex = Mutex() }
     private val store = SmartXRegisterStore(db)
 
-    suspend fun start(command: RegisterCommand, target: SmartXTarget): String = mutex.withLock {
+    suspend fun previewClose(target: SmartXTarget): SmartXInfo {
+        val info = terminal.info(target.ip, target.port)
+        if (info.target != target) throw CatalogFailure("smartx", "По этому адресу отвечает другое СКО")
+        if (!info.open) throw CatalogFailure("smartx", "Откройте смену в iKassa")
+        if (info.cashByCurrency.values.any { it == null })
+            throw CatalogFailure("smartx", "F20 не сообщил остаток наличных. Проверьте сумму в iKassa")
+        return info
+    }
+
+    suspend fun start(command: RegisterCommand, target: SmartXTarget, approved: SmartXInfo? = null): String = mutex.withLock {
         val info = terminal.info(target.ip, target.port)
         if (info.target != target) throw CatalogFailure("smartx", "По этому адресу отвечает другое СКО")
         if (command.kind == RegisterKind.OPEN && info.open)
             throw CatalogFailure("smartx", "В iKassa уже открыта смена. Сверьте её перед открытием новой")
         if (command.kind != RegisterKind.OPEN && !info.open)
             throw CatalogFailure("smartx", "Откройте смену в iKassa")
+        val withdrawals = if (command.kind == RegisterKind.CLOSE) {
+            if (approved != null && (approved.target != info.target || approved.openShiftNumber != info.openShiftNumber ||
+                    approved.openedAt != info.openedAt || approved.cashByCurrency != info.cashByCurrency))
+                throw CatalogFailure("smartx", "Остаток или смена F20 изменились. Проверьте данные заново")
+            info.cashByCurrency.mapValues { (_, amount) ->
+                amount ?: throw CatalogFailure("smartx", "F20 не сообщил остаток наличных. Проверьте сумму в iKassa")
+            }.filterValues { it > 0 }
+        } else emptyMap()
+        if (withdrawals.isNotEmpty() && approved == null)
+            throw CatalogFailure("smartx", "Подтвердите изъятие остатка F20 перед закрытием")
         val attempt = RegisterAttempt(UUID.randomUUID().toString(), command, target, info.closedAt, info.openedAt,
-            terminalShiftNumber=info.openShiftNumber)
-        val cashier = InstallationGate.write { db.withTransaction {
+            terminalShiftNumber=info.openShiftNumber, withdrawalsBeforeClose=withdrawals, nextWithdrawalReady=withdrawals.isNotEmpty(),
+            readyToClose=command.kind==RegisterKind.CLOSE && withdrawals.isEmpty())
+        InstallationGate.write { db.withTransaction {
             SplitPaymentRepository(db).requireNone()
-            val name = shifts.previewTerminal(command, cash)
+            shifts.validateTerminalCommand(command, cash)
             store.replace(null, attempt)
-            name
         } }
-        resolve(attempt, request { terminal.submit(attempt,cashier) })
+        if (withdrawals.isNotEmpty()) sendNextWithdrawal(attempt)
+        else if (attempt.readyToClose) closeAfterWithdrawal(attempt)
+        else resolve(attempt, request { terminal.submit(attempt) })
     }
 
     suspend fun resume(): RegisterCommand = mutex.withLock {
         val attempt = checkNotNull(store.load())
-        if (attempt.confirmation != null) complete(attempt)
-        else resolve(attempt, request { terminal.status(attempt) })
+        when {
+            attempt.confirmation != null -> complete(attempt)
+            attempt.nextWithdrawalReady -> sendNextWithdrawal(attempt)
+            attempt.withdrawalsBeforeClose.isNotEmpty() ->
+                resolveWithdrawal(attempt, request { terminal.status(attempt.terminalWithdrawal()) })
+            attempt.readyToClose -> closeAfterWithdrawal(attempt)
+            else -> resolve(attempt, request { terminal.status(attempt) })
+        }
         attempt.command
+    }
+
+    private suspend fun sendNextWithdrawal(ready: RegisterAttempt): String {
+        val info = terminal.info(ready.target.ip, ready.target.port)
+        if (info.target != ready.target) throw CatalogFailure("smartx", "По этому адресу отвечает другое СКО")
+        if (!info.open || info.openShiftNumber != ready.terminalShiftNumber || info.openedAt != ready.previousOpen)
+            throw CatalogFailure("smartx", "Смена на F20 изменилась перед изъятием. Сверьте её в iKassa")
+        val withdrawal = ready.terminalWithdrawal()
+        if (info.cashByCurrency[withdrawal.command.currency] != withdrawal.command.amount)
+            return requireNewCloseConfirmation(ready)
+        val pending = ready.copy(nextWithdrawalReady = false)
+        InstallationGate.write { db.withTransaction { store.replace(ready, pending) } }
+        return resolveWithdrawal(pending, request { terminal.submit(withdrawal, printCheque = false) })
+    }
+
+    private suspend fun resolveWithdrawal(attempt: RegisterAttempt, result: SmartXResult): String = when (result) {
+        is SmartXResult.Confirmed -> {
+            val remaining = attempt.withdrawalsBeforeClose - attempt.withdrawalsBeforeClose.keys.min()
+            val ready = attempt.copy(operation = UUID.randomUUID().toString(), withdrawalsBeforeClose = remaining,
+                nextWithdrawalReady = remaining.isNotEmpty(), readyToClose = remaining.isEmpty())
+            InstallationGate.write { db.withTransaction { store.replace(attempt, ready) } }
+            if (ready.readyToClose) closeAfterWithdrawal(ready) else sendNextWithdrawal(ready)
+        }
+        is SmartXResult.Rejected -> {
+            InstallationGate.write { db.withTransaction { store.replace(attempt, null) } }
+            throw CatalogFailure("smartx", SmartXProtocol.problem(result.code, "WITHDRAW"))
+        }
+        is SmartXResult.Unknown -> throw CatalogFailure("smartx", "Проверьте результат изъятия в iKassa. Смена ещё не закрыта")
+    }
+
+    private suspend fun closeAfterWithdrawal(ready: RegisterAttempt): String {
+        val info = terminal.info(ready.target.ip, ready.target.port)
+        if (info.target != ready.target) throw CatalogFailure("smartx", "По этому адресу отвечает другое СКО")
+        if (!info.open) return resolve(ready, request { terminal.status(ready) })
+        if (info.openShiftNumber != ready.terminalShiftNumber || info.openedAt != ready.previousOpen)
+            throw CatalogFailure("smartx", "Смена на F20 изменилась после изъятия. Сверьте её в iKassa")
+        if (info.cashByCurrency.values.any { it == null })
+            throw CatalogFailure("smartx", "F20 не подтвердил нулевой остаток после изъятия. Проверьте наличные в iKassa")
+        if (info.cashByCurrency.values.any { it != 0L }) return requireNewCloseConfirmation(ready)
+        val closing = ready.copy(readyToClose = false)
+        InstallationGate.write { db.withTransaction { store.replace(ready, closing) } }
+        return resolve(closing, request { terminal.submit(closing) })
+    }
+
+    private suspend fun requireNewCloseConfirmation(ready: RegisterAttempt): Nothing {
+        InstallationGate.write { db.withTransaction { store.replace(ready, null) } }
+        throw CatalogFailure("smartx", "Остаток наличных F20 изменился. Проверьте и подтвердите новую сумму")
     }
 
     private suspend fun request(body: suspend () -> SmartXResult): SmartXResult = try { body() }
@@ -201,7 +295,10 @@ internal class SmartXRegister(
         }
         is SmartXResult.Rejected -> {
             InstallationGate.write { db.withTransaction { store.replace(attempt,null) } }
-            throw CatalogFailure("smartx", SmartXProtocol.problem(result.code, attempt.command.kind.wire))
+            val message = if (result.code == 425 && attempt.command.kind == RegisterKind.CLOSE)
+                "F20 не закрыл смену (425). Проверьте остаток наличных в iKassa"
+            else SmartXProtocol.problem(result.code, attempt.command.kind.wire)
+            throw CatalogFailure("smartx", message)
         }
         is SmartXResult.Unknown -> throw CatalogFailure("smartx", "Результат iKassa пока неизвестен. Проверьте эту операцию на терминале")
     }

@@ -43,7 +43,16 @@ data class SmartXTarget(val ip: String, val register: String, val serial: String
 }
 
 data class SmartXInfo(val target: SmartXTarget, val open: Boolean, val internal: Boolean,
-    val openShiftNumber: Long? = null, val openedAt: String? = null, val closedAt: String? = null)
+    val openShiftNumber: Long? = null, val openedAt: String? = null, val closedAt: String? = null,
+    val cashInShift: Long? = null, val foreignCashInShift: Map<String, Long?> = emptyMap()) {
+    val cashByCurrency: Map<String, Long?> get() = mapOf("BYN" to cashInShift) + foreignCashInShift
+}
+internal data class SmartXTerminalStatus(
+    val info: SmartXInfo,
+    val details: JSONObject,
+    val report: JSONObject? = null,
+    val reportError: String? = null
+)
 data class SmartXEvidence(val uid: String, val receipt: String, val rrn: String?)
 sealed interface SmartXResult {
     data class Confirmed(val evidence: SmartXEvidence, val zReport: String? = null) : SmartXResult
@@ -52,13 +61,14 @@ sealed interface SmartXResult {
 }
 
 internal object SmartXProtocol {
+    const val TERMINAL_CASHIER = "Администратор"
     private const val MAX_MINOR = 9_999_999_999_999L
     private const val PRODUCT_CODE_BASE = 1_000_000_000_000L
     private const val DELIVERY_CODE = "1"
     private val preflightRejections = setOf(400,401,402,403,404,405,407,409,412,413,414,415,416,421,422,423,424,430,431,432,433,434,435,440,494,495)
     private fun money(minor: Long) = BigDecimal.valueOf(minor, 2).toPlainString()
 
-    fun sale(operation: String, cashier: String, cart: CurrentCart, quote: SaleQuote, method: String = "card", given: Long? = null): JSONObject {
+    fun sale(operation: String, cart: CurrentCart, quote: SaleQuote, method: String = "card", given: Long? = null): JSONObject {
         fun invalid(message: String): Nothing = throw CatalogFailure("smartx", message)
         if (quote.total !in 1..MAX_MINOR) invalid("Сумма чека вне допустимого диапазона iKassa")
         val itemList = JSONArray()
@@ -87,7 +97,7 @@ internal object SmartXProtocol {
         require(method in setOf("cash", "card"))
         if (method == "cash" && (given == null || given !in quote.total..MAX_MINOR))
             invalid("Проверьте сумму наличных для iKassa")
-        return JSONObject().put("operationId", operation).put("cashier", cashier).put("itemList", itemList)
+        return JSONObject().put("operationId", operation).put("cashier", TERMINAL_CASHIER).put("itemList", itemList)
             .put("currency", "BYN").put("cash", if (method == "cash") money(checkNotNull(given)) else "0")
             .put("cashless", if (method == "card") money(quote.total) else "0").put("certificate", "0")
             .put("payment_method", if (method == "card") "INTERNAL" else null).put("printCheque", true)
@@ -164,9 +174,26 @@ internal object SmartXProtocol {
     }
 }
 
+data class SmartXExchange(val request: String, val http: Int? = null, val response: String? = null)
+
+internal fun smartXDiagnosticResponse(response: JSONObject): String {
+    val visible = setOf("dateTime", "messageTitle", "messageDetail", "numberCheck", "registerNumberSKO",
+        "resultCode", "type", "uid", "uuid", "isPrintSuccess", "total", "change", "remain", "payments", "sum")
+    fun redact(value: Any?): Any? = when (value) {
+        is JSONObject -> JSONObject().apply {
+            value.keys().forEach { key -> put(key, if (key in visible) redact(value.get(key)) else "[скрыто]") }
+        }
+        is JSONArray -> JSONArray().apply { (0 until value.length()).forEach { put(redact(value.get(it))) } }
+        is String -> value.replace(Regex("""(?:[0-9][ -]?){12,19}"""), "[номер скрыт]")
+        else -> value
+    }
+    return (redact(response) as JSONObject).toString(2)
+}
+
 interface SmartXTerminal {
     suspend fun info(ip: String, port: Int): SmartXInfo
-    suspend fun sale(target: SmartXTarget, payload: JSONObject, amount: Long, method: String, given: Long?): SmartXResult
+    suspend fun sale(target: SmartXTarget, payload: JSONObject, amount: Long, method: String, given: Long?,
+        observe: ((SmartXExchange) -> Unit)? = null): SmartXResult
     suspend fun status(target: SmartXTarget, operation: String, amount: Long, method: String, given: Long?): SmartXResult
 }
 
@@ -205,9 +232,9 @@ object SmartXHttp : SmartXTerminal {
         }
     }
 
-    override suspend fun info(ip: String, port: Int): SmartXInfo {
+    private suspend fun infoResponse(ip: String, port: Int, authorizeIfNeeded: Boolean): JSONObject {
         var (http, json) = call(ip, port, "OTHER_INFO", JSONObject(), 8)
-        if (json.optInt("resultCode", http) == 401) {
+        if (authorizeIfNeeded && json.optInt("resultCode", http) == 401) {
             authorize(ip, port, null)
             val retried = call(ip, port, "OTHER_INFO", JSONObject(), 8)
             http = retried.first
@@ -216,16 +243,65 @@ object SmartXHttp : SmartXTerminal {
         val code = json.optInt("resultCode", http)
         if (http != 200 || code != 200 || json.optString("type") != "OTHER_INFO")
             throw CatalogFailure("smartx", SmartXProtocol.problem(code, "OTHER_INFO"))
+        return json
+    }
+
+    override suspend fun info(ip: String, port: Int): SmartXInfo =
+        parseInfo(ip, port, infoResponse(ip, port, authorizeIfNeeded = true))
+
+    private fun parseInfo(ip: String, port: Int, json: JSONObject): SmartXInfo {
         val methods = json.getJSONArray("list_payment_method")
         return SmartXInfo(SmartXTarget(ip, json.getString("registerNumberSKO"), json.getString("serialNumberSKO"), port),
             json.getBoolean("shift_status"), (0 until methods.length()).any { methods.getString(it) == "INTERNAL" },
             json.optLong("number_shift").takeIf { it > 0 },
             json.optString("date_open_shift").takeIf { it.isNotBlank() && it != "null" },
-            json.optString("date_last_close_shift").takeIf { it.isNotBlank() && it != "null" })
+            json.optString("date_last_close_shift").takeIf { it.isNotBlank() && it != "null" },
+            json.cashBalance("cash_in_shift"),
+            listOf("USD", "EUR", "RUB").filterNot { json.isNull("${it.lowercase()}_cash_in_shift") }
+                .associateWith { json.cashBalance("${it.lowercase()}_cash_in_shift") })
     }
 
-    override suspend fun sale(target: SmartXTarget, payload: JSONObject, amount: Long, method: String, given: Long?): SmartXResult {
+    internal suspend fun terminalStatus(target: SmartXTarget): SmartXTerminalStatus {
+        val details = infoResponse(target.ip, target.port, authorizeIfNeeded = false)
+        val info = parseInfo(target.ip, target.port, details)
+        if (info.target != target) throw CatalogFailure("smartx", "По этому адресу отвечает другое СКО")
+        if (!info.open) return SmartXTerminalStatus(info, details)
+        return try {
+            val (http, report) = call(target.ip, target.port, "X_REPORT", JSONObject().put("printCheque", false), 8)
+            val code = report.optInt("resultCode", http)
+            if (http != 200 || code != 200 || report.optString("type") != "X_REPORT")
+                throw CatalogFailure("smartx", SmartXProtocol.problem(code, "X_REPORT"))
+            val reportOpenedAt = report.optString("dateOpenShift")
+            val matchesShift = info.openedAt?.let { openedAt ->
+                openedAt == reportOpenedAt || runCatching {
+                    java.time.OffsetDateTime.parse(openedAt).isEqual(java.time.OffsetDateTime.parse(reportOpenedAt))
+                }.getOrDefault(false)
+            } ?: true
+            if (report.optString("registerNumberSKO") != target.register || !matchesShift)
+                throw CatalogFailure("smartx", "Смена на F20 изменилась. Обновите данные терминала")
+            SmartXTerminalStatus(info, details, report)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: CatalogFailure) {
+            SmartXTerminalStatus(info, details, reportError = e.message)
+        } catch (_: Exception) {
+            SmartXTerminalStatus(info, details, reportError = "Не удалось получить X-отчёт от F20")
+        }
+    }
+
+    private fun JSONObject.cashBalance(key: String): Long? = optString(key).toBigDecimalOrNull()
+        ?.let { runCatching { it.movePointRight(2).longValueExact() }.getOrNull() }
+        ?.takeIf { it in 0..9_999_999_999_999L }
+
+    override suspend fun sale(target: SmartXTarget, payload: JSONObject, amount: Long, method: String, given: Long?,
+        observe: ((SmartXExchange) -> Unit)?): SmartXResult {
+        val trace = observe?.let { SmartXExchange(payload.toString(2)) }
+        if (trace != null) observe?.invoke(trace)
         val (http, json) = call(target.ip, target.port, "SALE", payload, 100)
+        if (trace != null) {
+            val response = runCatching { smartXDiagnosticResponse(json) }.getOrNull()
+            observe?.invoke(trace.copy(http = http, response = response))
+        }
         return SmartXProtocol.saleResult(http, json, target.register, amount, method, given)
     }
 

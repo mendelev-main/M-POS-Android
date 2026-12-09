@@ -19,10 +19,12 @@ import com.mendelev.mpos.domain.shift.ShiftRules
 @Composable fun ShiftScreen(model: ShiftViewModel,onCatalog: ()->Unit,onWorkspace: ()->Unit,onSettings: ()->Unit) {
     val ui by model.state.collectAsStateWithLifecycle();val s=ui.snapshot
     val notice by model.notices.collectAsStateWithLifecycle()
+    val terminalClosePreview by model.terminalClosePreview.collectAsStateWithLifecycle()
     val printerContext=androidx.compose.ui.platform.LocalContext.current
     val printer=remember {com.mendelev.mpos.print.PrintRuntime.get(printerContext)}
     val printStatus by printer.status.collectAsStateWithLifecycle()
     var printReport by rememberSaveable {mutableStateOf<String?>(null)}
+    var showTerminal by rememberSaveable {mutableStateOf(false)}
     LaunchedEffect(ui.committedCashId) {ui.committedCashId?.let {printer.drawer("cash:$it",automatic=true)}}
     val admin by Administration.session.state.collectAsStateWithLifecycle()
     LaunchedEffect(model) {model.loadCashiers()}
@@ -32,6 +34,9 @@ import com.mendelev.mpos.domain.shift.ShiftRules
     var revision by rememberSaveable {mutableStateOf(0L)};var previous by rememberSaveable {mutableStateOf<String?>(null)}
     var actor by rememberSaveable {mutableStateOf("")};var token by rememberSaveable {mutableStateOf("")}
     var expected by rememberSaveable {mutableStateOf(0L)};var counted by rememberSaveable {mutableStateOf("")}
+    LaunchedEffect(dialog) {
+        if (dialog == "close" && ui.terminalPending == null) model.loadTerminalClose()
+    }
     fun open() {if(s!=null) {revision=s.revision;previous=s.last?.id;actor=ui.cashiers.singleOrNull()?.id ?: "";expected=s.carry;dialog="open";model.dismiss()}}
     fun close() {if(s?.active!=null) {revision=s.revision;previous=s.active!!.id;actor=s.active!!.actorId;token=ShiftRules.token(s);expected=s.currentCash;counted=java.math.BigDecimal.valueOf(expected,2).toPlainString();printer.drawer("shift-count:${java.util.UUID.randomUUID()}",automatic=true);dialog="close";model.dismiss()}}
     fun shiftCommitted(id: String,closed: Boolean) {
@@ -39,7 +44,7 @@ import com.mendelev.mpos.domain.shift.ShiftRules
         printer.shiftCommitted(id,closed)
         com.mendelev.mpos.telegram.TelegramRuntime.get(printerContext).shiftCommitted(id,closed)
     }
-    val navigationEnabled=!ui.pending && dialog==null && report==null && planned==null && ui.cashForm==null && ui.cashUnresolved==null && ui.terminalPending==null
+    val navigationEnabled=!ui.pending && !showTerminal && dialog==null && report==null && planned==null && ui.cashForm==null && ui.cashUnresolved==null && ui.terminalPending==null
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         MposAppBar("M-POS · Смена",navigationEnabled=navigationEnabled) {
@@ -57,7 +62,7 @@ import com.mendelev.mpos.domain.shift.ShiftRules
                 if(data!=null) ShiftOverview(data,!ui.pending && ui.cashForm==null && ui.cashUnresolved==null && ui.terminalPending==null,
                     !ui.staffLoading && ui.staffMessage==null && ui.cashiers.isNotEmpty(),admin.active,::open,::close,
                     {model.cashOpen("deposit")},{model.cashOpen("withdrawal")},{printer.clearStatus();printer.drawer();planned="Кассовый ящик"},{report=it},
-                    historyLoading=ui.historyLoading,historyMessage=ui.historyMessage,onMore=model::loadMoreHistory)
+                    onTerminal={showTerminal=true},historyLoading=ui.historyLoading,historyMessage=ui.historyMessage,onMore=model::loadMoreHistory)
                 else if(ui.dashboardMessage==null) Text("Загрузка итогов смены…")
                 if(s.active==null) {
                     ui.staffMessage?.let {MposNotice(it,true);MposButton("Повторить чтение сотрудников",model::loadCashiers)}
@@ -69,6 +74,7 @@ import com.mendelev.mpos.domain.shift.ShiftRules
             }
         }
     }
+    if(showTerminal) ShiftTerminalDialog(com.mendelev.mpos.smartx.SmartXSettings(printerContext).read()?.target) { showTerminal=false }
     MposTopNotice(notice)
     }
     val cashForm=ui.cashForm
@@ -82,6 +88,9 @@ import com.mendelev.mpos.domain.shift.ShiftRules
             else MposWebActions(model::cashClose,if(cashForm.type=="deposit") "Внести" else "Изъять",model::cashSave,!ui.pending,saveEnabled=!ui.fatal,tag="shiftCashSave")
         }
     }
+    val terminalClose = dialog=="close" && model.terminalCloseEnabled()
+    val balance = terminalClosePreview?.cashByCurrency
+    val withdrawal = terminalClose && balance?.values?.any { (it ?: 0) > 0 } == true
     if(dialog!=null && ui.terminalPending==null) MposWebModal(if(dialog=="open") "Открыть смену" else "Закрыть смену",{dialog=null;model.dismiss()},!ui.pending) {
         if(dialog=="open") {
             MposWebSelect("Сотрудник",actor,listOf("" to "Выберите сотрудника")+ui.cashiers.map {it.id to it.name},{actor=it},!ui.pending,"shiftEmployeeSelection")
@@ -93,12 +102,32 @@ import com.mendelev.mpos.domain.shift.ShiftRules
             MposWebLabel("Ожидается в кассе (наличные)")
             Text(ShiftRules.money(expected),Modifier.padding(bottom=14.dp),fontSize=20.sp,lineHeight=27.sp,fontWeight=FontWeight.ExtraBold)
             MposWebField(counted,{counted=it},"Фактически пересчитано","shiftCounted",!ui.pending,true)
+            if (terminalClose) {
+                MposWebLabel("Наличные в терминале F20")
+                if (balance == null) {
+                    if (ui.pending) Text("Запрашиваем остаток…")
+                    else MposButton("Проверить остаток",model::loadTerminalClose,style=ActionStyle.Outline)
+                } else {
+                    balance.forEach { (currency, amount) ->
+                        amount?.let { Text("${java.math.BigDecimal.valueOf(it,2).toPlainString().replace('.', ',')} $currency") }
+                    }
+                    if (withdrawal) Text("Перед закрытием смены нужно изъять весь остаток F20.")
+                }
+            }
         }
         ui.message?.let {MposNotice(it,true)}
-        MposWebActions({dialog=null;model.dismiss()},if(dialog=="open") "Открыть" else "Закрыть смену",{
+        MposWebActions({dialog=null;model.dismiss()},when {
+            dialog=="open" -> "Открыть"
+            withdrawal -> "Изъять всё и закрыть смену"
+            else -> "Закрыть смену"
+        },{
             if(dialog=="open") model.open(revision,previous,actor) {model.state.value.snapshot?.last?.id?.let {shiftCommitted(it,false)}}
             else model.close(previous!!,revision,token,counted,actor) {previous?.let {shiftCommitted(it,true)}}
-        },!ui.pending,saveEnabled=dialog!="open" || ui.cashiers.any {it.id==actor},tag="shiftConfirm")
+        },!ui.pending,saveEnabled=when {
+            dialog=="open" -> ui.cashiers.any {it.id==actor}
+            terminalClose -> balance!=null
+            else -> true
+        },tag="shiftConfirm")
     }
     ui.terminalPending?.let { operation ->
         var showPin by remember { mutableStateOf(false) }

@@ -7,6 +7,8 @@ import com.mendelev.mpos.smartx.SmartXProtocol
 import com.mendelev.mpos.smartx.SmartXResult
 import com.mendelev.mpos.smartx.SmartXTarget
 import com.mendelev.mpos.smartx.SmartXTerminal
+import com.mendelev.mpos.smartx.SmartXExchange
+import com.mendelev.mpos.core.access.AdminAuthorization
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -21,13 +23,17 @@ internal class SmartXPayments(
     private val attempts = SmartXCheckout(db)
 
     /** Only this entry point can send SALE. It never sends an already-persisted attempt again. */
-    suspend fun start(saved: SavedCheckout, target: SmartXTarget): String = operations.withLock {
+    suspend fun start(
+        saved: SavedCheckout, target: SmartXTarget, expectedRequest: String? = null,
+        permit: AdminAuthorization? = null, observe: ((SmartXExchange) -> Unit)? = null
+    ): String = operations.withLock {
         val info = terminal.info(target.ip, target.port)
         if (info.target != target) throw CatalogFailure("smartx", "По этому адресу отвечает другое СКО")
         if (!info.open) throw CatalogFailure("smartx", "Откройте смену в iKassa")
         if (saved.draft.parts.singleOrNull()?.method == "card" && !info.internal) throw CatalogFailure("smartx", "На терминале недоступна встроенная оплата картой")
-        val (attempt, payload) = sales.prepareSmartX(saved, target)
-        val result = request { terminal.sale(target, payload, attempt.amount, attempt.method, saved.draft.parts.single().given) }
+        val (attempt, payload) = if (expectedRequest == null) sales.prepareSmartX(saved, target)
+        else checkNotNull(permit).write { sales.prepareSmartX(saved, target, expectedRequest = expectedRequest) }
+        val result = request { terminal.sale(target, payload, attempt.amount, attempt.method, saved.draft.parts.single().given, observe) }
         resolve(saved, attempt, result)
     }
 

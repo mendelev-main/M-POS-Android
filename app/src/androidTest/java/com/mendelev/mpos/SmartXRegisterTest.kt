@@ -18,19 +18,23 @@ class SmartXRegisterTest {
     private class Terminal : SmartXRegisterTerminal {
         val target = SmartXTarget("192.168.10.8","123","serial",37123)
         val sent = mutableListOf<RegisterKind>()
+        val printRequests = mutableListOf<Boolean>()
         var queries = 0
         var opened = false
+        var terminalCash: Long? = 0
+        var foreignCash: Map<String, Long?> = emptyMap()
         var onSend: suspend (RegisterAttempt)->SmartXResult = { confirm(it) }
 
         override suspend fun info(ip: String, port: Int): SmartXInfo {
             assertEquals(target.ip,ip)
             assertEquals(target.port,port)
-            return SmartXInfo(target,opened,true)
+            return SmartXInfo(target, opened, true, cashInShift = terminalCash, foreignCashInShift = foreignCash)
         }
 
-        override suspend fun submit(attempt: RegisterAttempt,cashier: String): SmartXResult {
-            assertTrue(cashier.isNotBlank())
+        override suspend fun submit(attempt: RegisterAttempt, printCheque: Boolean): SmartXResult {
+            assertEquals("Администратор",SmartXRegisterHttp.requestBody(attempt, printCheque).getString("cashier"))
             sent += attempt.command.kind
+            printRequests += printCheque
             return onSend(attempt)
         }
 
@@ -44,6 +48,113 @@ class SmartXRegisterTest {
 
     private suspend fun rejects(block: suspend ()->Unit) {
         try { block(); fail("Expected refusal") } catch (_: CatalogFailure) {}
+    }
+
+    @Test fun closeWithdrawsTerminalBalanceWithoutPostingALocalCashMovement(): Unit = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        try {
+            val shifts = ShiftRepository(db)
+            shifts.initializeCashierFixture()
+            val initial = shifts.snapshot()
+            val shift = shifts.open("open", initial.revision, null, initial.ownerId)
+            val active = shifts.snapshot()
+            val cash = ShiftCashRepository(db)
+            val terminal = Terminal().apply { opened = true; terminalCash = 12302; foreignCash = mapOf("EUR" to 250L) }
+            val close = RegisterCommand(RegisterKind.CLOSE, "close", active.revision, shift, active.ownerId,
+                690, ShiftRules.token(active))
+            terminal.onSend = { attempt ->
+                val body = SmartXRegisterHttp.requestBody(attempt)
+                assertEquals("Администратор", body.getString("cashier"))
+                if (attempt.command.kind == RegisterKind.WITHDRAW) {
+                    if (body.getString("currency") == "BYN") {
+                        assertEquals("123.02", body.getString("sum"))
+                        terminal.terminalCash = 0
+                    } else {
+                        assertEquals("EUR", body.getString("currency"))
+                        assertEquals("2.50", body.getString("sum"))
+                        terminal.foreignCash = emptyMap()
+                    }
+                } else {
+                    assertEquals(RegisterKind.CLOSE, attempt.command.kind)
+                    assertFalse(body.has("sum"))
+                    assertTrue(body.getBoolean("printCheque"))
+                }
+                terminal.confirm(attempt)
+            }
+            val register = SmartXRegister(db, shifts, cash, terminal)
+            rejects { register.start(close, terminal.target) }
+            val preview = register.previewClose(terminal.target)
+            assertEquals(mapOf("BYN" to 12302L, "EUR" to 250L), preview.cashByCurrency)
+            assertTrue(terminal.sent.isEmpty())
+            terminal.terminalCash = 12400
+            rejects { register.start(close, terminal.target, preview) }
+            assertTrue(terminal.sent.isEmpty())
+            terminal.terminalCash = 12302
+            register.start(close, terminal.target, preview)
+            assertEquals(listOf(RegisterKind.WITHDRAW, RegisterKind.WITHDRAW, RegisterKind.CLOSE), terminal.sent)
+            assertEquals(listOf(false, false, true), terminal.printRequests)
+            assertEquals(690L, shifts.snapshot().last?.countedCash)
+            assertTrue(cash.history(shift).isEmpty())
+        } finally { db.close() }
+    }
+
+    @Test fun closeRecoversTheWithdrawalWithoutSendingItTwice(): Unit = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        try {
+            val shifts = ShiftRepository(db)
+            shifts.initializeCashierFixture()
+            val initial = shifts.snapshot()
+            val shift = shifts.open("open", initial.revision, null, initial.ownerId)
+            val active = shifts.snapshot()
+            val cash = ShiftCashRepository(db)
+            val terminal = Terminal().apply { opened = true }
+            val close = RegisterCommand(RegisterKind.CLOSE, "close", active.revision, shift, active.ownerId,
+                0, ShiftRules.token(active))
+            val register = SmartXRegister(db, shifts, cash, terminal)
+            terminal.terminalCash = null
+            rejects { register.start(close, terminal.target) }
+            assertTrue(terminal.sent.isEmpty())
+            terminal.terminalCash = 5000
+            terminal.onSend = { throw java.net.SocketTimeoutException() }
+            rejects { register.start(close, terminal.target, register.previewClose(terminal.target)) }
+            assertEquals(mapOf("BYN" to 5000L), SmartXRegisterStore(db).load()?.withdrawalsBeforeClose)
+            assertNotNull(shifts.snapshot().active)
+
+            val restored = SmartXRegister(db, shifts, cash, terminal)
+            terminal.terminalCash = null
+            rejects { restored.resume() }
+            assertTrue(SmartXRegisterStore(db).load()!!.readyToClose)
+            terminal.terminalCash = 0
+            terminal.onSend = { terminal.confirm(it) }
+            assertEquals(close, restored.resume())
+            assertEquals(listOf(RegisterKind.WITHDRAW, RegisterKind.CLOSE), terminal.sent)
+            assertEquals(1, terminal.queries)
+            assertNull(shifts.snapshot().active)
+            assertTrue(cash.history(shift).isEmpty())
+        } finally { db.close() }
+    }
+
+    @Test fun nonzeroBalanceAfterWithdrawalNeverSendsCloseShift(): Unit = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        try {
+            val shifts = ShiftRepository(db)
+            shifts.initializeCashierFixture()
+            val initial = shifts.snapshot()
+            val shift = shifts.open("open", initial.revision, null, initial.ownerId)
+            val active = shifts.snapshot()
+            val terminal = Terminal().apply { opened = true; terminalCash = 300 }
+            terminal.onSend = { attempt ->
+                terminal.terminalCash = 100
+                terminal.confirm(attempt)
+            }
+            val register = SmartXRegister(db, shifts, ShiftCashRepository(db), terminal)
+            val close = RegisterCommand(RegisterKind.CLOSE, "close", active.revision, shift, active.ownerId,
+                0, ShiftRules.token(active))
+            rejects { register.start(close, terminal.target, register.previewClose(terminal.target)) }
+            assertEquals(listOf(RegisterKind.WITHDRAW), terminal.sent)
+            assertNotNull(shifts.snapshot().active)
+            assertNull(SmartXRegisterStore(db).load())
+        } finally { db.close() }
     }
 
     @Test fun shiftAndBothCashMovementsAreOnlyPostedAfterTerminalConfirmation(): Unit = runBlocking {
@@ -64,6 +175,7 @@ class SmartXRegisterTest {
             terminal.opened = true
             val opened = shifts.snapshot()
             assertEquals(shift,opened.active?.id)
+            assertEquals(initial.ownerId,opened.active?.actorId)
             terminal.onSend = { attempt ->
                 assertEquals(attempt.command.revision,shifts.snapshot().revision)
                 terminal.confirm(attempt)

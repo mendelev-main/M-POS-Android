@@ -25,6 +25,18 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 private fun money(value: Long)=ShiftRules.money(value)
+@Composable private fun TerminalJsonBody(sections: List<Pair<String, String>>) {
+    Column(Modifier.fillMaxWidth().heightIn(max=340.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        sections.forEach { (title, json) ->
+            Text(title, style=MaterialTheme.typography.titleSmall)
+            Surface(shape=MaterialTheme.shapes.medium, color=MaterialTheme.colorScheme.surfaceVariant) {
+                Text(json, Modifier.fillMaxWidth().padding(12.dp), style=MaterialTheme.typography.bodySmall,
+                    fontFamily=androidx.compose.ui.text.font.FontFamily.Monospace)
+            }
+        }
+    }
+}
 private fun date(value: Long)=DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm").withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(value))
 private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.terminalOperation!=null || refund.pending || refund.unresolved!=null || ui.unresolved!=null || ui.splitUncertain || (ui.split?.paid?.isNotEmpty()==true && ui.completed==null)
 
@@ -45,6 +57,11 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
 @Composable private fun SaleScreenContent(model: SaleViewModel,history: Boolean,onBack: ()->Unit,onHistory: ()->Unit,onShift: ()->Unit,refundModel: RefundViewModel) {
     val presets by com.mendelev.mpos.feature.settings.settingsCatalogModel().state.collectAsStateWithLifecycle()
     val ui by model.state.collectAsStateWithLifecycle()
+    val admin by com.mendelev.mpos.core.access.Administration.session.state.collectAsStateWithLifecycle()
+    val terminalPreview by model.terminalPreview.collectAsStateWithLifecycle()
+    val diagnostic by model.terminalDiagnostic.collectAsStateWithLifecycle()
+    val exchange = diagnostic?.takeIf { admin.active && it.generation == admin.generation }?.exchange
+    var showJson by remember(admin.generation, history) { mutableStateOf(false) }
     val printerContext=androidx.compose.ui.platform.LocalContext.current
     val printer=remember {com.mendelev.mpos.print.PrintRuntime.get(printerContext)}
     var entryReady by remember(model,history) {mutableStateOf(false)}
@@ -93,7 +110,8 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
                 ui.shift?.active!=null && !refund.blocked && ui.split?.paid.isNullOrEmpty(),
                 {id->picked=id;model.select(id)},
                 {ui.selected?.takeIf {it.first.id==chosen}?.let {refundModel.prepare(it.first.id,ui.shift!!.active!!.actorId)}},
-                {printNotice=true},ui.message,web=ui.webHistory,more=ui.historyMore,loadingMore=ui.historyLoading,onMore=model::moreHistory,onChangePayment=model::editReceiptPayment,initialLoading=ui.loading || !entryReady,discounted=ui.receiptDiscounts)
+                {printNotice=true},ui.message,web=ui.webHistory,more=ui.historyMore,loadingMore=ui.historyLoading,onMore=model::moreHistory,onChangePayment=model::editReceiptPayment,initialLoading=ui.loading || !entryReady,discounted=ui.receiptDiscounts,
+                terminalPaid=ui.terminalPaidReceipts)
             if(printNotice) ui.selected?.let {com.mendelev.mpos.print.ReceiptPrintMenu(it) {printNotice=false}}
         } else if(ui.split!=null) {
             SplitPaymentPage(ui,model)
@@ -104,6 +122,10 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
                 {model.equal(2);model.startSplit()},
                 {method->model.edit {it.copy(mode=method,given=it.given.ifBlank {"0"}.trimEnd(',','.'))};model.prepare(autoCommit=method=="cash")},
                 {options=true},notice={
+                    if(admin.active && exchange != null)
+                        MposButton("Посмотреть JSON",{showJson=true},style=ActionStyle.Outline)
+                    if(admin.active && model.terminalEnabled() && work.cart.lines.isNotEmpty() && ui.shift?.active!=null)
+                        MposButton("Посмотреть JSON карты",{model.inspectTerminal(admin.generation)},enabled=enabled,style=ActionStyle.Outline)
                     if(ui.loyaltyBlocked) MposButton(if(work.cart.loyalty?.selected.isNullOrEmpty()) "Продолжить без лояльности" else "Продолжить без подарка",model::continueWithoutGift,enabled=enabled,style=ActionStyle.Secondary,modifier=Modifier.testTag("payWithoutLoyaltyGift"))
                     if(work.cart.lines.isEmpty()) Text("Заказ пуст. Добавьте товары в рабочей зоне",Modifier.testTag("checkoutEmpty"))
                     if(ui.shift?.active==null) {MposNotice("Откройте смену перед оплатой",true);MposButton("Перейти к смене",onShift,enabled=enabled,style=ActionStyle.Secondary)}
@@ -177,13 +199,13 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
     var printing by remember {mutableStateOf(false)}
     var showTerminalPin by remember { mutableStateOf(false) }
     var terminalPin by remember { mutableStateOf("") }
-    val admin by com.mendelev.mpos.core.access.Administration.session.state.collectAsStateWithLifecycle()
     var confirmNoCharge by remember(ui.terminalOperation,admin.generation) { mutableStateOf(false) }
     if(!history && (ui.terminalOperation!=null || ui.terminalBusy)) MposDialog("Оплата через iKassa",onBack,closable=!ui.pending,maxWidth=560.dp) {
         (ui.terminalAmount ?: ui.quote?.total)?.let { Text(money(it),style=MaterialTheme.typography.headlineSmall) }
         Text("Завершите операцию на терминале и проверьте результат.")
         ui.terminalOperation?.let { Text("Операция $it",style=MaterialTheme.typography.bodySmall) }
         ui.message?.let { MposNotice(it,true) }
+        if(exchange!=null) MposButton("Посмотреть JSON",{showJson=true},style=ActionStyle.Outline)
         ui.terminalSaleFailure?.let {
             Text("Ответ iKassa на оплату",style=MaterialTheme.typography.labelLarge)
             Text(it,Modifier.heightIn(max=96.dp).verticalScroll(rememberScrollState()),style=MaterialTheme.typography.bodySmall)
@@ -217,6 +239,7 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
         if(paid!=null) {
             Column(Modifier.heightIn(max=480.dp).verticalScroll(rememberScrollState()).testTag("saleSuccess")) {ReceiptBody(paid)}
             ui.message?.let {MposNotice(it,true)}
+            if(exchange!=null) MposButton("Посмотреть JSON",{showJson=true},style=ActionStyle.Outline)
             Row(Modifier.fillMaxWidth().padding(top=16.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                 MposPosControl("Печать",{printing=true},Modifier.weight(1f).testTag("receiptPrint"),!ui.pending,PosControl.Secondary,height=48.dp,radius=16.dp)
                 MposPosControl("Готово",{model.finish(onBack)},Modifier.weight(1f).testTag("saleDone"),!ui.pending,PosControl.Cash,height=48.dp,radius=16.dp)
@@ -230,6 +253,16 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
                 MposPosControl("Оплата прошла",model::commit,Modifier.weight(1f).testTag("saleConfirm"),!ui.pending,PosControl.Card,height=52.dp,radius=16.dp)
             }
         }
+    }
+    val review = terminalPreview?.takeIf { admin.active && it.permit.generation == admin.generation }
+    if(!history && review!=null) MposDialog("JSON запроса SALE",model::dismissTerminalPreview,maxWidth=760.dp) {
+        TerminalJsonBody(listOf("Запрос перед отправкой" to org.json.JSONObject(review.json).toString(2)))
+        MposButton("Отправить на терминал",model::sendTerminalPreview,Modifier.fillMaxWidth(),enabled=!ui.pending)
+    }
+    if(!history && showJson && exchange!=null) MposDialog("JSON оплаты iKassa",{showJson=false},maxWidth=760.dp) {
+        TerminalJsonBody(listOf("Отправленный запрос SALE" to exchange.request,
+            ("Ответ F20"+(exchange.http?.let {" · HTTP $it"} ?: "")) to
+                (exchange.response ?: if(ui.terminalBusy) "Ожидаем ответ…" else "JSON-ответ не получен")))
     }
     if(printing && paid!=null) com.mendelev.mpos.print.ReceiptPrintWindow(paid) {printing=false}
     if(ui.preview!=null && !history && ui.form.mode!="card" && !ui.autoCommitting) MposDialog("Подтверждение оплаты",model::dismissPreview,!ui.pending,wide=true) {

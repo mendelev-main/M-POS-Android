@@ -34,6 +34,7 @@ class SaleRepositoryTest {
         var charges = 0
         var checks = 0
         var operation: String? = null
+        var salePayload: String? = null
         var statusResponse: SmartXResult? = null
         var statusFailure: Exception? = null
         var saleResponse: suspend () -> SmartXResult = { SmartXResult.Confirmed(evidence) }
@@ -42,10 +43,13 @@ class SaleRepositoryTest {
             assertEquals(target.port,port)
             return SmartXInfo(target,true,true)
         }
-        override suspend fun sale(target: SmartXTarget,payload: JSONObject,amount: Long,method: String,given: Long?): SmartXResult {
+        override suspend fun sale(target: SmartXTarget,payload: JSONObject,amount: Long,method: String,given: Long?,
+            observe: ((SmartXExchange) -> Unit)?): SmartXResult {
             assertEquals(this.target,target)
             charges++
             operation = payload.getString("operationId")
+            salePayload = payload.toString()
+            assertEquals("Администратор", payload.getString("cashier"))
             assertEquals(200L,amount)
             if(method=="card") {
                 assertEquals("2.00",payload.getString("cashless"))
@@ -274,8 +278,8 @@ class SaleRepositoryTest {
                 "delivery",
                 DeliveryCharge("delivery", "Доставка", 300, 1)
             )
-            val card = SmartXProtocol.sale("card-attempt", "Кассир", cart, quote)
-            val cash = SmartXProtocol.sale("cash-attempt", "Кассир", cart, quote, "cash", 1000)
+            val card = SmartXProtocol.sale("card-attempt", cart, quote)
+            val cash = SmartXProtocol.sale("cash-attempt", cart, quote, "cash", 1000)
             val items = card.getJSONArray("itemList")
             val cashItems = cash.getJSONArray("itemList")
             assertEquals(3, items.length())
@@ -320,6 +324,36 @@ class SaleRepositoryTest {
             assertEquals(2, terminal.charges)
             assertEquals(0, terminal.checks)
         } finally { db.close() }
+    }
+
+    @Test fun smartXPreviewNeverCreatesAnAttemptAndApprovedJsonMatchesTheSale(): Unit=runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        try {
+            val saved = seed(db, PaymentInput("card", 200))
+            val terminal = Terminal()
+            val repo = SaleRepository(db)
+            val preview = repo.prepareSmartX(saved, terminal.target, previewOnly = true).second
+            assertNull(SmartXCheckout(db).load())
+            assertEquals(0, terminal.charges)
+            reject { repo.prepareSmartX(saved, terminal.target,
+                expectedRequest = JSONObject(preview.toString()).put("cashless", "0.01").toString()) }
+            assertNull(SmartXCheckout(db).load())
+            val admin = com.mendelev.mpos.core.access.Administration.session
+            val permit = com.mendelev.mpos.core.access.AdminAuthorization(admin, admin.state.value.generation)
+            SmartXPayments(db, terminal).start(saved, terminal.target, preview.toString(), permit)
+            assertEquals(preview.toString(), terminal.salePayload)
+            assertEquals(1, terminal.charges)
+        } finally { db.close() }
+    }
+
+    @Test fun smartXDiagnosticMasksPaymentSecretsAndKeepsTheResponseStatus() {
+        val response = JSONObject("""{"type":"SALE","resultCode":399,"messageDetail":"Ошибка 4111 1111 1111 1111","token":"secret","payments":[{"type":"Cashless","sum":"1.00","pan":"4111111111111111"}]}""")
+        val view = JSONObject(smartXDiagnosticResponse(response))
+        assertEquals(399, view.getInt("resultCode"))
+        assertEquals("Ошибка [номер скрыт]", view.getString("messageDetail"))
+        assertEquals("[скрыто]", view.getString("token"))
+        assertEquals("1.00", view.getJSONArray("payments").getJSONObject(0).getString("sum"))
+        assertEquals("[скрыто]", view.getJSONArray("payments").getJSONObject(0).getString("pan"))
     }
 
     @Test fun smartXResponseRequiresMatchingAmountMethodAndFiscalDocument() {

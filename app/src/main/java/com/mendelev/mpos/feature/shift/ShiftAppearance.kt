@@ -32,18 +32,22 @@ internal fun shiftDate(value: Long,zone: String)=DateTimeFormatter.ofPattern("dd
     Surface(modifier.fillMaxWidth(),shape=RoundedCornerShape(20.dp),border=BorderStroke(1.dp,MaterialTheme.colorScheme.outline),color=MaterialTheme.colorScheme.surface) {Column(Modifier.padding(18.dp),content=content)}
 }
 @OptIn(ExperimentalLayoutApi::class)
-@Composable internal fun ShiftOverview(data: ShiftDashboard,enabled: Boolean,openEnabled: Boolean,admin: Boolean,onOpen: ()->Unit,onClose: ()->Unit,onDeposit: ()->Unit,onWithdraw: ()->Unit,onDrawer: ()->Unit,onReport: (String)->Unit,historyLoading: Boolean=false,historyMessage: String?=null,onMore: ()->Unit={}) {
+@Composable internal fun ShiftOverview(data: ShiftDashboard,enabled: Boolean,openEnabled: Boolean,admin: Boolean,onOpen: ()->Unit,onClose: ()->Unit,onDeposit: ()->Unit,onWithdraw: ()->Unit,onDrawer: ()->Unit,onReport: (String)->Unit,onTerminal: ()->Unit,historyLoading: Boolean=false,historyMessage: String?=null,onMore: ()->Unit={}) {
     val active=data.active
     if(active==null) ShiftCard {
         Column(Modifier.fillMaxWidth().padding(vertical=16.dp),horizontalAlignment=Alignment.CenterHorizontally) {
             Text("Смена закрыта",Modifier.testTag("shiftStatus"),fontSize=18.sp,fontWeight=FontWeight.Bold)
             Spacer(Modifier.height(16.dp))
-            MposPosControl("Открыть смену",onOpen,Modifier.testTag("shiftOpen"),enabled && openEnabled,PosControl.Cash,height=44.dp,radius=14.dp)
+            Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                ShiftAction("Терминал",onTerminal,enabled,Modifier.height(44.dp))
+                MposPosControl("Открыть смену",onOpen,Modifier.testTag("shiftOpen"),enabled && openEnabled,PosControl.Cash,height=44.dp,radius=14.dp)
+            }
         }
     } else {
         Row(Modifier.fillMaxWidth().padding(bottom=18.dp),horizontalArrangement=Arrangement.spacedBy(16.dp),verticalAlignment=Alignment.CenterVertically) {
             Text("Кассовая смена №${active.number}",Modifier.weight(1f).testTag("shiftStatus"),fontSize=22.sp,lineHeight=28.sp,fontWeight=FontWeight.ExtraBold,maxLines=1,overflow=TextOverflow.Ellipsis)
-            ShiftAction("Закрыть смену",onClose,enabled,Modifier.width(220.dp).testTag("shiftClose"),outline=true)
+            ShiftAction("Терминал",onTerminal,enabled,Modifier.height(44.dp))
+            ShiftAction("Закрыть смену",onClose,enabled,Modifier.width(220.dp).height(44.dp).testTag("shiftClose"),outline=true)
         }
         val cash: @Composable (Modifier)->Unit={modifier->ShiftCard(modifier.testTag("shiftCashSummary")) {
             ShiftSectionTitle("Наличные в кассе")
