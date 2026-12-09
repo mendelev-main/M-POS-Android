@@ -51,6 +51,33 @@ class ShiftRepositoryTest {
             database.close();database=db();assertEquals(next,ShiftRepository(database,clock).snapshot().active!!.id)
         } finally {database.close();context.deleteDatabase(name)}
     }
+    @Test fun bookkeepingCashCarriesForwardWithoutRecountOrExtraCashMovement(): Unit = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        try {
+            val repo = ShiftRepository(db, clock)
+            repo.initializeCashierFixture()
+            val initial = repo.snapshot()
+            val id = repo.open("carry-open", initial.revision, null, initial.ownerId)
+            val opened = repo.snapshot()
+            val cash = ShiftCashRepository(db, clock)
+            cash.commit(ShiftCashCommand("carry-deposit", id, opened.revision, opened.ownerId, "deposit", 5000, "Размен"))
+            val funded = repo.snapshot()
+            cash.commit(ShiftCashCommand("carry-withdraw", id, funded.revision, funded.ownerId, "withdrawal", 700, "Изъятие"))
+            val ready = repo.snapshot()
+            reject { repo.closeWithCarry("stale-close", id, funded.revision, ShiftRules.token(funded), funded.ownerId) }
+            assertEquals(ready, repo.snapshot())
+
+            repo.closeWithCarry("carry-close", id, ready.revision, ShiftRules.token(ready), ready.ownerId)
+            val closed = repo.snapshot()
+            assertEquals(4300L, closed.carry)
+            assertEquals(4300L, closed.last?.expectedCash)
+            assertEquals(0L, closed.last?.difference)
+            assertEquals(2, cash.history(id).size)
+            repo.open("carry-next", closed.revision, id, closed.ownerId)
+            assertEquals(4300L, repo.snapshot().active?.openingCash)
+        } finally { db.close() }
+    }
+
     private suspend fun dbUnique(db: CatalogDatabase,value: ShiftEntity) {
         try {db.shifts().insert(value);fail("Database must prevent second active slot")} catch(_:android.database.sqlite.SQLiteConstraintException) {}
     }

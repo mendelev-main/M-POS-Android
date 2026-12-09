@@ -1,14 +1,16 @@
 package com.mendelev.mpos.feature.shift
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -34,12 +36,12 @@ import com.mendelev.mpos.domain.shift.ShiftRules
     var planned by rememberSaveable {mutableStateOf<String?>(null)}
     var revision by rememberSaveable {mutableStateOf(0L)};var previous by rememberSaveable {mutableStateOf<String?>(null)}
     var actor by rememberSaveable {mutableStateOf("")};var token by rememberSaveable {mutableStateOf("")}
-    var expected by rememberSaveable {mutableStateOf(0L)};var counted by rememberSaveable {mutableStateOf("")}
+    var expected by rememberSaveable {mutableStateOf(0L)}
     LaunchedEffect(dialog) {
         if (dialog == "close" && ui.terminalPending == null) model.loadTerminalClose()
     }
-    fun open() {if(s!=null) {revision=s.revision;previous=s.last?.id;actor=ui.cashiers.singleOrNull()?.id ?: "";expected=s.carry;dialog="open";model.dismiss()}}
-    fun close() {if(s?.active!=null) {revision=s.revision;previous=s.active!!.id;actor=s.active!!.actorId;token=ShiftRules.token(s);expected=s.currentCash;counted=java.math.BigDecimal.valueOf(expected,2).toPlainString();printer.drawer("shift-count:${java.util.UUID.randomUUID()}",automatic=true);dialog="close";model.dismiss()}}
+    fun open() {if(s!=null) {revision=s.revision;previous=s.last?.id;actor="";expected=s.carry;dialog="open";model.dismiss()}}
+    fun close() {if(s?.active!=null) {revision=s.revision;previous=s.active!!.id;actor=s.active!!.actorId;token=ShiftRules.token(s);expected=s.currentCash;dialog="close";model.dismiss()}}
     fun shiftCommitted(id: String,closed: Boolean) {
         dialog=null
         printer.shiftCommitted(id,closed)
@@ -98,43 +100,56 @@ import com.mendelev.mpos.domain.shift.ShiftRules
     val terminalClose = dialog=="close" && model.terminalCloseEnabled()
     val balance = terminalClosePreview?.cashByCurrency
     val withdrawal = terminalClose && balance?.values?.any { (it ?: 0) > 0 } == true
-    if(dialog!=null && ui.terminalPending==null) MposWebModal(if(dialog=="open") "Открыть смену" else "Закрыть смену",{dialog=null;model.dismiss()},!ui.pending) {
-        if(dialog=="open") {
-            MposWebSelect("Сотрудник",actor,listOf("" to "Выберите сотрудника")+ui.cashiers.map {it.id to it.name},{actor=it},!ui.pending,"shiftEmployeeSelection")
-            MposWebLabel("Наличные при открытии смены")
-            Text(ShiftRules.money(expected),Modifier.testTag("shiftCarry"),fontSize=26.sp,lineHeight=35.sp,fontWeight=FontWeight.ExtraBold)
-            Spacer(Modifier.height(8.dp))
-            MposWebWarningNote("Проверьте наличные в кассе. Сумма перенесена с прошлой смены")
-        } else {
-            MposWebLabel("Ожидается в кассе (наличные)")
-            Text(ShiftRules.money(expected),Modifier.padding(bottom=14.dp),fontSize=20.sp,lineHeight=27.sp,fontWeight=FontWeight.ExtraBold)
-            MposWebField(counted,{counted=it},"Фактически пересчитано","shiftCounted",!ui.pending,true)
-            if (terminalClose) {
-                MposWebLabel("Наличные в терминале F20")
-                if (balance == null) {
-                    if (ui.pending) Text("Запрашиваем остаток…")
-                    else MposButton("Проверить остаток",model::loadTerminalClose,style=ActionStyle.Outline)
-                } else {
-                    balance.forEach { (currency, amount) ->
-                        amount?.let { Text("${java.math.BigDecimal.valueOf(it,2).toPlainString().replace('.', ',')} $currency") }
-                    }
-                    if (withdrawal) Text("Перед закрытием смены нужно изъять весь остаток F20.")
+    val dismissShift = { dialog = null; model.dismiss() }
+    if (dialog == "open" && ui.terminalPending == null) {
+        MposDialog("Открыть смену", dismissShift, closable = !ui.pending, maxWidth = 560.dp, header = {
+            Text("Открыть смену", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            MposCloseButton(dismissShift, enabled = !ui.pending)
+        }) {
+            ShiftBalance("Наличные в M‑POS", listOf(ShiftRules.money(expected)),
+                "Сумма перенесена с прошлой смены", Modifier.testTag("shiftCarry"))
+            MposWebSelect("Сотрудник", actor, ui.cashiers.map { it.id to it.name },
+                { actor = it }, !ui.pending, "shiftEmployeeSelection")
+            ui.message?.let { MposNotice(it, true) }
+            ShiftConfirmationActions(dismissShift, "Открыть смену", ui.pending, ui.cashiers.any { it.id == actor }) {
+                model.open(revision, previous, actor) {
+                    model.state.value.snapshot?.last?.id?.let { shiftCommitted(it, false) }
                 }
             }
         }
-        ui.message?.let {MposNotice(it,true)}
-        MposWebActions({dialog=null;model.dismiss()},when {
-            dialog=="open" -> "Открыть"
-            withdrawal -> "Изъять всё и закрыть смену"
-            else -> "Закрыть смену"
-        },{
-            if(dialog=="open") model.open(revision,previous,actor) {model.state.value.snapshot?.last?.id?.let {shiftCommitted(it,false)}}
-            else model.close(previous!!,revision,token,counted,actor) {previous?.let {shiftCommitted(it,true)}}
-        },!ui.pending,saveEnabled=when {
-            dialog=="open" -> ui.cashiers.any {it.id==actor}
-            terminalClose -> balance!=null
-            else -> true
-        },tag="shiftConfirm")
+    }
+    val closingId = previous
+    if (dialog == "close" && ui.terminalPending == null && closingId != null) {
+        MposDialog("Закрыть смену", dismissShift, closable = !ui.pending, maxWidth = 560.dp, header = {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("Закрыть смену", style = MaterialTheme.typography.titleLarge)
+                ui.dashboard?.active?.number?.let {
+                    Text("Смена № $it", style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            MposCloseButton(dismissShift, enabled = !ui.pending)
+        }) {
+            ShiftBalance("Наличные в M‑POS", listOf(ShiftRules.money(expected)),
+                "Остаток будет перенесён в новую смену")
+            if (terminalClose) {
+                val amounts = balance.orEmpty().mapNotNull { (currency, amount) ->
+                    amount?.let { "${java.math.BigDecimal.valueOf(it,2).toPlainString().replace('.', ',')} $currency" }
+                }
+                ShiftBalance("Наличные в терминале", amounts,
+                    "Перед закрытием вся сумма будет изъята".takeIf { withdrawal }) {
+                    if (balance == null) {
+                        if (ui.pending) Text("Запрашиваем остаток…", style = MaterialTheme.typography.bodyMedium)
+                        else MposButton("Проверить остаток", model::loadTerminalClose, style = ActionStyle.Outline)
+                    }
+                }
+            }
+            ui.message?.let { MposNotice(it,true) }
+            ShiftConfirmationActions(dismissShift, if (withdrawal) "Изъять всё и закрыть смену" else "Закрыть смену",
+                ui.pending, !terminalClose || balance != null) {
+                model.close(closingId, revision, token, actor) { shiftCommitted(closingId, true) }
+            }
+        }
     }
     ui.terminalPending?.let { operation ->
         var showPin by remember { mutableStateOf(false) }
@@ -160,5 +175,40 @@ import com.mendelev.mpos.domain.shift.ShiftRules
     if(planned!=null) MposWebModal(planned!!,{planned=null}) {
         Text(printStatus ?: "Отправка команды ящика…")
         Spacer(Modifier.height(18.dp));MposPosControl("Понятно",{planned=null},Modifier.fillMaxWidth(),kind=PosControl.Cash)
+    }
+}
+
+
+@Composable
+private fun ShiftBalance(
+    title: String, amounts: List<String>, note: String?, modifier: Modifier = Modifier,
+    content: @Composable () -> Unit = {}
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(15.dp), color = colors.background,
+        border = BorderStroke(1.dp, colors.outline)) {
+        Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Column(horizontalAlignment = Alignment.End) {
+                    amounts.forEach { Text(it, style = MaterialTheme.typography.titleMedium) }
+                }
+            }
+            note?.let { MposWebWarningNote(it, Modifier.fillMaxWidth()) }
+            content()
+        }
+    }
+}
+
+
+@Composable
+private fun ShiftConfirmationActions(
+    onCancel: () -> Unit, label: String, pending: Boolean, canConfirm: Boolean, onConfirm: () -> Unit
+) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        MposButton("Отмена", onCancel, Modifier.weight(.7f), enabled = !pending, style = ActionStyle.Outline)
+        MposButton(label, onConfirm, Modifier.weight(1.7f).testTag("shiftConfirm"),
+            enabled = canConfirm, busy = pending)
     }
 }

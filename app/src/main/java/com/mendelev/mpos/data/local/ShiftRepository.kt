@@ -101,6 +101,12 @@ class ShiftRepository(private val db: CatalogDatabase,private val clock: Clock=C
     internal suspend fun previewTerminalClose(): SmartXInfo? =
         terminalTarget(SmartXIntegration.CLOSE)?.let { register().previewClose(it) }
 
+    internal suspend fun closeWithCarry(command: String, id: String, revision: Long, token: String,
+        actor: String, approved: SmartXInfo? = null): String {
+        val currentCash = snapshot().currentCash
+        return close(command, id, revision, token, currentCash, actor, approved)
+    }
+
     suspend fun close(command: String,id: String,revision: Long,token: String,counted: Long,actor: String, approved: SmartXInfo? = null): String {
         val target = terminalTarget(SmartXIntegration.CLOSE)
         if (approved != null && approved.target != target) throw CatalogFailure("smartx", "Подключение F20 изменилось. Проверьте данные заново")

@@ -164,13 +164,12 @@ class ShiftViewModel(private val repo: ShiftRepository,private val cash: ShiftCa
         }
     }
 
-    fun close(id: String,revision: Long,token: String,counted: String,actor: String,done: () -> Unit) {
+    fun close(id: String,revision: Long,token: String,actor: String,done: () -> Unit) {
         val approved = closePreview.value
         if (terminalCloseEnabled() && approved == null) return
         command({
-            val amount = ShiftRules.cash(counted)
             closePreview.value = null
-            repo.close(it,id,revision,token,amount,actor,approved)
+            repo.closeWithCarry(it,id,revision,token,actor,approved)
         },done)
     }
     fun refresh() {if(!state.value.pending && state.value.cashUnresolved==null && state.value.cashForm==null) {mutable.update {it.copy(loading=true,fatal=false,message=null)};watch()}}

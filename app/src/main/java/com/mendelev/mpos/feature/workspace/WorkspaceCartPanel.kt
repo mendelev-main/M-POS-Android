@@ -1,5 +1,8 @@
 package com.mendelev.mpos.feature.workspace
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -11,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -22,6 +26,8 @@ import com.mendelev.mpos.core.ui.*
 import com.mendelev.mpos.data.local.WorkspaceSnapshot
 import com.mendelev.mpos.domain.catalog.*
 import com.mendelev.mpos.domain.workspace.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import java.math.BigDecimal
 import java.math.RoundingMode
 
@@ -66,26 +72,36 @@ internal fun posMoney(value: BigDecimal)=value.setScale(2,RoundingMode.HALF_UP).
             if(s.cart.details.comment.isNotBlank()) Text(s.cart.details.comment,Modifier.padding(horizontal=18.dp,vertical=6.dp),style=MaterialTheme.typography.bodySmall)
             LazyColumn(Modifier.weight(1f).padding(horizontal=14.dp).testTag("workspaceCart"),state=listState) {
                 items(s.cart.lines,key={it.id}) {line ->
-                    val flash=remember {androidx.compose.animation.core.Animatable(0f)}
-                    val token=highlightTokens[line.id]
-                    LaunchedEffect(token) {if(token!=null) {flash.snapTo(1f);flash.animateTo(0f,androidx.compose.animation.core.tween(620,easing=androidx.compose.animation.core.CubicBezierEasing(.2f,.8f,.2f,1f)))}}
-                    val tint=if(isMposDarkTheme()) androidx.compose.ui.graphics.Color(0xFF244B32) else androidx.compose.ui.graphics.Color(0xFFCFF3D8)
-                    val rowColor=androidx.compose.ui.graphics.lerp(MaterialTheme.colorScheme.surface,tint,flash.value)
-
-                    CartRowSwipe(pending==0,{onRemove(line.id)}) {
-                    Column(Modifier.fillMaxWidth().background(rowColor,RoundedCornerShape(8.dp)).testTag("workspaceLine:${line.id}").semantics {customActions=listOf(CustomAccessibilityAction("Удалить позицию") {if(pending==0) {onRemove(line.id);true} else false})}.clickable(enabled=pending==0) {selectedRevision=s.cartRevision;selectedOwner=s.cart.sessionId;selected=line.id}.padding(horizontal=6.dp,vertical=9.dp)) {
-                        Row(horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.Top,modifier=Modifier.padding(bottom=3.dp)) {
-                            Text(line.name,Modifier.weight(1f).alignByBaseline(),style=MaterialTheme.typography.titleSmall.copy(fontSize=14.sp,lineHeight=18.9.sp))
-                            Text(runCatching {com.mendelev.mpos.domain.shift.ShiftRules.money(com.mendelev.mpos.domain.loyalty.LoyaltyRules.quote(s.cart,s.sourceDiscounts,s.sourceDelivery).lines.single {it.id==line.id}.net)}.getOrDefault("—"),modifier=Modifier.alignByBaseline(),style=MaterialTheme.typography.titleSmall.copy(fontSize=14.5.sp,fontWeight=FontWeight.ExtraBold))
+                    val flash = remember { Animatable(0f) }
+                    val token = highlightTokens[line.id]
+                    LaunchedEffect(token) {
+                        if (token != null) {
+                            flash.animateTo(1f, tween(150, easing = FastOutSlowInEasing))
+                            flash.animateTo(0f, tween(560, easing = FastOutSlowInEasing))
                         }
-                        val quantityLabel=if(line.soldByWeight) "${line.quantity.replace('.',',')} кг × ${posMoney(line.unitPrice.toBigDecimal())}/кг" else "${posMoney(line.unitPrice.toBigDecimal())} · ×${line.quantity}"
-                        Text(quantityLabel+s.sourceDiscounts[line.id]?.let {" · "+it.name}.orEmpty(),modifier=Modifier.padding(top=2.dp),style=MaterialTheme.typography.bodySmall.copy(lineHeight=17.4.sp),color=MaterialTheme.colorScheme.onSurfaceVariant)
-                        if(s.cart.loyalty!=null) com.mendelev.mpos.domain.loyalty.LoyaltyRules.allocation(s.cart,s.sourceDiscounts).gifts.filter {it.lineId==line.id}.forEach {gift->Text("Подарок · "+gift.programName,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.primary)}
-                        if(line.options.isNotEmpty()) Text("↳ "+line.options.joinToString(" · ") {it.name},Modifier.padding(top=5.dp),style=MaterialTheme.typography.bodySmall.copy(lineHeight=17.4.sp))
-                        if(line.comment.isNotBlank()) Text("Комментарий: ${line.comment}",Modifier.padding(top=5.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    val colors = MaterialTheme.colorScheme
+                    val tint = lerp(colors.surface, colors.primaryContainer, .82f)
+                    val rowColor = lerp(colors.surface, tint, flash.value)
+                    val rowShape = RoundedCornerShape(14.dp)
+
+                    Column(Modifier.animateItem(fadeInSpec = null, fadeOutSpec = tween(170),
+                        placementSpec = tween(220, easing = FastOutSlowInEasing))) {
+                        CartRowSwipe(pending == 0, { onRemove(line.id) }, Modifier.padding(vertical = 2.dp).clip(rowShape)) {
+                            Column(Modifier.fillMaxWidth().background(rowColor).testTag("workspaceLine:${line.id}").semantics {customActions=listOf(CustomAccessibilityAction("Удалить позицию") {if(pending==0) {onRemove(line.id);true} else false})}.clickable(enabled=pending==0) {selectedRevision=s.cartRevision;selectedOwner=s.cart.sessionId;selected=line.id}.padding(horizontal=6.dp,vertical=9.dp)) {
+                                Row(horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.Top,modifier=Modifier.padding(bottom=3.dp)) {
+                                    Text(line.name,Modifier.weight(1f).alignByBaseline(),style=MaterialTheme.typography.titleSmall.copy(fontSize=14.sp,lineHeight=18.9.sp))
+                                    Text(runCatching {com.mendelev.mpos.domain.shift.ShiftRules.money(com.mendelev.mpos.domain.loyalty.LoyaltyRules.quote(s.cart,s.sourceDiscounts,s.sourceDelivery).lines.single {it.id==line.id}.net)}.getOrDefault("—"),modifier=Modifier.alignByBaseline(),style=MaterialTheme.typography.titleSmall.copy(fontSize=14.5.sp,fontWeight=FontWeight.ExtraBold))
+                                }
+                                val quantityLabel=if(line.soldByWeight) "${line.quantity.replace('.',',')} кг × ${posMoney(line.unitPrice.toBigDecimal())}/кг" else "${posMoney(line.unitPrice.toBigDecimal())} · ×${line.quantity}"
+                                Text(quantityLabel+s.sourceDiscounts[line.id]?.let {" · "+it.name}.orEmpty(),modifier=Modifier.padding(top=2.dp),style=MaterialTheme.typography.bodySmall.copy(lineHeight=17.4.sp),color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                if(s.cart.loyalty!=null) com.mendelev.mpos.domain.loyalty.LoyaltyRules.allocation(s.cart,s.sourceDiscounts).gifts.filter {it.lineId==line.id}.forEach {gift->Text("Подарок · "+gift.programName,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.primary)}
+                                if(line.options.isNotEmpty()) Text("↳ "+line.options.joinToString(" · ") {it.name},Modifier.padding(top=5.dp),style=MaterialTheme.typography.bodySmall.copy(lineHeight=17.4.sp))
+                                if(line.comment.isNotBlank()) Text("Комментарий: ${line.comment}",Modifier.padding(top=5.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        HorizontalDivider(color=MaterialTheme.colorScheme.outline)
                     }
-                    HorizontalDivider(color=MaterialTheme.colorScheme.outline)
                 }
                 if(s.cart.lines.isEmpty()) item {
                     Box(Modifier.fillParentMaxHeight().fillMaxWidth().padding(horizontal=20.dp,vertical=40.dp),contentAlignment=Alignment.Center) {
@@ -123,20 +139,37 @@ internal fun posMoney(value: BigDecimal)=value.setScale(2,RoundingMode.HALF_UP).
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun CartRowSwipe(enabled: Boolean,onDelete: ()->Unit,content: @Composable ()->Unit) {
+@Composable private fun CartRowSwipe(
+    enabled: Boolean, onDelete: () -> Unit, modifier: Modifier, content: @Composable () -> Unit
+) {
     val latestDelete by rememberUpdatedState(onDelete)
-    val state=rememberSwipeToDismissBoxState()
-    LaunchedEffect(state.currentValue) {
-        if(state.currentValue==SwipeToDismissBoxValue.EndToStart) {
-            if(enabled) latestDelete()
+    val latestEnabled by rememberUpdatedState(enabled)
+    val state = remember {
+        SwipeToDismissBoxState(SwipeToDismissBoxValue.Settled, positionalThreshold = { it * .60f })
+    }
+    LaunchedEffect(state.settledValue) {
+        if (state.settledValue == SwipeToDismissBoxValue.EndToStart) {
+            if (latestEnabled) latestDelete()
+            // Keep the dismissed row offscreen while the command completes. A surviving row means removal failed.
+            delay(120)
+            snapshotFlow { latestEnabled }.first { it }
             state.reset()
         }
     }
-    SwipeToDismissBox(state,enableDismissFromStartToEnd=false,enableDismissFromEndToStart=enabled,backgroundContent={
-        if(state.dismissDirection==SwipeToDismissBoxValue.EndToStart) Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.error) {
-            Box(Modifier.padding(16.dp),contentAlignment=Alignment.CenterEnd) {MposPosIcon("delete",Modifier.size(24.dp),tint=MaterialTheme.colorScheme.onError)}
+    SwipeToDismissBox(
+        state, modifier = modifier, enableDismissFromStartToEnd = false, gesturesEnabled = enabled,
+        backgroundContent = {
+            if (state.dismissDirection == SwipeToDismissBoxValue.EndToStart) {
+                val colors = MaterialTheme.colorScheme
+                Box(
+                    Modifier.fillMaxSize().background(colors.errorContainer).padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.CenterEnd
+                ) {
+                    MposPosIcon("delete", Modifier.size(22.dp), tint = colors.onErrorContainer)
+                }
+            }
         }
-    }) {Surface(color=MaterialTheme.colorScheme.surface) {content()}}
+    ) { Surface(color = MaterialTheme.colorScheme.surface) { content() } }
 }
 
 @Composable private fun CartActionsMenu(open: Boolean,onDismiss: ()->Unit,enabled: Boolean,clearEnabled: Boolean,

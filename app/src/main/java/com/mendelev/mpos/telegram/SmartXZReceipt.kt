@@ -3,6 +3,8 @@ package com.mendelev.mpos.telegram
 import com.mendelev.mpos.data.local.SmartXZReport
 import com.mendelev.mpos.telegram.MPosShiftReceipt.Kind
 import com.mendelev.mpos.telegram.MPosShiftReceipt.Row
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
@@ -79,12 +81,36 @@ internal object SmartXZReceipt {
     }
 }
 
-internal class ClosedShiftGroupDelivery(private val delivery: TelegramDelivery) {
+internal class ClosedShiftGroupDelivery(
+    private val journal: TelegramDeliveryJournal,
+    private val delivery: TelegramDelivery
+) {
+    private val mutex = Mutex()
+
     suspend fun send(
-        id: String, destination: String, settings: TelegramSettings, guard: ()->Unit,
-        tablet: suspend ()->TelegramMessage, terminal: (suspend ()->TelegramMessage)? = null
-    ): List<TelegramDeliveryResult> = buildList {
-        add(delivery.send("shift:closed:$id:$destination",settings,beforeSend=guard,message=tablet))
-        if(terminal!=null) add(delivery.send("smartx-z:v1:$id:$destination",settings,beforeSend=guard,message=terminal))
+        id: String, destination: String, settings: TelegramSettings, guard: () -> Unit,
+        tablet: suspend () -> TelegramMessage, terminal: (suspend () -> TelegramMessage)? = null
+    ): List<TelegramDeliveryResult> = mutex.withLock {
+        guard()
+        val tabletKey = "shift:closed:$id:$destination"
+        val terminalKey = "smartx-z:v1:$id:$destination"
+        val albumKey = "shift:closed:album:v1:$id:$destination"
+        val albumState = journal.state(albumKey)
+        if (terminal == null && albumState != null) return@withLock emptyList()
+
+        // Keep the original keys for shifts already attempted as separate messages.
+        if (terminal != null && (albumState != null ||
+                (journal.state(tabletKey) == null && journal.state(terminalKey) == null))) {
+            return@withLock listOf(delivery.send(albumKey, settings, beforeSend = guard) {
+                val summary = tablet()
+                TelegramMessage(summary.text, album = listOf(
+                    requireNotNull(summary.attachment), requireNotNull(terminal().attachment)
+                ))
+            })
+        }
+        buildList {
+            add(delivery.send(tabletKey, settings, beforeSend = guard, message = tablet))
+            if (terminal != null) add(delivery.send(terminalKey, settings, beforeSend = guard, message = terminal))
+        }
     }
 }

@@ -76,9 +76,9 @@ import androidx.compose.ui.window.DialogProperties
     }
 }
 
-@Composable fun MposWebWarningNote(text: String) {
+@Composable fun MposWebWarningNote(text: String, modifier: Modifier = Modifier) {
     val dark=isMposDarkTheme()
-    Surface(shape=RoundedCornerShape(14.dp),border=BorderStroke(1.dp,if(dark) Color(0xFF5A4A30) else Color(0xFFF5DCB8)),color=if(dark) Color(0xFF3A3022) else Color(0xFFFFF4E9)) {
+    Surface(modifier = modifier, shape=RoundedCornerShape(14.dp),border=BorderStroke(1.dp,if(dark) Color(0xFF5A4A30) else Color(0xFFF5DCB8)),color=if(dark) Color(0xFF3A3022) else Color(0xFFFFF4E9)) {
         Text(text,Modifier.padding(horizontal=15.dp,vertical=14.dp),fontSize=12.5.sp,lineHeight=18.75.sp,color=if(dark) Color(0xFFE9C989) else Color(0xFF8A5A17))
     }
 }

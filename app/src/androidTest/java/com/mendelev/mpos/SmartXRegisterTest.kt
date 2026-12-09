@@ -331,7 +331,7 @@ class SmartXRegisterTest {
             override fun put(key: String,state: String) {states[key]=state}
         }
         var now=1000L
-        val delivered=mutableListOf<String>()
+        val delivered=mutableListOf<com.mendelev.mpos.telegram.TelegramMessage>()
         var firstZ=true
         val transport=com.mendelev.mpos.telegram.TelegramTransport {settings,message->
             assertEquals("-123",settings.chatId)
@@ -339,19 +339,36 @@ class SmartXRegisterTest {
                 firstZ=false
                 throw com.mendelev.mpos.telegram.TelegramFailure("retry",definite=true,retryAfterSeconds=1)
             }
-            delivered+=message.text
+            delivered+=message
         }
         val group=com.mendelev.mpos.telegram.ClosedShiftGroupDelivery(
-            com.mendelev.mpos.telegram.TelegramDelivery(journal,transport,now={now}))
+            journal,com.mendelev.mpos.telegram.TelegramDelivery(journal,transport,now={now}))
         val settings=com.mendelev.mpos.telegram.TelegramSettings(chatId="-123")
         suspend fun send()=group.send("shift","work-group",settings,{},
             {com.mendelev.mpos.telegram.TelegramMessage("tablet")},
             {com.mendelev.mpos.telegram.TelegramMessage("terminal")})
+        states["shift:closed:shift:work-group"] = "sent"
         assertEquals(listOf(true,false),send().map {it.sent})
         now+=1001
         assertTrue(send().all {it.sent})
         assertTrue(send().all {it.skipped})
-        assertEquals(listOf("tablet","terminal"),delivered)
+        assertEquals(listOf("terminal"),delivered.map { it.text })
+
+        val tablet = com.mendelev.mpos.telegram.TelegramAttachment("tablet.png", "image/png", byteArrayOf(1))
+        val terminal = com.mendelev.mpos.telegram.TelegramAttachment("terminal.png", "image/png", byteArrayOf(2))
+        val summary = { com.mendelev.mpos.telegram.TelegramMessage("tablet caption", tablet) }
+        suspend fun album() = group.send("new", "work-group", settings, {}, summary,
+            { com.mendelev.mpos.telegram.TelegramMessage("terminal caption", terminal) })
+        assertTrue(album().single().sent)
+        assertTrue(album().single().skipped)
+        group.send("new", "work-group", settings, {}, summary)
+        assertEquals(2, delivered.size)
+        assertEquals("tablet caption", delivered.last().text)
+        assertEquals(listOf(tablet, terminal), delivered.last().album)
+
+        group.send("tablet-only", "work-group", settings, {}, summary)
+        assertEquals(tablet, delivered.last().attachment)
+        assertEquals(3, delivered.size)
     }
 
     @Test fun existingBindingKeepsOnlyCardEnabledAndEachNewChoiceRoundTrips() {

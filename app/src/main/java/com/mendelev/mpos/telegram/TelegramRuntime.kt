@@ -31,7 +31,7 @@ class TelegramRuntime private constructor(private val context: Context) {
     private val journal=FileTelegramJournal(File(context.noBackupFilesDir,"telegram-delivery-v1")) {com.mendelev.mpos.data.backup.NativeRuntimeSnapshot.journalKey(context,it)}
     private val transport: TelegramTransport=TelegramHttpTransport()
     private val delivery=TelegramDelivery(journal,transport)
-    private val shiftGroupDelivery=ClosedShiftGroupDelivery(delivery)
+    private val shiftGroupDelivery=ClosedShiftGroupDelivery(journal,delivery)
     private val ttnDelivery=ReceivingTtnDelivery(journal,delivery)
     private val mutable=MutableStateFlow<String?>(null);val status=mutable.asStateFlow()
     private val working=MutableStateFlow(0);val pending=working.asStateFlow()
