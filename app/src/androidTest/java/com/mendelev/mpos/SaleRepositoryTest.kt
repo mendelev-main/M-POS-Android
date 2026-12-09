@@ -56,7 +56,9 @@ class SaleRepositoryTest {
                 assertEquals(500L,given)
                 assertFalse(payload.has("payment_method"))
             }
-            assertFalse(payload.getJSONArray("itemList").getJSONObject(0).has("taxRate"))
+            val item = payload.getJSONArray("itemList").getJSONObject(0)
+            assertTrue(item.getString("codeNumber").matches(Regex("[1-9][0-9]{12}")))
+            assertFalse(item.has("taxRate"))
             return saleResponse()
         }
         override suspend fun status(target: SmartXTarget,operation: String,amount: Long,method: String,given: Long?): SmartXResult {
@@ -258,6 +260,38 @@ class SaleRepositoryTest {
         val custom = SmartXTarget.fromJson(legacy.put("port",37123))
         assertEquals(37123,custom.port)
         assertEquals(custom,SmartXTarget.fromJson(custom.json()))
+    }
+
+    @Test fun smartXUsesStableNumericCodesForProductsAndDelivery(): Unit=runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        try {
+            seed(db)
+            val first = WorkspaceRepository(db).snapshot().cart.lines.single()
+            val second = first.copy(id = "line-2", productId = "other", name = "Кофе")
+            val cart = CurrentCart(lines = listOf(first, second))
+            val quote = SaleMoney.quote(
+                cart.lines.map { SaleLineInput(it.id, it.unitPrice, it.quantity) },
+                "delivery",
+                DeliveryCharge("delivery", "Доставка", 300, 1)
+            )
+            val card = SmartXProtocol.sale("card-attempt", "Кассир", cart, quote)
+            val cash = SmartXProtocol.sale("cash-attempt", "Кассир", cart, quote, "cash", 1000)
+            val items = card.getJSONArray("itemList")
+            val cashItems = cash.getJSONArray("itemList")
+            assertEquals(3, items.length())
+            val codes = (0 until items.length()).map { index ->
+                items.getJSONObject(index).getString("codeNumber").also { code ->
+                    assertTrue(code.matches(Regex("[0-9]{1,13}")))
+                    assertEquals(code, cashItems.getJSONObject(index).getString("codeNumber"))
+                }
+            }
+            assertEquals(3, codes.toSet().size)
+            assertEquals("0", items.getJSONObject(0).getString("typeCode"))
+            assertEquals("3", items.getJSONObject(2).getString("typeCode"))
+            assertEquals("3.00", items.getJSONObject(2).getString("price"))
+            assertEquals("7.00", card.getString("cashless"))
+            assertEquals("10.00", cash.getString("cash"))
+        } finally { db.close() }
     }
 
     @Test fun smartXResponseRequiresMatchingAmountMethodAndFiscalDocument() {

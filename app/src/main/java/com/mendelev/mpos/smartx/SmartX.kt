@@ -53,6 +53,8 @@ sealed interface SmartXResult {
 
 internal object SmartXProtocol {
     private const val MAX_MINOR = 9_999_999_999_999L
+    private const val PRODUCT_CODE_BASE = 1_000_000_000_000L
+    private const val DELIVERY_CODE = "1"
     private val preflightRejections = setOf(400,401,402,403,404,405,407,409,412,413,414,415,416,421,422,423,424,430,431,432,433,434,435,440,494,495)
     private fun money(minor: Long) = BigDecimal.valueOf(minor, 2).toPlainString()
 
@@ -70,13 +72,15 @@ internal object SmartXProtocol {
                 SaleMoney.minor(price * amount - BigDecimal.valueOf(calculated.discount, 2)) != calculated.net
             ) invalid("iKassa не может передать количество или скидку для «${line.name}» без изменения суммы")
             val title = (listOf(line.name) + line.options.map { it.name }).joinToString(" + ")
-            val code = CatalogRules.fingerprint(line.productId).take(13)
+            // F20 rejects letters in plain item codes. Keep a stable 13-digit code derived from the product ID.
+            val hash = CatalogRules.fingerprint(line.productId).take(15).toLong(16)
+            val code = (PRODUCT_CODE_BASE + hash % (9 * PRODUCT_CODE_BASE)).toString()
             itemList.put(JSONObject().put("nameTitle", title).put("codeNumber", code).put("typeCode", "0")
                 .put("price", price.toPlainString()).put("amount", amount.toPlainString())
                 .also { if (calculated.discount > 0) it.put("discount", money(calculated.discount)) })
         }
         quote.delivery?.takeIf { it.fee > 0 }?.let {
-            itemList.put(JSONObject().put("nameTitle", "Доставка").put("codeNumber", "delivery").put("typeCode", "3")
+            itemList.put(JSONObject().put("nameTitle", "Доставка").put("codeNumber", DELIVERY_CODE).put("typeCode", "3")
                 .put("price", money(it.fee)).put("amount", "1"))
         }
         if (itemList.length() > 150) invalid("В чеке iKassa может быть до 150 позиций")
