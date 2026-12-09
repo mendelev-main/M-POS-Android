@@ -35,6 +35,7 @@ class SaleRepositoryTest {
         var checks = 0
         var operation: String? = null
         var statusResponse: SmartXResult? = null
+        var statusFailure: Exception? = null
         var saleResponse: suspend () -> SmartXResult = { SmartXResult.Confirmed(evidence) }
         override suspend fun info(ip: String, port: Int): SmartXInfo {
             assertEquals(target.ip,ip)
@@ -63,6 +64,7 @@ class SaleRepositoryTest {
             assertEquals(this.target,target)
             assertEquals(this.operation,operation)
             assertEquals(200L,amount)
+            statusFailure?.let { throw it }
             return statusResponse ?: SmartXResult.Confirmed(evidence)
         }
     }
@@ -151,9 +153,8 @@ class SaleRepositoryTest {
             val admin=com.mendelev.mpos.core.access.Administration.session
             val generation=admin.state.value.generation
             terminal.statusResponse=SmartXResult.Unknown(499)
-            reject {payments.releaseUncharged(draft,generation)}
+            reject {payments.releaseUncharged(draft,generation-1)}
             assertNotNull(SmartXCheckout(db).load())
-            terminal.statusResponse=SmartXResult.Unknown(399,canReconcileManually=true)
             payments.releaseUncharged(draft,generation)
             assertNull(SmartXCheckout(db).load())
             assertEquals(1,terminal.charges)
@@ -163,6 +164,73 @@ class SaleRepositoryTest {
             SaleRepository(db).commit(cash)
             assertEquals("9",db.catalog().balance("p")!!.quantity)
         } finally {db.close()}
+    }
+
+    @Test fun smartXOfflineReconciliationRestoresEditingAndParkingAfterReopen(): Unit=runBlocking {
+        val name = "smartx-offline-${UUID.randomUUID()}.db"
+        fun open() = Room.databaseBuilder(context, CatalogDatabase::class.java, name).build()
+        var db = open()
+        val terminal = Terminal()
+        try {
+            val saved = seed(db, PaymentInput("card", 200))
+            val workBefore = WorkspaceRepository(db).snapshot()
+            val shiftBefore = ShiftRepository(db).snapshot()
+            terminal.saleResponse = { SmartXResult.Unknown(399) }
+            reject { SmartXPayments(db, terminal).start(saved, terminal.target) }
+            db.close()
+            db = open()
+            terminal.statusFailure = java.net.SocketTimeoutException()
+            val admin = com.mendelev.mpos.core.access.Administration.session
+            SmartXPayments(db, terminal).releaseUncharged(CheckoutRepository(db).load()!!, admin.state.value.generation)
+
+            val work = WorkspaceRepository(db)
+            assertNull(SmartXCheckout(db).load())
+            assertEquals(workBefore.cart, work.snapshot().cart)
+            assertEquals(shiftBefore, ShiftRepository(db).snapshot())
+            assertTrue(db.sales().history().isEmpty())
+            assertEquals("10", db.catalog().balance("p")!!.quantity)
+            assertEquals(1, terminal.charges)
+
+            val current = work.snapshot()
+            work.cart(CartAction.Step(current.cart.lines.single().id, 1), "step-recovered", current.cart.sessionId)
+            val edited = work.snapshot()
+            assertEquals("2", edited.cart.lines.single().quantity)
+            work.park(edited.cartRevision, edited.cart.sessionId, "Отложенный заказ", "park-recovered")
+            val parked = work.snapshot()
+            val order = parked.parked.single()
+            assertEquals(edited.cart.lines, order.cart.lines)
+            work.resume(order.id, order.revision, parked.cartRevision, parked.cart.sessionId, "resume-recovered")
+            work.cart(CartAction.Remove(edited.cart.lines.single().id), "remove-recovered", edited.cart.sessionId)
+            assertTrue(work.snapshot().cart.lines.isEmpty())
+        } finally {
+            db.close()
+            context.deleteDatabase(name)
+        }
+    }
+
+    @Test fun smartXManualReconciliationKeepsEvidenceUntilPaymentIsVerified(): Unit=runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        val terminal = Terminal()
+        try {
+            val draft = seed(db, PaymentInput("card", 200))
+            val payments = SmartXPayments(db, terminal)
+            terminal.saleResponse = { SmartXResult.Unknown(399) }
+            reject { payments.start(draft, terminal.target) }
+            val admin = com.mendelev.mpos.core.access.Administration.session
+            val generation = admin.state.value.generation
+            terminal.statusResponse = SmartXResult.Unknown(hasPaymentEvidence = true)
+            reject { payments.releaseUncharged(draft, generation) }
+            assertTrue(SmartXCheckout(db).load()!!.hasPaymentEvidence)
+            terminal.statusFailure = java.net.SocketTimeoutException()
+            reject { payments.releaseUncharged(draft, generation) }
+            assertTrue(db.sales().history().isEmpty())
+            terminal.statusFailure = null
+            terminal.statusResponse = SmartXResult.Confirmed(terminal.evidence)
+            payments.releaseUncharged(draft, generation)
+            assertNull(SmartXCheckout(db).load())
+            assertEquals(1, db.sales().history().size)
+            assertEquals(1, terminal.charges)
+        } finally { db.close() }
     }
 
     @Test fun smartXRetainsOriginalFailureWhileCheckingTheSameOperation(): Unit=runBlocking {
@@ -195,7 +263,7 @@ class SaleRepositoryTest {
     @Test fun smartXResponseRequiresMatchingAmountMethodAndFiscalDocument() {
         val sale=JSONObject("""{"resultCode":200,"type":"SALE","registerNumberSKO":"123","uid":"fiscal","numberCheck":"78","total":"2.00","payments":[{"type":"Cashless","sum":"2.00"}]}""")
         assertTrue(SmartXProtocol.saleResult(200,sale,"123",200) is SmartXResult.Confirmed)
-        assertTrue(SmartXProtocol.saleResult(200,sale,"123",201) is SmartXResult.Unknown)
+        assertTrue((SmartXProtocol.saleResult(200,sale,"123",201) as SmartXResult.Unknown).hasPaymentEvidence)
         assertTrue(SmartXProtocol.saleResult(200,sale,"456",200) is SmartXResult.Unknown)
         val cash = JSONObject(sale.toString())
         cash.getJSONArray("payments").getJSONObject(0).put("type","Cash").put("sum","5.00")
@@ -208,7 +276,7 @@ class SaleRepositoryTest {
         assertTrue(SmartXProtocol.statusResult(200,status,"same",200) is SmartXResult.Confirmed)
         assertTrue(SmartXProtocol.statusResult(200,status,"other",200) is SmartXResult.Unknown)
         status.getJSONArray("payments").getJSONObject(0).put("type","Cash")
-        assertTrue(SmartXProtocol.statusResult(200,status,"same",200) is SmartXResult.Unknown)
+        assertTrue((SmartXProtocol.statusResult(200,status,"same",200) as SmartXResult.Unknown).hasPaymentEvidence)
     }
 
     @Test fun atomicSaleReplayReopenHistoricalSnapshotAndClosePreview(): Unit=runBlocking {

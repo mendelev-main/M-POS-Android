@@ -10,6 +10,7 @@ import com.mendelev.mpos.smartx.SmartXTerminal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal class SmartXPayments(
     private val db: CatalogDatabase,
@@ -27,10 +28,7 @@ internal class SmartXPayments(
         if (saved.draft.parts.singleOrNull()?.method == "card" && !info.internal) throw CatalogFailure("smartx", "На терминале недоступна встроенная оплата картой")
         val (attempt, payload) = sales.prepareSmartX(saved, target)
         val result = request { terminal.sale(target, payload, attempt.amount, attempt.method, saved.draft.parts.single().given) }
-        val recorded = if (result is SmartXResult.Unknown && result.detail != null) {
-            attempt.copy(saleFailure = result.detail).also { update(saved,attempt,it) }
-        } else attempt
-        resolve(saved, recorded, result)
+        resolve(saved, attempt, result)
     }
 
     suspend fun resume(saved: SavedCheckout): String = operations.withLock {
@@ -56,16 +54,26 @@ internal class SmartXPayments(
             sales.commit(saved,attempt.operationId)
             return@withLock
         }
-        val result = terminal.status(attempt.target,attempt.operationId,attempt.amount,attempt.method,saved.draft.parts.single().given)
+        // A short status check can recover an existing payment. An unavailable terminal cannot veto manual reconciliation.
+        val result = try {
+            withTimeoutOrNull(5_000) {
+                terminal.status(attempt.target, attempt.operationId, attempt.amount, attempt.method, saved.draft.parts.single().given)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
         if (result is SmartXResult.Confirmed) {
-            resolve(saved,attempt,result)
+            resolve(saved, attempt, result)
             return@withLock
         }
-        if (result is SmartXResult.Unknown && !result.canReconcileManually)
-            throw CatalogFailure("smartx","Ответ iKassa не позволяет снять блокировку. Проверьте состояние операции на F20")
+        val checked = if (result is SmartXResult.Unknown) rememberUnknown(saved, attempt, result) else attempt
+        if (checked.hasPaymentEvidence)
+            throw CatalogFailure("smartx", "iKassa вернула признаки оплаты, но данные чека не удалось сверить. Проверьте платёжный документ на F20")
         InstallationGate.write { admin.authorized(permit) { db.withTransaction {
             check(CheckoutRepository(db).load() == saved)
-            attempts.replace(attempt,null)
+            attempts.replace(checked,null)
             db.catalog().audit(AuditEntity(java.util.UUID.randomUUID().toString(),saved.draft.commandId,
                 db.catalog().config()!!.ownerId,"smartx.payment.checked_no_charge",attempt.operationId,System.currentTimeMillis()))
         } } }
@@ -90,8 +98,20 @@ internal class SmartXPayments(
             update(saved, attempt, null)
             throw CatalogFailure("smartx", SmartXProtocol.problem(result.code))
         }
-        is SmartXResult.Unknown -> throw CatalogFailure("smartx", "Результат iKassa пока неизвестен" +
-            (result.code?.let { " (код $it)" } ?: "") + ". Проверьте эту операцию на терминале.")
+        is SmartXResult.Unknown -> {
+            rememberUnknown(saved, attempt, result)
+            throw CatalogFailure("smartx", "Результат iKassa пока неизвестен" +
+                (result.code?.let { " (код $it)" } ?: "") + ". Проверьте эту операцию на терминале.")
+        }
+    }
+
+    private suspend fun rememberUnknown(saved: SavedCheckout, attempt: SmartXAttempt, result: SmartXResult.Unknown): SmartXAttempt {
+        val recorded = attempt.copy(
+            saleFailure = attempt.saleFailure ?: result.detail,
+            hasPaymentEvidence = attempt.hasPaymentEvidence || result.hasPaymentEvidence
+        )
+        if (recorded != attempt) update(saved, attempt, recorded)
+        return recorded
     }
 
     private suspend fun update(saved: SavedCheckout, previous: SmartXAttempt, next: SmartXAttempt?) = InstallationGate.write {

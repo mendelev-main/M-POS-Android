@@ -190,7 +190,7 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
         }
         if(ui.terminalBusy) CircularProgressIndicator()
         else if(confirmNoCharge) {
-            Text("Проверьте на F20 историю банковских операций и незавершённые платежи. Подтверждайте только если списания точно не было.")
+            Text("Проверьте на F20 историю операций. Если оплаты нет и терминал её больше не ожидает, подтвердите снятие блокировки. Это позволит продолжить работу с заказом даже без связи с iKassa.")
             MposButton("Подтверждаю, списания не было",{
                 confirmNoCharge=false
                 model.releaseUncharged(admin.generation)
