@@ -112,7 +112,7 @@ internal object NativeRestoreValidator {
         val docs=db.workspace().documents().associateBy {it.id}
         val validationSource=knownSource ?: WebSourceDocuments.decode(docs.mapValues {it.value.payload})?.withoutPhotoPayloads()
         // Older backups may contain inert documents from the removed print menu.
-        val known=setOf("offline-menu:layout","offline-menu:versions",ManagementContactsCodec.KEY,"current","layout","home","orders","checkout","split-progress",SettingsCodec.KEY,EmployeeCodec.KEY,SupplierCodec.KEY,PurchaseDraftCodec.KEY,PurchaseOrderCodec.KEY,ReceivingCodec.KEY,PostedReceivingCodec.KEY,InventoryCodec.KEY,ShiftCashCodec.KEY,WebSettingsMapping.DEVICE,WebSettingsMapping.COMPANY)
+        val known=setOf("offline-menu:layout","offline-menu:versions",ManagementContactsCodec.KEY,SaleRepository.CASH_SEQUENCE_KEY,"current","layout","home","orders","checkout","split-progress",SettingsCodec.KEY,EmployeeCodec.KEY,SupplierCodec.KEY,PurchaseDraftCodec.KEY,PurchaseOrderCodec.KEY,ReceivingCodec.KEY,PostedReceivingCodec.KEY,InventoryCodec.KEY,ShiftCashCodec.KEY,WebSettingsMapping.DEVICE,WebSettingsMapping.COMPANY)
         WebLegacyHistoryDocuments.decode(docs.mapValues {it.value.payload})
         WebImportedPaymentDocuments.decode(docs.mapValues {it.value.payload})
         // Evidence alone is insufficient: require original source, cash baseline and an active or completed native adoption.
@@ -123,6 +123,9 @@ internal object NativeRestoreValidator {
             if(WebLegacyHistoryDocuments.owns(d.id) || WebImportedPaymentDocuments.owns(d.id) || WebProductMetadataDocuments.owns(d.id))require(d.revision==1L)
             // Part envelopes contain only integer version + escaped text. Fractional source facts are validated by the dedicated codec above.
             strict(d.payload)
+        }
+        docs[SaleRepository.CASH_SEQUENCE_KEY]?.let { sequence ->
+            require(sequence.revision > 0 && JSONObject(sequence.payload).length() == 0)
         }
         for(d in docs.values.filter {SmartXZReportStore.owns(it.id)}) {
             require(d.revision==1L)

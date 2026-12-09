@@ -2757,3 +2757,7 @@ ReceivingTtn/ReceivingTtnImage и состав изображений сохра
 ### Интервал выбора терминала для наличных
 
 Добавлена настройка «Отправка» и счётчик полных наличных продаж в транзакции чека. Прошли debug-сборки, 23 теста SaleViewModelTest и SaleRepositoryTest на Android 16, harness preflight и git diff --check. Физический терминал и внешний вид ещё не проверены.
+
+### Восстановление копий со счётчиком наличных чеков
+
+[Прогон 48372465896](https://github.com/mendelev-main/M-POS-Android/actions/runs/48372465896) остановился на трёх сценариях восстановления. Валидатор теперь распознаёт запись счётчика, проверяет её формат и принимает старые копии без этой записи. На Android 16 прошли 27 тестов IndexSchemaCompatibilityTest, SaleRepositoryTest и SaleViewModelTest. Также прошли 37 тестов инструментов выпуска и harness preflight.

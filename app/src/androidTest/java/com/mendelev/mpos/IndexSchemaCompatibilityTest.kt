@@ -105,6 +105,7 @@ class IndexSchemaCompatibilityTest {
             // AutoMigration is also available to ordinary builders / existing prepackaged data paths.
             db=Room.databaseBuilder(context,CatalogDatabase::class.java,name.path).build();assertEquals(10,db.openHelper.writableDatabase.version)
             assertEquals(before,ShiftRepository(db).snapshot());assertEquals(partial,SplitPaymentRepository(db).load())
+            assertEquals(1L, SaleRepository(db).completedCashSales())
             val current=NativeSnapshotDatabase.capture(db,photos,File(root,"new").apply {mkdir()})
             assertEquals(10,current.schemaVersion);assertEquals(oldHash,NativeSnapshotDatabase.fingerprint(current))
             cash.forEach {assertEquals(it.id,ShiftCashRepository(db).commit(it.command))}

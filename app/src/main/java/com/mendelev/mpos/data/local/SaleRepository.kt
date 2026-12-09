@@ -40,12 +40,16 @@ data class ReceiptSnapshot(val cart: CurrentCart,val checkout: CheckoutDraft,val
     val consumption: Map<String,String>,val products: List<String>,val originalReceiptJson: String?=null,val paymentCorrections: String="[]",val terminalReceipt: String?=null)
 
 class SaleRepository(private val db: CatalogDatabase,private val clock: Clock=Clock.systemDefaultZone(),private val afterWrite: (() -> Unit)?=null) {
+    companion object {
+        internal const val CASH_SEQUENCE_KEY = "cash-sale-sequence"
+    }
+
     private fun conflict(): Nothing=throw CatalogFailure("conflict","Заказ или оплата изменились. Проверьте оплату заново")
     private fun wrote() {afterWrite?.invoke()}
     fun observe()=db.sales().observe()
     suspend fun history()=db.sales().history()
     internal suspend fun completedCashSales(): Long =
-        db.workspace().document("cash-sale-sequence")?.revision ?: 0L
+        db.workspace().documentRevision(CASH_SEQUENCE_KEY) ?: 0L
     suspend fun receipt(id: String)=db.sales().receipt(id)?.let {it to ReceiptCodec.decode(it.payload)}
     suspend fun outcome(command: String)=db.sales().command(command)
     suspend fun unacknowledged(): String?=db.withTransaction {
@@ -151,7 +155,7 @@ class SaleRepository(private val db: CatalogDatabase,private val clock: Clock=Cl
                 .put("receipt",a.evidence.receipt).put("rrn",a.evidence.rrn) })));wrote()
         if (payment.parts.singleOrNull()?.method == "cash") {
             val count = Math.addExact(completedCashSales(), 1L)
-            db.workspace().put(WorkspaceDocument("cash-sale-sequence", count, "{}"))
+            db.workspace().put(WorkspaceDocument(CASH_SEQUENCE_KEY, count, "{}"))
             wrote()
         }
         if(OnlineOrderRepository(db).markPaid(cart.sessionId)) wrote()
