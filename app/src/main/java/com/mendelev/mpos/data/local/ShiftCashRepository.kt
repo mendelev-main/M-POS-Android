@@ -4,7 +4,6 @@ import androidx.room.withTransaction
 import com.mendelev.mpos.core.operations.InstallationGate
 import com.mendelev.mpos.domain.catalog.*
 import com.mendelev.mpos.domain.shift.*
-import com.mendelev.mpos.smartx.SmartXTarget
 import org.json.*
 import java.time.Clock
 import java.util.UUID
@@ -26,18 +25,10 @@ interface ShiftCashAccess {
     suspend fun outcome(c: ShiftCashCommand): String?
     suspend fun commit(c: ShiftCashCommand): String
 }
-class ShiftCashRepository(private val db: CatalogDatabase,private val clock: Clock=Clock.systemDefaultZone(),private val afterWrite: (() -> Unit)?=null,private val afterCommit: (() -> Unit)?=null,
-    private val terminalTarget: ()->SmartXTarget?={null}): ShiftCashAccess {
+class ShiftCashRepository(private val db: CatalogDatabase,private val clock: Clock=Clock.systemDefaultZone(),private val afterWrite: (() -> Unit)?=null,private val afterCommit: (() -> Unit)?=null): ShiftCashAccess {
     override suspend fun history(id: String)=db.withTransaction {ShiftCashRecordStore(db).inShifts(listOf(id)).sortedWith(compareByDescending<ShiftCashMovement> {it.at}.thenByDescending {it.id})}
     override suspend fun outcome(c: ShiftCashCommand): String? = db.withTransaction {c.validate();db.catalog().result(c.commandId)?.let {if(it.fingerprint!=c.fingerprint()) throw CatalogFailure("conflict","Команда уже использована для другой операции");check(ShiftCashRecordStore(db).movement(it.resultId)?.command==c) {"Не найден сохранённый результат наличных"};it.resultId}}
-    override suspend fun commit(c: ShiftCashCommand): String {
-        val target = terminalTarget()
-        if (target == null) return commitLocal(c)
-        outcome(c)?.let { return it }
-        val kind = if(c.type=="deposit") RegisterKind.DEPOSIT else RegisterKind.WITHDRAW
-        return SmartXRegister(db,ShiftRepository(db,clock),this)
-            .start(RegisterCommand(kind,c.commandId,c.revision,c.shiftId,c.actorId,c.amount,note=c.note),target)
-    }
+    override suspend fun commit(c: ShiftCashCommand): String = commitLocal(c)
     internal fun movement(c: ShiftCashCommand,s: ShiftSnapshot): ShiftCashMovement {
         c.validate()
         val active=s.active

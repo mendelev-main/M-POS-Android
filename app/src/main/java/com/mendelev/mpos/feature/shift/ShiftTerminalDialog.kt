@@ -21,12 +21,17 @@ import java.math.BigDecimal
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
 
-@Composable internal fun ShiftTerminalDialog(target: SmartXTarget?, onClose: () -> Unit) {
+@Composable internal fun ShiftTerminalDialog(
+    target: SmartXTarget?, movementsEnabled: Boolean, movementPending: Boolean, movementError: String?,
+    cashVersion: Int, onMovement: (Boolean, String) -> Unit, onDismissError: () -> Unit, onClose: () -> Unit
+) {
     var status by remember(target) { mutableStateOf<SmartXTerminalStatus?>(null) }
     var error by remember(target) { mutableStateOf<String?>(null) }
     var refreshing by remember(target) { mutableStateOf(target != null) }
     var refresh by remember(target) { mutableIntStateOf(0) }
-    LaunchedEffect(target, refresh) {
+    var deposit by remember(target, cashVersion) { mutableStateOf<Boolean?>(null) }
+    var cashAmount by remember(target, cashVersion) { mutableStateOf("") }
+    LaunchedEffect(target, refresh, cashVersion) {
         if (target == null) return@LaunchedEffect
         refreshing = true
         status = null
@@ -38,10 +43,30 @@ import java.time.format.DateTimeFormatter
         finally { refreshing = false }
     }
 
-    MposDialog("Терминал", onClose, maxWidth=680.dp) {
+    val movement = deposit
+    val title = when(movement) {
+        true -> "Внести в терминал"
+        false -> "Изъять из терминала"
+        null -> "Терминал"
+    }
+    fun cancelMovement() { deposit=null;cashAmount="";onDismissError() }
+    MposDialog(title, { if(movement == null) onClose() else cancelMovement() }, closable=!movementPending, maxWidth=680.dp) {
+        if (movement != null) {
+            MposField(cashAmount,{cashAmount=it},"Сумма в BYN",enabled=!movementPending,numeric=true)
+            movementError?.let { MposNotice(it, true) }
+            MposWebActions(::cancelMovement, if(movement) "Внести" else "Изъять",
+                {onMovement(movement,cashAmount)},enabled=!movementPending,saveEnabled=cashAmount.isNotBlank())
+            return@MposDialog
+        }
         if (target == null) Text("Подключите iKassa в сетевых настройках.")
         if (refreshing) Text("Получаем данные F20…")
         error?.let { MposNotice(it, true) }
+        if (movementsEnabled && status?.info?.open == true) {
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                ShiftAction("Внести в терминал",{onDismissError();deposit=true},!movementPending,Modifier.weight(1f),deposit=true)
+                ShiftAction("Изъять из терминала",{onDismissError();deposit=false},!movementPending,Modifier.weight(1f))
+            }
+        }
         status?.let { data ->
             Column(Modifier.fillMaxWidth().heightIn(max=440.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement=Arrangement.spacedBy(12.dp)) {

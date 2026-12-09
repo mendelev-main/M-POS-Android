@@ -15,7 +15,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -203,22 +205,34 @@ internal fun receiptPaymentLabel(snapshot: ReceiptSnapshot): String = when(snaps
 /** Same 23dp height as fulfilment/payment badges; compact percentage symbol only. */
 @Composable private fun ReceiptDiscountSticker() {
     val dark=isMposDarkTheme()
-    ReceiptCircleSticker("%", Modifier.testTag("receiptDiscount").semantics {contentDescription="В чеке применена скидка"},
+    ReceiptCircleSticker(Modifier.testTag("receiptDiscount").semantics {contentDescription="В чеке применена скидка"},
         if(dark) Color(0xFF4A3B16) else Color(0xFFFFF0B8),
         if(dark) Color(0xFFFFE58A) else Color(0xFF6B5200),
-        if(dark) Color(0xFF8D752B) else Color(0xFFE3B82F))
+        if(dark) Color(0xFF8D752B) else Color(0xFFE3B82F)) {
+        Text("%", fontSize=12.sp, lineHeight=14.sp, fontWeight=FontWeight.ExtraBold)
+    }
 }
 
 @Composable private fun ReceiptTerminalSticker() {
     val dark=isMposDarkTheme()
-    ReceiptCircleSticker("✓", Modifier.semantics {contentDescription="Оплата подтверждена терминалом iKassa"},
+    ReceiptCircleSticker(Modifier.semantics {contentDescription="Оплата подтверждена терминалом iKassa"},
         if(dark) Color(0xFF183D32) else Color(0xFFDCF6E8),
         if(dark) Color(0xFF87E5BD) else Color(0xFF126644),
-        if(dark) Color(0xFF387E64) else Color(0xFF83C6AA))
+        if(dark) Color(0xFF387E64) else Color(0xFF83C6AA)) {
+        val ink = LocalContentColor.current
+        Canvas(Modifier.size(12.dp)) {
+            val check = Path().apply {
+                moveTo(size.width * 0.13f, size.height * 0.52f)
+                lineTo(size.width * 0.38f, size.height * 0.77f)
+                lineTo(size.width * 0.87f, size.height * 0.23f)
+            }
+            drawPath(check, ink, style=Stroke(width=1.8.dp.toPx()))
+        }
+    }
 }
 
-@Composable private fun ReceiptCircleSticker(symbol: String, modifier: Modifier, background: Color, foreground: Color, outline: Color) {
+@Composable private fun ReceiptCircleSticker(modifier: Modifier, background: Color, foreground: Color, outline: Color, content: @Composable () -> Unit) {
     Surface(modifier.size(23.dp),shape=RoundedCornerShape(100.dp),color=background,contentColor=foreground,border=BorderStroke(1.dp,outline)) {
-        Box(contentAlignment=Alignment.Center) {Text(symbol,fontSize=12.sp,lineHeight=14.sp,fontWeight=FontWeight.ExtraBold)}
+        Box(contentAlignment=Alignment.Center) { content() }
     }
 }

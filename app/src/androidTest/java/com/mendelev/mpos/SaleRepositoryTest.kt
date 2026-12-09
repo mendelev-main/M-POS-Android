@@ -112,9 +112,18 @@ class SaleRepositoryTest {
         val terminal=Terminal()
         try {
             val saved=seed(db,PaymentInput("card",200))
-            terminal.saleResponse={ SmartXResult.Rejected(440) }
-            reject { SmartXPayments(db,terminal).start(saved,terminal.target) }
+            terminal.saleResponse = {
+                SmartXProtocol.saleResult(400, JSONObject().put("type", "SALE").put("resultCode", 440),
+                    terminal.target.register, 200)
+            }
+            try {
+                SmartXPayments(db, terminal).start(saved, terminal.target)
+                fail("Expected terminal cancellation")
+            } catch (e: CatalogFailure) {
+                assertEquals("smartx-cancelled", e.kind)
+            }
             assertNull(SmartXCheckout(db).load())
+            assertEquals(saved, CheckoutRepository(db).load())
             val refused=terminal.operation
             terminal.saleResponse={ SmartXResult.Confirmed(terminal.evidence) }
             val fault=SaleRepository(db,afterWrite={throw java.io.IOException("write failure")})
@@ -148,7 +157,7 @@ class SaleRepositoryTest {
         } finally { db.close() }
     }
 
-    @Test fun reconciledNoChargeUnlocksOrderWithoutCreatingReceiptOrChangingStock(): Unit=runBlocking {
+    @Test fun closingUnresolvedPaymentAllowsCashWithoutCreatingReceiptOrChangingStock(): Unit=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
         try {
             val terminal=Terminal()
@@ -156,12 +165,8 @@ class SaleRepositoryTest {
             val payments=SmartXPayments(db,terminal)
             terminal.saleResponse={ SmartXResult.Unknown(399) }
             reject {payments.start(draft,terminal.target)}
-            val admin=com.mendelev.mpos.core.access.Administration.session
-            val generation=admin.state.value.generation
             terminal.statusResponse=SmartXResult.Unknown(499)
-            reject {payments.releaseUncharged(draft,generation-1)}
-            assertNotNull(SmartXCheckout(db).load())
-            payments.releaseUncharged(draft,generation)
+            payments.closePayment(draft)
             assertNull(SmartXCheckout(db).load())
             assertEquals(1,terminal.charges)
             assertTrue(db.sales().history().isEmpty())
@@ -186,8 +191,7 @@ class SaleRepositoryTest {
             db.close()
             db = open()
             terminal.statusFailure = java.net.SocketTimeoutException()
-            val admin = com.mendelev.mpos.core.access.Administration.session
-            SmartXPayments(db, terminal).releaseUncharged(CheckoutRepository(db).load()!!, admin.state.value.generation)
+            SmartXPayments(db, terminal).closePayment(CheckoutRepository(db).load()!!)
 
             val work = WorkspaceRepository(db)
             assertNull(SmartXCheckout(db).load())
@@ -214,7 +218,7 @@ class SaleRepositoryTest {
         }
     }
 
-    @Test fun smartXManualReconciliationKeepsEvidenceUntilPaymentIsVerified(): Unit=runBlocking {
+    @Test fun closingTerminalPaymentKeepsEvidenceUntilPaymentIsVerified(): Unit=runBlocking {
         val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
         val terminal = Terminal()
         try {
@@ -222,17 +226,15 @@ class SaleRepositoryTest {
             val payments = SmartXPayments(db, terminal)
             terminal.saleResponse = { SmartXResult.Unknown(399) }
             reject { payments.start(draft, terminal.target) }
-            val admin = com.mendelev.mpos.core.access.Administration.session
-            val generation = admin.state.value.generation
             terminal.statusResponse = SmartXResult.Unknown(hasPaymentEvidence = true)
-            reject { payments.releaseUncharged(draft, generation) }
+            reject { payments.closePayment(draft) }
             assertTrue(SmartXCheckout(db).load()!!.hasPaymentEvidence)
             terminal.statusFailure = java.net.SocketTimeoutException()
-            reject { payments.releaseUncharged(draft, generation) }
+            reject { payments.closePayment(draft) }
             assertTrue(db.sales().history().isEmpty())
             terminal.statusFailure = null
             terminal.statusResponse = SmartXResult.Confirmed(terminal.evidence)
-            payments.releaseUncharged(draft, generation)
+            payments.closePayment(draft)
             assertNull(SmartXCheckout(db).load())
             assertEquals(1, db.sales().history().size)
             assertEquals(1, terminal.charges)
@@ -256,6 +258,22 @@ class SaleRepositoryTest {
             assertEquals(1,terminal.charges)
             assertTrue(db.sales().history().isEmpty())
         } finally {db.close()}
+    }
+
+    @Test fun cashTerminalDefaultFollowsSavedIntervalAndBaseline() {
+        val target = Terminal().target
+        val cash = setOf(SmartXIntegration.CASH)
+        val third = SmartXConfiguration(target, cash, cashSendEvery = 3, cashSendBaseline = 10)
+        val restored = SmartXConfiguration.fromJson(third.json())
+        assertFalse(restored.sendNextCashSale(11))
+        assertTrue(restored.sendNextCashSale(12))
+        assertFalse(restored.sendNextCashSale(13))
+        assertTrue(restored.sendNextCashSale(15))
+        val fifth = restored.copy(cashSendEvery = 5, cashSendBaseline = 16)
+        assertFalse(fifth.sendNextCashSale(19))
+        assertTrue(fifth.sendNextCashSale(20))
+        assertFalse(fifth.copy(integrations = emptySet()).sendNextCashSale(20))
+        assertFalse(SmartXConfiguration(target, cash).sendNextCashSale(20))
     }
 
     @Test fun smartXRestoresLegacyEndpointWithDefaultPort() {
@@ -405,13 +423,14 @@ class SaleRepositoryTest {
         val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
         try {
             val draft=seed(db);val work=WorkspaceRepository(db).snapshot();val shift=ShiftRepository(db).snapshot();val balance=db.catalog().balance("p")
-            // Receipt, reference, balance, movement, register, current, checkout, result, audit.
-            for(boundary in 1..9) {
+            // Receipt, cash counter, reference, balance, movement, register, current, checkout, result, audit.
+            for(boundary in 1..10) {
                 var writes=0
                 try {SaleRepository(db,afterWrite={if(++writes==boundary) throw java.io.IOException("write")}).commit(draft);fail()} catch(_:java.io.IOException) {}
                 assertEquals(work,WorkspaceRepository(db).snapshot());assertEquals(shift,ShiftRepository(db).snapshot())
                 assertEquals(balance,db.catalog().balance("p"));assertEquals(draft,CheckoutRepository(db).load())
                 assertNull(db.catalog().result("sale"));assertTrue(db.sales().history().isEmpty());assertEquals(1,db.catalog().movementCount("p"))
+                assertEquals(0L, SaleRepository(db).completedCashSales())
             }
             db.openHelper.writableDatabase.execSQL("CREATE TEMP TRIGGER refuse_sale BEFORE INSERT ON receipts BEGIN SELECT RAISE(ABORT, 'injected'); END")
             try {SaleRepository(db).commit(draft);fail()} catch(_:android.database.sqlite.SQLiteException) {}
@@ -419,6 +438,7 @@ class SaleRepositoryTest {
             db.openHelper.writableDatabase.execSQL("DROP TRIGGER refuse_sale")
             val ids=coroutineScope {(1..2).map {async(Dispatchers.IO) {SaleRepository(db).commit(draft)}}.awaitAll()}
             assertEquals(1,ids.distinct().size);assertEquals(1,db.sales().history().size);assertEquals("9",db.catalog().balance("p")!!.quantity)
+            assertEquals(1L, SaleRepository(db).completedCashSales())
         } finally {db.close()}
     }
     @Test fun stockChangesAndClosedShiftCannotBeSilentlyPaid(): Unit=runBlocking {

@@ -16,6 +16,8 @@ class ShiftViewModel(private val repo: ShiftRepository,private val cash: ShiftCa
     private val mutable=MutableStateFlow(ShiftUi());val state=mutable.asStateFlow()
     private val closePreview=MutableStateFlow<SmartXInfo?>(null)
     internal val terminalClosePreview=closePreview.asStateFlow()
+    private val terminalCashChanges=MutableStateFlow(0)
+    internal val terminalCashVersion=terminalCashChanges.asStateFlow()
     private val feedback=com.mendelev.mpos.core.ui.TransientMessages(viewModelScope)
     val notices=feedback.state
     private var watcher: Job?=null
@@ -86,8 +88,11 @@ class ShiftViewModel(private val repo: ShiftRepository,private val cash: ShiftCa
                 loadTerminalPending()
                 when(command.kind) {
                     RegisterKind.DEPOSIT, RegisterKind.WITHDRAW -> {
-                        mutable.update {it.copy(cashUnresolved=command.cashCommand())}
-                        cashSaved()
+                        if (command.terminalOnly) terminalCashSaved()
+                        else {
+                            mutable.update {it.copy(cashUnresolved=command.cashCommand())}
+                            cashSaved()
+                        }
                     }
                     RegisterKind.OPEN, RegisterKind.CLOSE -> {
                         publish(snapshot)
@@ -104,6 +109,29 @@ class ShiftViewModel(private val repo: ShiftRepository,private val cash: ShiftCa
     }
 
     fun dismiss() {mutable.update {it.copy(message=null)}}
+    internal fun moveTerminalCash(deposit: Boolean, amount: String) {
+        val ui = state.value
+        if (ui.loading || ui.pending || ui.fatal || ui.terminalPending != null || ui.cashUnresolved != null || ui.cashForm!=null) return
+        mutable.update { it.copy(pending=true, message=null) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val kind = if(deposit) RegisterKind.DEPOSIT else RegisterKind.WITHDRAW
+                    repo.moveTerminalCash(UUID.randomUUID().toString(),kind,ShiftRules.cash(amount))
+                }
+                terminalCashSaved()
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                loadTerminalPending()
+                mutable.update { it.copy(message=if(e is CatalogFailure) e.message else "Не удалось выполнить операцию на F20") }
+            } finally { mutable.update { it.copy(pending=false) } }
+        }
+    }
+
+    private fun terminalCashSaved() {
+        terminalCashChanges.update { it+1 }
+        feedback.show("Наличные в F20 обновлены")
+    }
     private fun command(block: suspend (String) -> Unit,done: () -> Unit) {
         if(state.value.loading || state.value.pending || state.value.fatal || state.value.cashForm!=null || state.value.cashUnresolved!=null || state.value.terminalPending!=null) return
         mutable.update {it.copy(pending=true,message=null)}

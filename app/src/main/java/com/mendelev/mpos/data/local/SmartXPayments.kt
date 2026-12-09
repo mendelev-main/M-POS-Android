@@ -47,11 +47,9 @@ internal class SmartXPayments(
         resolve(saved, attempt, request { terminal.status(attempt.target, attempt.operationId, attempt.amount, attempt.method, saved.draft.parts.single().given) })
     }
 
-    /** An administrator reconciles a verified absence of payment. Never discard terminal proof. */
-    suspend fun releaseUncharged(saved: SavedCheckout, generation: Long) = operations.withLock {
-        val admin = com.mendelev.mpos.core.access.Administration.session
-        val permit = com.mendelev.mpos.core.access.AdminAuthorization(admin,generation)
-        permit.requireCurrent()
+    /** Closing an unresolved payment checks for a receipt before releasing the checkout. */
+    suspend fun closePayment(saved: SavedCheckout) = operations.withLock {
+        if (sales.outcome(saved.draft.commandId) != null) return@withLock
         val attempt = db.withTransaction {
             check(CheckoutRepository(db).load() == saved)
             checkNotNull(attempts.load())
@@ -60,7 +58,7 @@ internal class SmartXPayments(
             sales.commit(saved,attempt.operationId)
             return@withLock
         }
-        // A short status check can recover an existing payment. An unavailable terminal cannot veto manual reconciliation.
+        // A short status check can recover an existing payment. An unavailable terminal does not prevent closing an attempt without payment evidence.
         val result = try {
             withTimeoutOrNull(5_000) {
                 terminal.status(attempt.target, attempt.operationId, attempt.amount, attempt.method, saved.draft.parts.single().given)
@@ -76,13 +74,13 @@ internal class SmartXPayments(
         }
         val checked = if (result is SmartXResult.Unknown) rememberUnknown(saved, attempt, result) else attempt
         if (checked.hasPaymentEvidence)
-            throw CatalogFailure("smartx", "iKassa вернула признаки оплаты, но данные чека не удалось сверить. Проверьте платёжный документ на F20")
-        InstallationGate.write { admin.authorized(permit) { db.withTransaction {
+            throw CatalogFailure("smartx", "Терминал вернул признаки оплаты, но данные чека не удалось сверить. Проверьте платёжный документ на терминале")
+        InstallationGate.write { db.withTransaction {
             check(CheckoutRepository(db).load() == saved)
             attempts.replace(checked,null)
             db.catalog().audit(AuditEntity(java.util.UUID.randomUUID().toString(),saved.draft.commandId,
-                db.catalog().config()!!.ownerId,"smartx.payment.checked_no_charge",attempt.operationId,System.currentTimeMillis()))
-        } } }
+                saved.draft.actorId,"smartx.payment.closed_unresolved",attempt.operationId,System.currentTimeMillis()))
+        } }
     }
 
     private suspend fun request(block: suspend () -> SmartXResult): SmartXResult = try {
@@ -102,11 +100,11 @@ internal class SmartXPayments(
         }
         is SmartXResult.Rejected -> {
             update(saved, attempt, null)
-            throw CatalogFailure("smartx", SmartXProtocol.problem(result.code, "SALE"))
+            throw CatalogFailure(if (result.code == 440) "smartx-cancelled" else "smartx", SmartXProtocol.problem(result.code, "SALE"))
         }
         is SmartXResult.Unknown -> {
             rememberUnknown(saved, attempt, result)
-            throw CatalogFailure("smartx", "Результат iKassa пока неизвестен" +
+            throw CatalogFailure("smartx", "Результат оплаты пока неизвестен" +
                 (result.code?.let { " (код $it)" } ?: "") + ". Проверьте эту операцию на терминале.")
         }
     }

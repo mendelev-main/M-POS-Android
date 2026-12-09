@@ -37,6 +37,8 @@ internal fun SmartXSettingsCard(modifier: Modifier, generation: Long, onSaved: (
     var ip by remember { mutableStateOf(target?.ip.orEmpty()) }
     var portInput by remember { mutableStateOf((target?.port ?: SmartXTarget.DEFAULT_PORT).toString()) }
     var integrations by remember { mutableStateOf(config?.integrations ?: setOf(SmartXIntegration.CARD)) }
+    var cashSendInput by remember { mutableStateOf((config?.cashSendEvery ?: 0).toString()) }
+    val cashSendEvery = cashSendInput.toIntOrNull()
     var pin by remember { mutableStateOf("") }
     var verified by remember { mutableStateOf<SmartXInfo?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -112,6 +114,12 @@ internal fun SmartXSettingsCard(modifier: Modifier, generation: Long, onSaved: (
                 }, enabled = enabled && !busy)
             }
         }
+        if (enabled && SmartXIntegration.CASH in integrations) {
+            MposField(cashSendInput, { value -> cashSendInput = value.filter { it in '0'..'9' }.take(9) },
+                "Отправка", enabled = !busy, numeric = true)
+            Text("Номер чека в цикле оплаты наличными. Например, 5 — каждый пятый чек. 0 — только вручную.",
+                style = MaterialTheme.typography.bodySmall)
+        }
         }
         status?.let { MposNotice(it) }
         problem?.let { MposNotice(it, true) }
@@ -122,13 +130,14 @@ internal fun SmartXSettingsCard(modifier: Modifier, generation: Long, onSaved: (
                 val selected = if (!enabled) null else {
                     val destination = if (unchangedTarget != null && previous?.integrations?.containsAll(integrations) == true) unchangedTarget
                         else (verified ?: checkTerminal()).target
-                    SmartXConfiguration(destination, integrations)
+                    SmartXConfiguration(destination, integrations, cashSendEvery ?: previous?.cashSendEvery ?: 0)
                 }
                 withContext(Dispatchers.IO) { settings.save(selected, generation) }
-                config = selected
+                config = settings.read()
                 editing = false
                 onSaved("Настройки терминала сохранены")
             }
-        }, Modifier.fillMaxWidth(), enabled = !busy && (!enabled || validEndpoint), busy = busy)
+        }, Modifier.fillMaxWidth(), enabled = !busy && (!enabled || validEndpoint &&
+            (SmartXIntegration.CASH !in integrations || cashSendEvery != null)), busy = busy)
     }
 }

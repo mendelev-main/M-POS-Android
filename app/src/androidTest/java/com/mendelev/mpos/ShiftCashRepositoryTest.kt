@@ -16,6 +16,20 @@ class ShiftCashRepositoryTest {
     private fun memory()=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
     private suspend fun open(db: CatalogDatabase): ShiftRepository {val r=ShiftRepository(db);r.initializeCashierFixture();val s=r.snapshot();r.open("open",s.revision,null,s.ownerId);return r}
     private suspend fun command(r: ShiftRepository,id: String="deposit",type: String="deposit",amount: Long=10000): ShiftCashCommand {val s=r.snapshot();return ShiftCashCommand(id,s.active!!.id,s.revision,s.ownerId,type,amount,"Размен")}
+    @Test fun manualCashAccessNeverConsultsTerminalSettings(): Unit=runBlocking {
+        val db=memory()
+        try {
+            val shifts=open(db)
+            val connected=ShiftRepository(db,terminalTarget={error("Manual cash must never consult F20 settings")})
+            val cash=connected.cashAccess()
+            val deposit=command(shifts)
+            cash.commit(deposit)
+            cash.commit(command(shifts,"withdraw","withdrawal",500))
+            assertEquals(9500L,shifts.snapshot().currentCash)
+            assertEquals(2,cash.history(deposit.shiftId).size)
+            assertNull(SmartXRegisterStore(db).load())
+        } finally {db.close()}
+    }
     @Test fun manualCashCombinesWithRealSaleAndRefundWithoutDoubleCounting(): Unit=runBlocking {
         val db=memory()
         try {

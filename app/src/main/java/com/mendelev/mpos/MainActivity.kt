@@ -219,7 +219,8 @@ fun FoundationScreen(fixtureUrl: String? = null) {
                             @Suppress("UNCHECKED_CAST")
                             override fun <T: ViewModel> create(modelClass: Class<T>): T = com.mendelev.mpos.feature.sale.SaleViewModel(
                                 com.mendelev.mpos.data.local.CatalogDatabase.get(context.applicationContext),{work,discounts->com.mendelev.mpos.backend.LoyaltyCheckout.verify(context.applicationContext,work,discounts)},
-                                smartXTarget=com.mendelev.mpos.smartx.SmartXSettings(context)::target) as T
+                                smartXTarget=com.mendelev.mpos.smartx.SmartXSettings(context)::target,
+                                cashTerminalDefault=com.mendelev.mpos.smartx.SmartXSettings(context)::defaultCashTerminal) as T
                         })
                         val refunds: com.mendelev.mpos.feature.sale.RefundViewModel = viewModel(factory=object: ViewModelProvider.Factory {
                             @Suppress("UNCHECKED_CAST")

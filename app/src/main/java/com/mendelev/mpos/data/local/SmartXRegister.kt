@@ -21,18 +21,21 @@ internal enum class RegisterKind(val wire: String, val label: String, val status
 
 internal data class RegisterCommand(
     val kind: RegisterKind, val id: String, val revision: Long, val shift: String?, val actor: String,
-    val amount: Long = 0, val token: String = "", val note: String = "", val currency: String = "BYN"
+    val amount: Long = 0, val token: String = "", val note: String = "", val currency: String = "BYN",
+    val terminalOnly: Boolean = false
 ) {
     fun cashCommand() = ShiftCashCommand(id, checkNotNull(shift), revision, actor,
         if (kind == RegisterKind.DEPOSIT) "deposit" else "withdrawal", amount, note)
 
     fun json() = JSONObject().put("kind", kind.name).put("id", id).put("revision", revision)
         .put("shift", shift).put("actor", actor).put("amount", amount).put("token", token).put("note", note).put("currency", currency)
+        .put("terminalOnly", terminalOnly)
 
     companion object {
         fun fromJson(j: JSONObject) = RegisterCommand(RegisterKind.valueOf(j.getString("kind")), j.getString("id"),
             j.getLong("revision"), j.optString("shift").takeIf { it.isNotBlank() }, j.getString("actor"),
-            j.getLong("amount"), j.getString("token"), j.getString("note"), j.optString("currency", "BYN"))
+            j.getLong("amount"), j.getString("token"), j.getString("note"), j.optString("currency", "BYN"),
+            j.optBoolean("terminalOnly"))
     }
 }
 
@@ -199,6 +202,15 @@ internal class SmartXRegister(
             throw CatalogFailure("smartx", "В iKassa уже открыта смена. Сверьте её перед открытием новой")
         if (command.kind != RegisterKind.OPEN && !info.open)
             throw CatalogFailure("smartx", "Откройте смену в iKassa")
+        if (command.terminalOnly) {
+            require(command.kind == RegisterKind.DEPOSIT || command.kind == RegisterKind.WITHDRAW)
+            if (command.amount !in 1..9_999_999_999_999L) throw CatalogFailure("smartx", "Введите допустимую сумму для F20")
+            if (command.kind == RegisterKind.WITHDRAW) {
+                val balance = info.cashByCurrency[command.currency]
+                    ?: throw CatalogFailure("smartx", "F20 не сообщил остаток наличных")
+                if (command.amount > balance) throw CatalogFailure("smartx", "На F20 недостаточно наличных")
+            }
+        }
         val withdrawals = if (command.kind == RegisterKind.CLOSE) {
             if (approved != null && (approved.target != info.target || approved.openShiftNumber != info.openShiftNumber ||
                     approved.openedAt != info.openedAt || approved.cashByCurrency != info.cashByCurrency))
@@ -214,7 +226,7 @@ internal class SmartXRegister(
             readyToClose=command.kind==RegisterKind.CLOSE && withdrawals.isEmpty())
         InstallationGate.write { db.withTransaction {
             SplitPaymentRepository(db).requireNone()
-            shifts.validateTerminalCommand(command, cash)
+            if (!command.terminalOnly) shifts.validateTerminalCommand(command, cash)
             store.replace(null, attempt)
         } }
         if (withdrawals.isNotEmpty()) sendNextWithdrawal(attempt)
@@ -307,7 +319,10 @@ internal class SmartXRegister(
         when (kind) {
             RegisterKind.OPEN -> shifts.openLocal(id,revision,shift,actor,attempt)
             RegisterKind.CLOSE -> shifts.closeLocal(id,checkNotNull(shift),revision,token,amount,actor,attempt)
-            RegisterKind.DEPOSIT, RegisterKind.WITHDRAW -> cash.commitLocal(cashCommand(),attempt)
+            RegisterKind.DEPOSIT, RegisterKind.WITHDRAW -> if(terminalOnly) {
+                InstallationGate.write { db.withTransaction { store.consume(attempt,id) } }
+                id
+            } else cash.commitLocal(cashCommand(),attempt)
         }
     }
 }

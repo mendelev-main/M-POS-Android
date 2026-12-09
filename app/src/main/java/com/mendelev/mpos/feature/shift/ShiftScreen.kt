@@ -20,6 +20,7 @@ import com.mendelev.mpos.domain.shift.ShiftRules
     val ui by model.state.collectAsStateWithLifecycle();val s=ui.snapshot
     val notice by model.notices.collectAsStateWithLifecycle()
     val terminalClosePreview by model.terminalClosePreview.collectAsStateWithLifecycle()
+    val terminalCashVersion by model.terminalCashVersion.collectAsStateWithLifecycle()
     val printerContext=androidx.compose.ui.platform.LocalContext.current
     val printer=remember {com.mendelev.mpos.print.PrintRuntime.get(printerContext)}
     val printStatus by printer.status.collectAsStateWithLifecycle()
@@ -62,7 +63,7 @@ import com.mendelev.mpos.domain.shift.ShiftRules
                 if(data!=null) ShiftOverview(data,!ui.pending && ui.cashForm==null && ui.cashUnresolved==null && ui.terminalPending==null,
                     !ui.staffLoading && ui.staffMessage==null && ui.cashiers.isNotEmpty(),admin.active,::open,::close,
                     {model.cashOpen("deposit")},{model.cashOpen("withdrawal")},{printer.clearStatus();printer.drawer();planned="Кассовый ящик"},{report=it},
-                    onTerminal={showTerminal=true},historyLoading=ui.historyLoading,historyMessage=ui.historyMessage,onMore=model::loadMoreHistory)
+                    onTerminal={model.dismiss();showTerminal=true},historyLoading=ui.historyLoading,historyMessage=ui.historyMessage,onMore=model::loadMoreHistory)
                 else if(ui.dashboardMessage==null) Text("Загрузка итогов смены…")
                 if(s.active==null) {
                     ui.staffMessage?.let {MposNotice(it,true);MposButton("Повторить чтение сотрудников",model::loadCashiers)}
@@ -74,7 +75,13 @@ import com.mendelev.mpos.domain.shift.ShiftRules
             }
         }
     }
-    if(showTerminal) ShiftTerminalDialog(com.mendelev.mpos.smartx.SmartXSettings(printerContext).read()?.target) { showTerminal=false }
+    if(showTerminal && ui.terminalPending==null) {
+        val configuration = com.mendelev.mpos.smartx.SmartXSettings(printerContext).read()
+        ShiftTerminalDialog(configuration?.target,
+            movementsEnabled=configuration?.integrations?.contains(com.mendelev.mpos.smartx.SmartXIntegration.MOVEMENTS)==true,
+            movementPending=ui.pending, movementError=ui.message, cashVersion=terminalCashVersion,
+            onMovement=model::moveTerminalCash, onDismissError=model::dismiss) { showTerminal=false;model.dismiss() }
+    }
     MposTopNotice(notice)
     }
     val cashForm=ui.cashForm

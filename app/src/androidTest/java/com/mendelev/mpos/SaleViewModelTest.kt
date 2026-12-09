@@ -9,13 +9,15 @@ import com.mendelev.mpos.domain.sale.*
 import com.mendelev.mpos.domain.shift.*
 import com.mendelev.mpos.domain.workspace.*
 import com.mendelev.mpos.feature.sale.*
+import com.mendelev.mpos.smartx.SmartXIntegration
+import com.mendelev.mpos.smartx.SmartXTarget
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
 import org.junit.Test
 
 class SaleViewModelTest {
-    @Test fun cashButtonCommitsOnceWithoutConfirmationDialog(): Unit=runBlocking {
+    @Test fun cashCanStayLocalWhenTerminalIsEnabledAndNeverFallsBackWhenUnavailable(): Unit=runBlocking {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build();val store=ViewModelStore()
         try {
@@ -24,16 +26,37 @@ class SaleViewModelTest {
             val work=WorkspaceRepository(db);work.initialize()
             val shifts=ShiftRepository(db);shifts.initializeCashierFixture();shifts.open("open",0,null,shifts.snapshot().ownerId)
             work.cart(CartAction.Add("p",1,emptySet(),null,"line"),"add",work.snapshot().cart.sessionId)
+            var terminal: SmartXTarget? = null
+            var terminalLookups = 0
             val model=withContext(Dispatchers.Main) {ViewModelProvider(store,object: ViewModelProvider.Factory {
-                @Suppress("UNCHECKED_CAST") override fun <T: ViewModel> create(modelClass: Class<T>): T=SaleViewModel(db) as T
+                @Suppress("UNCHECKED_CAST") override fun <T: ViewModel> create(modelClass: Class<T>): T =
+                    SaleViewModel(db, smartXTarget = { integration ->
+                        check(integration == SmartXIntegration.CASH)
+                        terminalLookups++
+                        terminal
+                    }) as T
             })[SaleViewModel::class.java]}
             withTimeout(20_000) {model.state.first {!it.loading && !it.pending}}
-            withContext(Dispatchers.Main) {model.edit {it.copy(mode="cash",given="50")};model.prepare(autoCommit=true)}
+            withContext(Dispatchers.Main) {
+                model.edit { it.copy(given = "50") }
+                model.payCash(useTerminal = true)
+            }
+            val unavailable = withTimeout(20_000) { model.state.first { !it.pending } }
+            assertNotNull(unavailable.message)
+            assertTrue(db.sales().history().isEmpty())
+            assertEquals(0L, SaleRepository(db).completedCashSales())
+            assertEquals(1, terminalLookups)
+            terminal = SmartXTarget("192.168.10.20", "test-register", "test-serial")
+            withContext(Dispatchers.Main) { model.payCash(useTerminal = false) }
             withTimeout(20_000) {model.state.first {it.completed!=null && !it.pending}}
             assertEquals("9",db.catalog().balance("p")!!.quantity)
             assertEquals(2000L,shifts.snapshot().currentCash)
-            withContext(Dispatchers.Main) {model.prepare(autoCommit=true)}
+            assertNull(model.state.value.completed?.second?.terminalReceipt)
+            assertEquals(1L, SaleRepository(db).completedCashSales())
+            assertEquals(1, terminalLookups)
+            withContext(Dispatchers.Main) {model.payCash(useTerminal = false)}
             assertEquals("9",db.catalog().balance("p")!!.quantity)
+            assertEquals(1L, SaleRepository(db).completedCashSales())
             var left=false
             withContext(Dispatchers.Main) {model.finish {left=true}}
             withTimeout(20_000) {model.state.first {!it.pending && left}}

@@ -17,10 +17,18 @@ class ShiftRepository(private val db: CatalogDatabase,private val clock: Clock=C
     private val dao=db.shifts()
     suspend fun dashboard(before: ShiftHistoryCursor?=null)=db.shiftDashboard(before)
     fun employeeAccess(): EmployeeAccess=EmployeeRepository(db)
-    fun cashAccess(): ShiftCashAccess=ShiftCashRepository(db,clock,terminalTarget={terminalTarget(SmartXIntegration.MOVEMENTS)})
+    fun cashAccess(): ShiftCashAccess=ShiftCashRepository(db,clock)
     private fun register() = SmartXRegister(db,this,ShiftCashRepository(db,clock))
     internal suspend fun pendingTerminal() = SmartXRegisterStore(db).load()
     internal suspend fun resumeTerminal() = register().resume()
+    internal suspend fun moveTerminalCash(id: String, kind: RegisterKind, amount: Long) {
+        val target = terminalTarget(SmartXIntegration.MOVEMENTS)
+            ?: throw CatalogFailure("smartx", "Включите внесение и изъятие для iKassa в сетевых настройках")
+        val current = snapshot()
+        val shift = current.active
+        register().start(RegisterCommand(kind, id, current.revision, shift?.id, shift?.actorId ?: current.ownerId,
+            amount, terminalOnly = true), target)
+    }
     internal suspend fun authorizeTerminal(pin: String) {
         val target = checkNotNull(pendingTerminal()).target
         com.mendelev.mpos.smartx.SmartXHttp.authorize(target.ip,target.port,pin)

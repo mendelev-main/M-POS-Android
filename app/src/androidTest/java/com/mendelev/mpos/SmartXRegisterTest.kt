@@ -50,6 +50,33 @@ class SmartXRegisterTest {
         try { block(); fail("Expected refusal") } catch (_: CatalogFailure) {}
     }
 
+    @Test fun terminalOnlyMovementsKeepLocalCashUnchangedAfterRecovery(): Unit = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
+        try {
+            val shifts = ShiftRepository(db)
+            shifts.initializeCashierFixture()
+            val local = shifts.snapshot()
+            val shiftId = shifts.open("open",local.revision,null,local.ownerId)
+            val state = shifts.snapshot()
+            val cash = ShiftCashRepository(db)
+            val terminal = Terminal().apply { opened = true; terminalCash = 5000 }
+            val register = SmartXRegister(db,shifts,cash,terminal)
+            val deposit = RegisterCommand(RegisterKind.DEPOSIT,"deposit",state.revision,shiftId,state.ownerId,1000,terminalOnly=true)
+            val withdrawal = deposit.copy(kind=RegisterKind.WITHDRAW,id="withdraw",amount=2000)
+            rejects { register.start(withdrawal.copy(amount=5500),terminal.target) }
+            assertTrue(terminal.sent.isEmpty())
+            register.start(deposit,terminal.target)
+            terminal.onSend = { throw java.net.SocketTimeoutException() }
+            rejects { register.start(withdrawal,terminal.target) }
+            assertEquals(withdrawal,SmartXRegisterStore(db).load()?.command)
+            assertEquals(withdrawal,SmartXRegister(db,shifts,cash,terminal).resume())
+            assertEquals(listOf(RegisterKind.DEPOSIT,RegisterKind.WITHDRAW),terminal.sent)
+            assertEquals(state,shifts.snapshot())
+            assertTrue(cash.history(shiftId).isEmpty())
+            assertNull(SmartXRegisterStore(db).load())
+        } finally { db.close() }
+    }
+
     @Test fun closeWithdrawsTerminalBalanceWithoutPostingALocalCashMovement(): Unit = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
         try {
@@ -332,8 +359,10 @@ class SmartXRegisterTest {
         val old = SmartXConfiguration.fromJson(legacy)
         assertEquals(setOf(SmartXIntegration.CARD),old.integrations)
         assertEquals(37015,old.target.port)
-        val config = old.copy(integrations=setOf(SmartXIntegration.CASH,SmartXIntegration.OPEN,SmartXIntegration.MOVEMENTS))
+        val config = old.copy(integrations=setOf(SmartXIntegration.CASH,SmartXIntegration.OPEN))
         assertEquals(config,SmartXConfiguration.fromJson(config.json()))
+        assertEquals(config.copy(integrations=config.integrations+SmartXIntegration.MOVEMENTS),
+            SmartXConfiguration.fromJson(config.json().put("integrations",org.json.JSONArray(listOf("CASH","OPEN","MOVEMENTS")))))
         val noOperations = config.copy(integrations=emptySet())
         assertEquals(noOperations,SmartXConfiguration.fromJson(noOperations.json()))
     }

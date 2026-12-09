@@ -44,6 +44,8 @@ class SaleRepository(private val db: CatalogDatabase,private val clock: Clock=Cl
     private fun wrote() {afterWrite?.invoke()}
     fun observe()=db.sales().observe()
     suspend fun history()=db.sales().history()
+    internal suspend fun completedCashSales(): Long =
+        db.workspace().document("cash-sale-sequence")?.revision ?: 0L
     suspend fun receipt(id: String)=db.sales().receipt(id)?.let {it to ReceiptCodec.decode(it.payload)}
     suspend fun outcome(command: String)=db.sales().command(command)
     suspend fun unacknowledged(): String?=db.withTransaction {
@@ -147,6 +149,11 @@ class SaleRepository(private val db: CatalogDatabase,private val clock: Clock=Cl
             ReceiptCodec.encode(cart,d,quote,payment,consumption,metadata,attempt?.let { a -> JSONObject().put("operationId",a.operationId)
                 .put("register",a.target.register).put("uid",a.evidence!!.uid)
                 .put("receipt",a.evidence.receipt).put("rrn",a.evidence.rrn) })));wrote()
+        if (payment.parts.singleOrNull()?.method == "cash") {
+            val count = Math.addExact(completedCashSales(), 1L)
+            db.workspace().put(WorkspaceDocument("cash-sale-sequence", count, "{}"))
+            wrote()
+        }
         if(OnlineOrderRepository(db).markPaid(cart.sessionId)) wrote()
         if(LoyaltyOutbox(db).enqueue(db.sales().receipt(id)!!,cart,d.discounts)) wrote()
         productIds.forEach {db.sales().reference(ReceiptProductEntity(id,it));wrote()}

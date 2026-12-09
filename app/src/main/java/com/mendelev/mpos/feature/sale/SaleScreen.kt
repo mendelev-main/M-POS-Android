@@ -82,6 +82,7 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
     BackHandler {if(!ui.pending) {if(refund.review!=null || refund.result!=null) refundModel.dismiss() else if(!history && ui.selected!=null && refund.unresolved==null && !refund.pending) model.closeDetails() else if(ui.partPreview!=null) model.dismissPart() else if(!history && ui.split!=null && !ui.splitUncertain && ui.unresolved==null) model.leaveSplit() else if(ui.preview!=null) model.dismissPreview() else if(!history && ui.completed!=null) model.finish(onBack) else if(!locked) onBack()}}
     val webPayment=!history && !ui.fatal
     var options by androidx.compose.runtime.saveable.rememberSaveable(ui.work?.cart?.sessionId) {mutableStateOf(false)}
+    var confirmCash by remember(ui.work?.cart?.sessionId) { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         if(!webPayment && !history) {
             MposAppBar(if(history) "M-POS · История чеков" else "M-POS · Оплата", navigationEnabled=!locked) {
@@ -97,6 +98,10 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
         if(ui.loading && !history) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {CircularProgressIndicator()}
         else if(ui.fatal) Column(Modifier.padding(20.dp)) {MposNotice(ui.message ?: "Не удалось открыть оплату",true);MposButton("Повторить открытие",model::refresh)}
         else if(history) {
+            if (exchange != null) {
+                MposButton("JSON последней оплаты", { showJson = true },
+                    Modifier.padding(horizontal = 20.dp), style = ActionStyle.Outline)
+            }
             if(ui.message!=null) MposNotice(ui.message!!,true)
             if(refund.message!=null) MposNotice(refund.message!!,true)
             if(refund.blocked && refund.unresolved==null) MposButton("Прочитать возвраты",refundModel::refresh,busy=refund.pending,style=ActionStyle.Secondary)
@@ -120,7 +125,13 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
             PaymentPage(work.cart,model.estimate(),ui.form.given,enabled,work.cart.lines.isNotEmpty() && ui.shift?.active!=null,
                 ui.message,ui.draft!=null,{value->model.edit {it.copy(given=value)}},onBack,
                 {model.equal(2);model.startSplit()},
-                {method->model.edit {it.copy(mode=method,given=it.given.ifBlank {"0"}.trimEnd(',','.'))};model.prepare(autoCommit=method=="cash")},
+                { method ->
+                    if (method == "cash") confirmCash = true
+                    else {
+                        model.edit { it.copy(mode = method) }
+                        model.prepare()
+                    }
+                },
                 {options=true},notice={
                     if(admin.active && exchange != null)
                         MposButton("Посмотреть JSON",{showJson=true},style=ActionStyle.Outline)
@@ -191,51 +202,60 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
                 model.estimate()?.let {Text("Итого: ${money(it.total)}",Modifier.padding(horizontal=20.dp),style=MaterialTheme.typography.titleMedium)}
                 if(ui.unresolved!=null) MposButton("Проверить результат оплаты",model::commit,Modifier.fillMaxWidth().padding(16.dp).testTag("saleResolve"),busy=ui.pending)
                 else if(f.mode=="split") MposButton("Начать оплату по частям",model::startSplit,Modifier.fillMaxWidth().padding(16.dp).testTag("splitStart"),enabled=work.cart.lines.isNotEmpty() && ui.shift?.active!=null,busy=ui.pending)
-                else MposButton("Проверить оплату",model::prepare,Modifier.fillMaxWidth().padding(16.dp).testTag("salePrepare"),enabled=work.cart.lines.isNotEmpty() && ui.shift?.active!=null,busy=ui.pending)
+                else MposButton("Проверить оплату",{
+                    if (f.mode == "cash") {
+                        options = false
+                        confirmCash = true
+                    } else model.prepare()
+                },Modifier.fillMaxWidth().padding(16.dp).testTag("salePrepare"),enabled=work.cart.lines.isNotEmpty() && ui.shift?.active!=null,busy=ui.pending)
             }
 
         }
     }
-    var printing by remember {mutableStateOf(false)}
-    var showTerminalPin by remember { mutableStateOf(false) }
-    var terminalPin by remember { mutableStateOf("") }
-    var confirmNoCharge by remember(ui.terminalOperation,admin.generation) { mutableStateOf(false) }
-    if(!history && (ui.terminalOperation!=null || ui.terminalBusy)) MposDialog("Оплата через iKassa",onBack,closable=!ui.pending,maxWidth=560.dp) {
-        (ui.terminalAmount ?: ui.quote?.total)?.let { Text(money(it),style=MaterialTheme.typography.headlineSmall) }
-        Text("Завершите операцию на терминале и проверьте результат.")
-        ui.terminalOperation?.let { Text("Операция $it",style=MaterialTheme.typography.bodySmall) }
-        ui.message?.let { MposNotice(it,true) }
-        if(exchange!=null) MposButton("Посмотреть JSON",{showJson=true},style=ActionStyle.Outline)
-        ui.terminalSaleFailure?.let {
-            Text("Ответ iKassa на оплату",style=MaterialTheme.typography.labelLarge)
-            Text(it,Modifier.heightIn(max=96.dp).verticalScroll(rememberScrollState()),style=MaterialTheme.typography.bodySmall)
+    if (!history && confirmCash && !locked) {
+        val terminalAvailable = model.cashTerminalEnabled()
+        val suggested by produceState<Boolean?>(null, terminalAvailable) {
+            value = if (terminalAvailable) model.cashTerminalDefault() else false
         }
-        if(ui.terminalBusy) CircularProgressIndicator()
-        else if(confirmNoCharge) {
-            Text("Проверьте на F20 историю операций. Если оплаты нет и терминал её больше не ожидает, подтвердите снятие блокировки. Это позволит продолжить работу с заказом даже без связи с iKassa.")
-            MposButton("Подтверждаю, списания не было",{
-                confirmNoCharge=false
-                model.releaseUncharged(admin.generation)
-            },Modifier.fillMaxWidth(),enabled=!ui.pending && admin.active,style=ActionStyle.Danger)
-            MposButton("Назад",{confirmNoCharge=false},Modifier.fillMaxWidth(),style=ActionStyle.Outline)
-        } else {
-            MposButton("Проверить результат оплаты",model::checkTerminal,Modifier.fillMaxWidth(),busy=ui.pending)
-            MposButton("Вернуться к заказу",onBack,Modifier.fillMaxWidth(),enabled=!ui.pending,style=ActionStyle.Outline)
-            Text("Заказ сохранён. Чтобы снова проверить оплату, откройте «Оплатить» в текущем заказе.",style=MaterialTheme.typography.bodySmall)
-            if(admin.active && !showTerminalPin) MposButton("Снять блокировку после сверки",{confirmNoCharge=true},
-                Modifier.fillMaxWidth(),enabled=!ui.pending,style=ActionStyle.Outline)
-            if(showTerminalPin) {
-                MposField(terminalPin,{terminalPin=it.take(32)},"PIN СКО",password=true)
-                MposButton("Авторизовать и проверить",{
-                    val entered=terminalPin
-                    terminalPin="";showTerminalPin=false
-                    model.authorizeTerminal(entered)
-                },Modifier.fillMaxWidth(),enabled=terminalPin.isNotBlank(),style=ActionStyle.Outline)
-            } else MposButton("Авторизовать iKassa",{showTerminalPin=true},Modifier.fillMaxWidth(),style=ActionStyle.Outline)
+        var useTerminal by remember(suggested) { mutableStateOf(suggested == true) }
+        MposDialog("Оплата наличными", { confirmCash = false }, maxWidth = 420.dp) {
+            model.estimate()?.let { Text(money(it.total), style = MaterialTheme.typography.headlineSmall) }
+            MposFlag("Терминал", useTerminal, { useTerminal = it }, enabled = terminalAvailable && suggested != null)
+            Text(
+                if (suggested == null) "Проверяем настройки отправки"
+                else if (useTerminal) "Чек будет отправлен на терминал"
+                else if (terminalAvailable) "Чек будет проведён только в M‑POS"
+                else "Интеграция наличных выключена. Чек будет проведён в M‑POS.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            MposButton("Оплатить", {
+                confirmCash = false
+                model.payCash(useTerminal)
+            }, Modifier.fillMaxWidth(), enabled = suggested != null)
         }
     }
+    var printing by remember {mutableStateOf(false)}
     val paid=ui.completed
-    if(!history && (paid!=null || ui.preview!=null && ui.form.mode=="card")) MposDialog(if(paid!=null) "Чек оплачен" else "Оплата картой",{if(paid!=null) model.finish(onBack) else model.dismissPreview()},!ui.pending,maxWidth=560.dp) {
+    val terminalReceipt = paid?.second?.takeIf { it.terminalReceipt != null }
+    if (!history && (ui.terminalBusy || ui.terminalOperation != null || ui.terminalMessage != null || terminalReceipt != null)) {
+        val status = when {
+            ui.terminalBusy -> TerminalPaymentStatus.Waiting
+            terminalReceipt != null -> TerminalPaymentStatus.Paid
+            ui.terminalOperation != null -> TerminalPaymentStatus.Unknown
+            ui.terminalCancelled -> TerminalPaymentStatus.Cancelled
+            else -> TerminalPaymentStatus.Rejected
+        }
+        TerminalPaymentDialog(
+            status = status,
+            amount = (terminalReceipt?.quote?.total ?: ui.terminalAmount)?.let(::money),
+            detail = if (ui.terminalBusy && ui.terminalOperation != null) "Проверяем результат оплаты"
+                else ui.terminalMessage ?: ui.message ?: ui.terminalSaleFailure,
+            busy = ui.pending,
+            onCheck = model::checkTerminal,
+            onClose = { if (terminalReceipt != null) model.finish(onBack) else model.closeTerminal() }
+        )
+    }
+    if(!history && (paid!=null && terminalReceipt==null || ui.preview!=null && ui.form.mode=="card")) MposDialog(if(paid!=null) "Чек оплачен" else "Оплата картой",{if(paid!=null) model.finish(onBack) else model.dismissPreview()},!ui.pending,maxWidth=560.dp) {
         if(paid!=null) {
             Column(Modifier.heightIn(max=480.dp).verticalScroll(rememberScrollState()).testTag("saleSuccess")) {ReceiptBody(paid)}
             ui.message?.let {MposNotice(it,true)}
@@ -259,9 +279,9 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
         TerminalJsonBody(listOf("Запрос перед отправкой" to org.json.JSONObject(review.json).toString(2)))
         MposButton("Отправить на терминал",model::sendTerminalPreview,Modifier.fillMaxWidth(),enabled=!ui.pending)
     }
-    if(!history && showJson && exchange!=null) MposDialog("JSON оплаты iKassa",{showJson=false},maxWidth=760.dp) {
+    if(showJson && exchange!=null) MposDialog("JSON оплаты через терминал",{showJson=false},maxWidth=760.dp) {
         TerminalJsonBody(listOf("Отправленный запрос SALE" to exchange.request,
-            ("Ответ F20"+(exchange.http?.let {" · HTTP $it"} ?: "")) to
+            ("Ответ терминала"+(exchange.http?.let {" · HTTP $it"} ?: "")) to
                 (exchange.response ?: if(ui.terminalBusy) "Ожидаем ответ…" else "JSON-ответ не получен")))
     }
     if(printing && paid!=null) com.mendelev.mpos.print.ReceiptPrintWindow(paid) {printing=false}

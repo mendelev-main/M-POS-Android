@@ -29,10 +29,12 @@ data class SaleUi(val loading: Boolean=true,val autoCommitting: Boolean=false,va
     val completed: Pair<ReceiptEntity,ReceiptSnapshot>?=null,val history: List<ReceiptEntity> = emptyList(),val selected: Pair<ReceiptEntity,ReceiptSnapshot>?=null,
     val historyRefunds: List<RefundEntity> = emptyList(),val webHistory: Map<String,WebReceiptRecord> = emptyMap(),val historyMore: Boolean=false,val historyLoading: Boolean=false,val historyCursor: ReceiptHistoryCursor=ReceiptHistoryCursor(),
     val paymentEditing: Pair<ReceiptEntity,ReceiptSnapshot>?=null,val paymentEditError: String?=null,val unresolved: SavedCheckout?=null,val split: SplitProgress?=null,val partPreview: SplitPart?=null,val splitUncertain: Boolean=false,val loyaltyBlocked: Boolean=false,val terminalOperation: String?=null,val terminalAmount: Long?=null,val terminalBusy: Boolean=false,val terminalSaleFailure: String?=null,
-    val terminalPaidReceipts: Set<String> = emptySet())
+    val terminalPaidReceipts: Set<String> = emptySet(),
+    val terminalMessage: String? = null, val terminalCancelled: Boolean = false)
 class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: suspend (WorkspaceSnapshot,Map<String,SaleDiscount>)->WorkspaceSnapshot={work,_->
     if(work.cart.loyalty?.selected?.isNotEmpty()==true) throw CatalogFailure("loyalty","Проверка лояльности недоступна");work
-},private val historyPage: suspend (ReceiptHistoryCursor)->ReceiptHistoryPageResult={ReceiptHistoryPaging(db).page(it)},private val smartXTarget: (SmartXIntegration)->SmartXTarget?={null}): ViewModel() {
+},private val historyPage: suspend (ReceiptHistoryCursor)->ReceiptHistoryPageResult={ReceiptHistoryPaging(db).page(it)},private val smartXTarget: (SmartXIntegration)->SmartXTarget?={null},
+    internal val cashTerminalDefault: suspend () -> Boolean = { false }): ViewModel() {
     private val repo=SaleRepository(db);private val checkout=CheckoutRepository(db);private val splits=SplitPaymentRepository(db)
     private val smartX = SmartXPayments(db,SmartXHttp,repo)
     private val mutable=MutableStateFlow(SaleUi());val state=mutable.asStateFlow()
@@ -71,7 +73,6 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
     }
     fun openHistory() {
         pendingInspection.value = null
-        lastExchange.value = null
         refreshState(preserveHistorySelection=true)
     }
     fun refresh()=refreshState(preserveHistorySelection=false)
@@ -217,6 +218,13 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
     }
     fun estimate(): SaleQuote?=runCatching {quote(state.value)}.getOrNull()
     fun terminalEnabled(): Boolean = runCatching { smartXTarget(SmartXIntegration.CARD)!=null }.getOrDefault(false)
+    fun cashTerminalEnabled(): Boolean = runCatching { smartXTarget(SmartXIntegration.CASH) != null }.getOrDefault(false)
+
+    fun payCash(useTerminal: Boolean) {
+        edit { it.copy(mode = "cash", given = it.given.ifBlank { "0" }.trimEnd(',', '.')) }
+        prepare(autoCommit = true, inspection = null, cashTerminal = useTerminal)
+    }
+
     internal fun inspectTerminal(generation: Long) {
         val permit = AdminAuthorization(Administration.session, generation)
         if (!permit.current() || !terminalEnabled() || state.value.pending) return
@@ -246,7 +254,7 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
 
     fun prepare()=prepare(false)
     fun prepare(autoCommit: Boolean) = prepare(autoCommit, null)
-    private fun prepare(autoCommit: Boolean, inspection: AdminAuthorization?) {
+    private fun prepare(autoCommit: Boolean, inspection: AdminAuthorization?, cashTerminal: Boolean? = null) {
         val ui=state.value;if(ui.loading || ui.pending || ui.fatal || ui.unresolved!=null || ui.completed!=null || ui.split!=null || ui.terminalOperation!=null) return
         lastExchange.value = null
         mutable.update {it.copy(pending=true,message=null)}
@@ -256,7 +264,11 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
             try {
                 target=when(ui.form.mode) {
                     "card" -> smartXTarget(SmartXIntegration.CARD)
-                    "cash" -> smartXTarget(SmartXIntegration.CASH)
+                    "cash" -> if (cashTerminal == false) null else smartXTarget(SmartXIntegration.CASH).also {
+                        if (cashTerminal == true && it == null) {
+                            throw CatalogFailure("smartx", "Оплата наличными через терминал отключена в сетевых настройках")
+                        }
+                    }
                     else -> null
                 }
                 val prepared=withContext(Dispatchers.IO) {
@@ -315,43 +327,53 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
             finally {mutable.update {it.copy(pending=false)}}
         }
     }
-    fun authorizeTerminal(pin: String) {
-        val saved=state.value.draft ?: return
-        if(state.value.terminalOperation==null || pin.isBlank()) return
-        runTerminal {
-            val attempt=checkNotNull(SmartXCheckout(db).load())
-            SmartXHttp.authorize(attempt.target.ip,attempt.target.port,pin)
-            smartX.resume(saved)
+    fun checkTerminal() {
+        val ui = state.value
+        val saved = ui.draft ?: return
+        if (ui.terminalOperation != null) runTerminal { smartX.resume(saved) }
+    }
+
+    fun closeTerminal() {
+        val ui = state.value
+        if (ui.pending) return
+        val saved = ui.draft
+        if (ui.terminalOperation != null && saved != null) {
+            runTerminal { smartX.closePayment(saved) }
+        } else {
+            mutable.update { it.copy(terminalMessage = null, terminalCancelled = false, terminalAmount = null) }
         }
     }
 
-    fun checkTerminal() {
-        val ui=state.value
-        val saved=ui.draft ?: return
-        if(ui.terminalOperation!=null) runTerminal { smartX.resume(saved) }
-    }
-
-    fun releaseUncharged(generation: Long) {
-        val saved=state.value.draft ?: return
-        if(state.value.terminalOperation!=null) runTerminal { smartX.releaseUncharged(saved,generation) }
-    }
-
-    private fun runTerminal(block: suspend ()->Unit) {
-        if(state.value.pending) return
-        mutable.update {it.copy(pending=true,message=null,terminalBusy=true)}
+    private fun runTerminal(block: suspend () -> Unit) {
+        val ui = state.value
+        if (ui.pending) return
+        val amount = ui.terminalAmount ?: ui.quote?.total
+        mutable.update { it.copy(pending = true, message = null, terminalBusy = true,
+            terminalAmount = amount, terminalMessage = null, terminalCancelled = false) }
         viewModelScope.launch {
             try {
-                val next=withContext(Dispatchers.IO) {block();readState(false)}
-                mutable.value=next.copy(pending=true)
-            } catch(e:CancellationException) {throw e}
-            catch(e:Exception) {
-                try {
-                    val next=withContext(Dispatchers.IO) {readState(false)}
-                    mutable.value=next.copy(pending=true)
-                    error(e,if(next.terminalOperation==null) "Нет связи с iKassa. Проверьте подключение терминала" else "Оплата ещё не сохранена. Проверьте результат iKassa")
-                } catch(e2:CancellationException) {throw e2}
-                catch(_:Exception) {mutable.update {it.copy(fatal=true,message="Не удалось прочитать результат оплаты. Откройте оплату повторно")}}
-            } finally {mutable.update {it.copy(pending=false,terminalBusy=false)}}
+                mutable.value = withContext(Dispatchers.IO) { block(); readState(false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val next = try {
+                    withContext(Dispatchers.IO) { readState(false) }
+                } catch (readError: CancellationException) {
+                    throw readError
+                } catch (_: Exception) {
+                    mutable.update { it.copy(fatal = true, message = "Не удалось прочитать результат оплаты. Откройте оплату повторно") }
+                    return@launch
+                }
+                val detail = (e as? CatalogFailure)?.message ?: if (next.terminalOperation == null) {
+                    "Проверьте подключение терминала"
+                } else {
+                    "Проверьте результат оплаты на терминале"
+                }
+                mutable.value = next.copy(terminalAmount = next.terminalAmount ?: amount, terminalMessage = detail,
+                    terminalCancelled = e is CatalogFailure && e.kind == "smartx-cancelled")
+            } finally {
+                mutable.update { it.copy(pending = false, terminalBusy = false) }
+            }
         }
     }
 
