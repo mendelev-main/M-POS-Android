@@ -29,14 +29,31 @@ import com.mendelev.mpos.core.ui.*
         fun cancel() {password="";selectedUri=null;model.preparationSelected(null)}
         MposDialog("Пароль резервной копии",{cancel()},maxWidth=460.dp) {
             MposField(password,{password=com.mendelev.mpos.core.access.RemotePasswordInput.restore(password,it)},"Пароль",password=true)
-            Text("Оставьте пустым, чтобы использовать пароль текущего входа администратора.",style=MaterialTheme.typography.bodySmall)
+            if(admin.access!=com.mendelev.mpos.core.access.AdminAccess.TEMPORARY)
+                Text("Оставьте пустым, чтобы использовать пароль текущего входа администратора.",style=MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                 BackupAction("Отмена",{cancel()},Modifier.weight(1f),style=ActionStyle.Secondary)
-                BackupAction("Открыть",{val chars=password.toCharArray();password="";selectedUri=null;model.preparationSelected(file,chars)},Modifier.weight(1f))
+                BackupAction("Открыть",{val chars=password.toCharArray();password="";selectedUri=null;model.preparationSelected(file,chars)},Modifier.weight(1f),enabled=password.isNotEmpty() || admin.access!=com.mendelev.mpos.core.access.AdminAccess.TEMPORARY)
             }
         }
     }
-    val exporter=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {model.exportSelected(it?.toString())}
+    var exportUri by remember(admin.generation) {mutableStateOf<String?>(null)}
+    exportUri?.takeIf {admin.active}?.let {file->
+        var password by remember(file) {mutableStateOf("")}
+        fun cancel() {password="";exportUri=null;model.exportSelected(null)}
+        MposDialog("Пароль администратора",{cancel()},maxWidth=460.dp) {
+            MposField(password,{password=com.mendelev.mpos.core.access.RemotePasswordInput.restore(password,it)},"Пароль",password=true)
+            BackupAction("Сохранить",{
+                val chars=password.toCharArray()
+                password="";exportUri=null
+                model.exportSelected(file,chars)
+            },Modifier.fillMaxWidth(),enabled=password.isNotEmpty())
+        }
+    }
+    val exporter=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {
+        if(it!=null && admin.active && admin.access==com.mendelev.mpos.core.access.AdminAccess.TEMPORARY) exportUri=it.toString()
+        else model.exportSelected(it?.toString())
+    }
     ui.confirmation?.takeIf {admin.active && ui.epoch==admin.generation}?.let {p->
         var activeConfirmed by remember(p.id) {mutableStateOf(false)}
         val needsActive=p.protection.activity.openShifts>0 || p.protection.activity.partials==null || p.protection.activity.partials!!>0
@@ -64,7 +81,7 @@ import com.mendelev.mpos.core.ui.*
                 BackupAction("Открыть настройки",onSettings)
             }
             if(admin.active) {
-                if(ui.picking && selectedUri==null) Text("Выберите файл в системном окне")
+                if(ui.picking && selectedUri==null && exportUri==null) Text("Выберите файл в системном окне")
                 if(ui.busy) Text("Подготавливаем и проверяем копию…",Modifier.testTag("backupBusy"))
                 ui.error?.let {MposNotice(it,true)}
                 if(model.nativeEnabled) BackupCard(Modifier.testTag("nativeBackupActions")) {

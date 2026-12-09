@@ -37,7 +37,7 @@ class BackupViewModel(private val access: BackupInspectionAccess?=null,private v
     fun beginExport()=begin(Choice.EXPORT)
     fun selected(uri: String?)=complete(Choice.WEB,uri)
     fun nativeSelected(uri: String?,password: CharArray?=null)=complete(Choice.NATIVE,uri,password)
-    fun exportSelected(uri: String?)=complete(Choice.EXPORT,uri)
+    fun exportSelected(uri: String?,password: CharArray?=null)=complete(Choice.EXPORT,uri,password)
     private fun complete(kind: Choice,uri: String?,password: CharArray?=null) {
         if(choice!=kind) {password?.fill('\u0000');return}
         choice=null;val permit=selection;selection=null;mutable.update {it.copy(picking=false)}

@@ -95,7 +95,7 @@ internal data class SettingsDirectory(val employees: List<Employee> = emptyList(
                 FlowRow(Modifier.fillMaxWidth().padding(bottom=22.dp).testTag("settingsHeader"),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     Text("Настройки",Modifier.weight(1f).widthIn(min=160.dp).heightIn(min=48.dp).wrapContentHeight().testTag("settingsTitle"),fontSize=24.sp,fontWeight=FontWeight.Bold,maxLines=1)
                     FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                        if(admin.access!=AdminAccess.TEMPORARY) SettingsHeaderIcon("backup","Резервная копия",{onBackup?.invoke() ?: run {planned="Резервная копия"}},Modifier.testTag("settingsBackup"))
+                        SettingsHeaderIcon("backup","Резервная копия",{onBackup?.invoke() ?: run {planned="Резервная копия"}},Modifier.testTag("settingsBackup"))
                         AdminControl(model=accessModel,compact=true,onPanel={panel=true},iconOnly=true)
                         SettingsHeaderIcon("refresh","Проверить обновления приложения",onUpdates,Modifier.testTag("settingsUpdatesInfo"),alert=updateAvailable)
                         Surface(modifier=Modifier.width(152.dp).height(48.dp).testTag("settingsThemeControl"),shape=RoundedCornerShape(14.dp),border=BorderStroke(1.dp,MaterialTheme.colorScheme.outline),color=MaterialTheme.colorScheme.surface) {
@@ -171,8 +171,7 @@ internal data class SettingsDirectory(val employees: List<Employee> = emptyList(
                         AdminModule("admin","Управление","Сотрудники, допуск к смене, ставки и контакты владельца.","settingsManagement") {management=true}
                     )
                     val allowedModules=modules.filter { module ->
-                        (navigation?.siteEnabled != false || module.tag != "settingsLoyalty") &&
-                            (admin.access != AdminAccess.TEMPORARY || module.tag !in setOf("settingsNetwork","settingsAnalytics","settingsManagement"))
+                        navigation?.siteEnabled != false || module.tag != "settingsLoyalty"
                     }
                     if(admin.access==AdminAccess.TEMPORARY) Text("Временный доступ · осталось ${admin.remainingMinutes ?: 0} мин.")
                     BoxWithConstraints(Modifier.fillMaxWidth().widthIn(max=1080.dp)) {

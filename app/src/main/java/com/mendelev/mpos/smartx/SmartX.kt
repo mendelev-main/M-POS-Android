@@ -48,7 +48,7 @@ data class SmartXEvidence(val uid: String, val receipt: String, val rrn: String?
 sealed interface SmartXResult {
     data class Confirmed(val evidence: SmartXEvidence, val zReport: String? = null) : SmartXResult
     data class Rejected(val code: Int) : SmartXResult
-    data class Unknown(val code: Int? = null) : SmartXResult
+    data class Unknown(val code: Int? = null, val canReconcileManually: Boolean = false) : SmartXResult
 }
 
 internal object SmartXProtocol {
@@ -116,10 +116,14 @@ internal object SmartXProtocol {
     }
 
     fun statusResult(http: Int, json: JSONObject, operation: String, amount: Long, method: String = "card", given: Long? = null): SmartXResult {
+        val code = json.optInt("resultCode").takeIf { it > 0 }
+        val hasEvidence = json.nonblank("uid") != null || json.optJSONArray("payments")?.length()?.let { it > 0 } == true
+        val hasNoDocument = http in setOf(200, 400) && !hasEvidence &&
+            (code in setOf(399,427,488) || http == 200 && json.optString("operationId") == operation && json.opt("isSucceed") == false)
         val header = json.optJSONObject("header")
         if (http != 200 || json.optString("operationId") != operation || json.optString("operationType") != "Sale" ||
             json.opt("isSucceed") != true || header?.optString("currency") != "BYN" || !json.hasExactPayment(amount, method, given)
-        ) return SmartXResult.Unknown()
+        ) return SmartXResult.Unknown(code,hasNoDocument)
         val uid = json.nonblank("uid") ?: return SmartXResult.Unknown()
         val receipt = header.nonblank("chequeNumber") ?: return SmartXResult.Unknown()
         val rrn = json.optJSONArray("payments")?.optJSONObject(0)?.nonblank("ref")

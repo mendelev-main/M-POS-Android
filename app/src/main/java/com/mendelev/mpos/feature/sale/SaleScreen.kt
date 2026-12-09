@@ -177,16 +177,27 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
     var printing by remember {mutableStateOf(false)}
     var showTerminalPin by remember { mutableStateOf(false) }
     var terminalPin by remember { mutableStateOf("") }
+    val admin by com.mendelev.mpos.core.access.Administration.session.state.collectAsStateWithLifecycle()
+    var confirmNoCharge by remember(ui.terminalOperation,admin.generation) { mutableStateOf(false) }
     if(!history && (ui.terminalOperation!=null || ui.terminalBusy)) MposDialog("Оплата через iKassa",onBack,closable=!ui.pending,maxWidth=560.dp) {
         (ui.terminalAmount ?: ui.quote?.total)?.let { Text(money(it),style=MaterialTheme.typography.headlineSmall) }
         Text("Завершите операцию на терминале и проверьте результат.")
         ui.terminalOperation?.let { Text("Операция $it",style=MaterialTheme.typography.bodySmall) }
         ui.message?.let { MposNotice(it,true) }
         if(ui.terminalBusy) CircularProgressIndicator()
-        else {
+        else if(confirmNoCharge) {
+            Text("Проверьте на F20 историю банковских операций и незавершённые платежи. Подтверждайте только если списания точно не было.")
+            MposButton("Подтверждаю, списания не было",{
+                confirmNoCharge=false
+                model.releaseUncharged(admin.generation)
+            },Modifier.fillMaxWidth(),enabled=!ui.pending && admin.active,style=ActionStyle.Danger)
+            MposButton("Назад",{confirmNoCharge=false},Modifier.fillMaxWidth(),style=ActionStyle.Outline)
+        } else {
             MposButton("Проверить результат оплаты",model::checkTerminal,Modifier.fillMaxWidth(),busy=ui.pending)
             MposButton("Вернуться к заказу",onBack,Modifier.fillMaxWidth(),enabled=!ui.pending,style=ActionStyle.Outline)
             Text("Заказ сохранён. Чтобы снова проверить оплату, откройте «Оплатить» в текущем заказе.",style=MaterialTheme.typography.bodySmall)
+            if(admin.active && !showTerminalPin) MposButton("Снять блокировку после сверки",{confirmNoCharge=true},
+                Modifier.fillMaxWidth(),enabled=!ui.pending,style=ActionStyle.Outline)
             if(showTerminalPin) {
                 MposField(terminalPin,{terminalPin=it.take(32)},"PIN СКО",password=true)
                 MposButton("Авторизовать и проверить",{

@@ -84,8 +84,13 @@ fun FoundationScreen(fixtureUrl: String? = null) {
         val pendingRoute = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 val db=com.mendelev.mpos.data.local.CatalogDatabase.get(context)
+                val payment=com.mendelev.mpos.data.local.SmartXCheckout(db).load()
                 when {
-                    com.mendelev.mpos.data.local.SmartXCheckout(db).load()!=null -> "checkout"
+                    payment!=null -> {
+                        val integration=if(payment.method=="cash") com.mendelev.mpos.smartx.SmartXIntegration.CASH
+                            else com.mendelev.mpos.smartx.SmartXIntegration.CARD
+                        if(com.mendelev.mpos.smartx.SmartXSettings(context).target(integration)!=null) "checkout" else "workspace"
+                    }
                     com.mendelev.mpos.data.local.SmartXRegisterStore(db).load()!=null -> "shift"
                     else -> null
                 }

@@ -39,6 +39,34 @@ internal class SmartXPayments(
         resolve(saved, attempt, request { terminal.status(attempt.target, attempt.operationId, attempt.amount, attempt.method, saved.draft.parts.single().given) })
     }
 
+    /** An administrator reconciles a verified absence of payment. Never discard terminal proof. */
+    suspend fun releaseUncharged(saved: SavedCheckout, generation: Long) = operations.withLock {
+        val admin = com.mendelev.mpos.core.access.Administration.session
+        val permit = com.mendelev.mpos.core.access.AdminAuthorization(admin,generation)
+        permit.requireCurrent()
+        val attempt = db.withTransaction {
+            check(CheckoutRepository(db).load() == saved)
+            checkNotNull(attempts.load())
+        }
+        if (attempt.evidence != null) {
+            sales.commit(saved,attempt.operationId)
+            return@withLock
+        }
+        val result = terminal.status(attempt.target,attempt.operationId,attempt.amount,attempt.method,saved.draft.parts.single().given)
+        if (result is SmartXResult.Confirmed) {
+            resolve(saved,attempt,result)
+            return@withLock
+        }
+        if (result is SmartXResult.Unknown && !result.canReconcileManually)
+            throw CatalogFailure("smartx","Ответ iKassa не позволяет снять блокировку. Проверьте состояние операции на F20")
+        InstallationGate.write { admin.authorized(permit) { db.withTransaction {
+            check(CheckoutRepository(db).load() == saved)
+            attempts.replace(attempt,null)
+            db.catalog().audit(AuditEntity(java.util.UUID.randomUUID().toString(),saved.draft.commandId,
+                db.catalog().config()!!.ownerId,"smartx.payment.checked_no_charge",attempt.operationId,System.currentTimeMillis()))
+        } } }
+    }
+
     private suspend fun request(block: suspend () -> SmartXResult): SmartXResult = try {
         block()
     } catch (e: CancellationException) {

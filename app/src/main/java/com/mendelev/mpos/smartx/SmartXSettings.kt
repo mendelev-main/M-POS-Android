@@ -45,10 +45,17 @@ internal class SmartXSettings(context: Context) {
     suspend fun save(config: SmartXConfiguration?, generation: Long) = InstallationGate.write {
         val db = CatalogDatabase.get(app)
         db.withTransaction {
-            SmartXCheckout(db).requireNone()
-            com.mendelev.mpos.data.local.SmartXRegisterStore(db).requireNone()
             Administration.session.requireCapability(AdminCapability.NETWORK)
             if (!Administration.session.current(generation)) throw CatalogFailure("access", "Сессия администрирования закрыта")
+            if (config != null) {
+                val previous = read()
+                val onlyDisabling = previous?.target == config.target &&
+                    previous?.integrations?.containsAll(config.integrations) == true
+                if (!onlyDisabling) {
+                    SmartXCheckout(db).requireNone()
+                    com.mendelev.mpos.data.local.SmartXRegisterStore(db).requireNone()
+                }
+            }
             val encoded = config?.json()?.toString()
             check(preferences.edit().putString("target", encoded).commit()) { "Не удалось сохранить настройки терминала" }
         }

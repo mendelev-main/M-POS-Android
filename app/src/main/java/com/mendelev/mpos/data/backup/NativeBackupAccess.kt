@@ -50,7 +50,7 @@ class NativeBackupRepository(context: Context,private val db: CatalogDatabase=Ca
             val verify=File(root,"verify").apply {mkdir()}
             val read=archive.inputStream().use {NativeBackupArchive.read(it,verify) {coroutine.ensureActive();p.requireCurrent()}}
             val protected=File(root,"protected.mposnative")
-            val password=Administration.session.copyBackupCredential(p)
+            val password=Administration.session.copyBackupCredential(p, coroutine[BackupPassword]?.value?.takeIf {it.isNotEmpty()})
             try {
                 ProtectedNativeBackup.seal(archive,protected,password) {coroutine.ensureActive();p.requireCurrent()}
                 val decrypted=File(root,"verified-plain.zip")

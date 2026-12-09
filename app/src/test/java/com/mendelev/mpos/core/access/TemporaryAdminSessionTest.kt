@@ -14,9 +14,15 @@ class TemporaryAdminSessionTest {
             assertTrue(Regex("[0-9]{4}").matches(code));now=179_000
             val input=code.toCharArray();assertTrue(s.loginTemporary(input,"device"));assertTrue(input.all {it=='\u0000'})
             assertEquals(AdminAccess.TEMPORARY,s.state.value.access)
-            for(c in AdminCapability.entries) assertEquals(c.name,c==AdminCapability.GENERAL,s.allows(c))
-            s.authorized { }
-            for(c in AdminCapability.entries.filter {it!=AdminCapability.GENERAL}) assertTrue(runCatching {s.authorized(capability=c) {error("must not run")}}.exceptionOrNull() is CatalogFailure)
+            for(c in AdminCapability.entries) {
+                assertTrue(c.name,s.allows(c))
+                assertEquals(c,s.authorized(capability=c) {c})
+            }
+            val permit=AdminAuthorization(s,s.state.value.generation)
+            assertTrue(runCatching {s.copyBackupCredential(permit,"wrong".toCharArray())}.isFailure)
+            val backupPassword=s.copyBackupCredential(permit,"fixture".toCharArray())
+            assertArrayEquals("fixture".toCharArray(),backupPassword)
+            backupPassword.fill('\u0000')
             now+=30*60_000-1;assertTrue(s.allows());now++;assertFalse(s.allows())
             assertTrue(runCatching {s.authorized {error("expired")}}.exceptionOrNull() is CatalogFailure)
             assertFalse(s.state.value.active)

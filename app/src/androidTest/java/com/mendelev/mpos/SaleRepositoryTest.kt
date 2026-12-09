@@ -34,6 +34,7 @@ class SaleRepositoryTest {
         var charges = 0
         var checks = 0
         var operation: String? = null
+        var statusResponse: SmartXResult? = null
         var saleResponse: suspend () -> SmartXResult = { SmartXResult.Confirmed(evidence) }
         override suspend fun info(ip: String, port: Int): SmartXInfo {
             assertEquals(target.ip,ip)
@@ -62,7 +63,7 @@ class SaleRepositoryTest {
             assertEquals(this.target,target)
             assertEquals(this.operation,operation)
             assertEquals(200L,amount)
-            return SmartXResult.Confirmed(evidence)
+            return statusResponse ?: SmartXResult.Confirmed(evidence)
         }
     }
 
@@ -137,6 +138,31 @@ class SaleRepositoryTest {
             assertEquals(200L,ShiftRepository(db).snapshot().currentCash)
             assertEquals("9",db.catalog().balance("p")!!.quantity)
         } finally { db.close() }
+    }
+
+    @Test fun reconciledNoChargeUnlocksOrderWithoutCreatingReceiptOrChangingStock(): Unit=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
+        try {
+            val terminal=Terminal()
+            val draft=seed(db,PaymentInput("card",200))
+            val payments=SmartXPayments(db,terminal)
+            terminal.saleResponse={ SmartXResult.Unknown(399) }
+            reject {payments.start(draft,terminal.target)}
+            val admin=com.mendelev.mpos.core.access.Administration.session
+            val generation=admin.state.value.generation
+            terminal.statusResponse=SmartXResult.Unknown(499)
+            reject {payments.releaseUncharged(draft,generation)}
+            assertNotNull(SmartXCheckout(db).load())
+            terminal.statusResponse=SmartXResult.Unknown(399,canReconcileManually=true)
+            payments.releaseUncharged(draft,generation)
+            assertNull(SmartXCheckout(db).load())
+            assertEquals(1,terminal.charges)
+            assertTrue(db.sales().history().isEmpty())
+            assertEquals("10",db.catalog().balance("p")!!.quantity)
+            val cash=CheckoutRepository(db).save(draft.revision,draft.draft.copy(parts=listOf(PaymentInput("cash",200,200))))
+            SaleRepository(db).commit(cash)
+            assertEquals("9",db.catalog().balance("p")!!.quantity)
+        } finally {db.close()}
     }
 
     @Test fun smartXRestoresLegacyEndpointWithDefaultPort() {

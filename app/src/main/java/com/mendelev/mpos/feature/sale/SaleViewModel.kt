@@ -265,7 +265,12 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
         if(ui.terminalOperation!=null) runTerminal { smartX.resume(saved) }
     }
 
-    private fun runTerminal(block: suspend ()->String) {
+    fun releaseUncharged(generation: Long) {
+        val saved=state.value.draft ?: return
+        if(state.value.terminalOperation!=null) runTerminal { smartX.releaseUncharged(saved,generation) }
+    }
+
+    private fun runTerminal(block: suspend ()->Unit) {
         if(state.value.pending) return
         mutable.update {it.copy(pending=true,message=null,terminalBusy=true)}
         viewModelScope.launch {

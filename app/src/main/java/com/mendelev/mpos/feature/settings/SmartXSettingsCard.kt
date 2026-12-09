@@ -117,7 +117,13 @@ internal fun SmartXSettingsCard(modifier: Modifier, generation: Long, onSaved: (
         problem?.let { MposNotice(it, true) }
         MposButton("Сохранить", {
             perform {
-                val selected = if (enabled) SmartXConfiguration((verified ?: checkTerminal()).target, integrations) else null
+                val previous = config
+                val unchangedTarget = previous?.target?.takeIf { it.ip == ip.trim() && it.port == port }
+                val selected = if (!enabled) null else {
+                    val destination = if (unchangedTarget != null && previous?.integrations?.containsAll(integrations) == true) unchangedTarget
+                        else (verified ?: checkTerminal()).target
+                    SmartXConfiguration(destination, integrations)
+                }
                 withContext(Dispatchers.IO) { settings.save(selected, generation) }
                 config = selected
                 editing = false

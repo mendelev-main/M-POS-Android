@@ -148,8 +148,17 @@ class AdminSession(private val verifier: PasswordVerifier=EmbeddedPasswordVerifi
     }
     suspend fun logout()=mutex.withLock {closeSession()}
     /** Short locked copy; the caller wipes the returned value after encryption. */
-    internal suspend fun copyBackupCredential(expected: AdminAuthorization): CharArray = authorized(expected,AdminCapability.BACKUP) {
-        backendCredential?.copyOf() ?: throw CatalogFailure("access","Войдите в администрирование заново")
+    internal suspend fun copyBackupCredential(expected: AdminAuthorization, entered: CharArray?=null): CharArray = authorized(expected,AdminCapability.BACKUP) {
+        if(entered==null) return@authorized backendCredential?.copyOf()
+            ?: throw CatalogFailure("access","Введите пароль администратора для шифрования копии")
+        requireAttempt()
+        if(!withContext(Dispatchers.Default) {verifier.matches(entered)}) {
+            failedAttempt()
+            throw CatalogFailure("access","Неверный пароль администратора")
+        }
+        requireCapability(AdminCapability.BACKUP)
+        failures=0
+        entered.copyOf()
     }
     /** A remote write may already have committed when revoked. Never automatically retry it. */
     internal suspend fun <T> remoteAuthorized(generation: Long,block: suspend ()->T): T =
