@@ -201,7 +201,7 @@ internal class SmartXRegister(
         }
         is SmartXResult.Rejected -> {
             InstallationGate.write { db.withTransaction { store.replace(attempt,null) } }
-            throw CatalogFailure("smartx", SmartXProtocol.problem(result.code))
+            throw CatalogFailure("smartx", SmartXProtocol.problem(result.code, attempt.command.kind.wire))
         }
         is SmartXResult.Unknown -> throw CatalogFailure("smartx", "Результат iKassa пока неизвестен. Проверьте эту операцию на терминале")
     }

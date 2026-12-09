@@ -96,7 +96,7 @@ internal class SmartXPayments(
         }
         is SmartXResult.Rejected -> {
             update(saved, attempt, null)
-            throw CatalogFailure("smartx", SmartXProtocol.problem(result.code))
+            throw CatalogFailure("smartx", SmartXProtocol.problem(result.code, "SALE"))
         }
         is SmartXResult.Unknown -> {
             rememberUnknown(saved, attempt, result)

@@ -153,12 +153,13 @@ internal object SmartXProtocol {
         return SmartXResult.Confirmed(SmartXEvidence(uid, receipt, rrn))
     }
 
-    fun problem(code: Int): String = when (code) {
+    fun problem(code: Int, operation: String): String = when (code) {
         400, 412 -> "Откройте действующую смену в iKassa"
         401, 405 -> "Авторизуйтесь в iKassa на терминале"
         423, 424 -> "Включите встроенную оплату картой в iKassa"
         440 -> "Оплата отменена на терминале"
-        494, 495 -> "Разблокируйте терминал и откройте iKassa"
+        494 -> "iKassa · $operation · 494. F20 сообщает, что экран заблокирован. Разбудите и разблокируйте экран терминала."
+        495 -> "iKassa · $operation · 495. F20 сообщает, что iKassa не на переднем плане. Откройте экран продажи в iKassa и закройте окна поверх него."
         else -> "iKassa отклонила операцию (код $code)"
     }
 }
@@ -197,9 +198,11 @@ object SmartXHttp : SmartXTerminal {
         val body = JSONObject().put("pin", pin).put("rememberPin", false).put("returnToken", false)
         val (http, json) = call(ip, port, "AUTH", body, 8)
         val code = json.optInt("resultCode", http)
-        if (http != 200 || code != 200 || json.optString("type") != "AUTH")
+        if (http != 200 || code != 200 || json.optString("type") != "AUTH") {
+            if (code == 494 || code == 495) throw CatalogFailure("smartx", SmartXProtocol.problem(code, "AUTH"))
             throw CatalogFailure("smartx", if (pin == null) "Требуется PIN СКО. Авторизуйте iKassa в сетевых настройках."
                 else "iKassa не подтвердила авторизацию (код $code)")
+        }
     }
 
     override suspend fun info(ip: String, port: Int): SmartXInfo {
@@ -212,7 +215,7 @@ object SmartXHttp : SmartXTerminal {
         }
         val code = json.optInt("resultCode", http)
         if (http != 200 || code != 200 || json.optString("type") != "OTHER_INFO")
-            throw CatalogFailure("smartx", SmartXProtocol.problem(code))
+            throw CatalogFailure("smartx", SmartXProtocol.problem(code, "OTHER_INFO"))
         val methods = json.getJSONArray("list_payment_method")
         return SmartXInfo(SmartXTarget(ip, json.getString("registerNumberSKO"), json.getString("serialNumberSKO"), port),
             json.getBoolean("shift_status"), (0 until methods.length()).any { methods.getString(it) == "INTERNAL" },

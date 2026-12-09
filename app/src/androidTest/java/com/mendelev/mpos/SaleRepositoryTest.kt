@@ -294,6 +294,34 @@ class SaleRepositoryTest {
         } finally { db.close() }
     }
 
+    @Test fun smartXExplainsDifferentScreenRefusalsWithoutBlockingTheOrder(): Unit=runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        try {
+            val saved = seed(db, PaymentInput("card", 200))
+            val terminal = Terminal()
+            val payments = SmartXPayments(db, terminal)
+            for ((code, reason) in listOf(494 to "экран заблокирован", 495 to "не на переднем плане")) {
+                terminal.saleResponse = {
+                    SmartXProtocol.saleResult(400, JSONObject().put("type", "SALE").put("resultCode", code),
+                        terminal.target.register, 200)
+                }
+                try {
+                    payments.start(saved, terminal.target)
+                    fail("Expected refusal from F20")
+                } catch (e: CatalogFailure) {
+                    assertTrue(e.message.orEmpty().contains("SALE · $code"))
+                    assertTrue(e.message.orEmpty().contains(reason))
+                }
+                assertNull(SmartXCheckout(db).load())
+                assertEquals(saved, CheckoutRepository(db).load())
+                assertTrue(db.sales().history().isEmpty())
+                assertEquals("10", db.catalog().balance("p")!!.quantity)
+            }
+            assertEquals(2, terminal.charges)
+            assertEquals(0, terminal.checks)
+        } finally { db.close() }
+    }
+
     @Test fun smartXResponseRequiresMatchingAmountMethodAndFiscalDocument() {
         val sale=JSONObject("""{"resultCode":200,"type":"SALE","registerNumberSKO":"123","uid":"fiscal","numberCheck":"78","total":"2.00","payments":[{"type":"Cashless","sum":"2.00"}]}""")
         assertTrue(SmartXProtocol.saleResult(200,sale,"123",200) is SmartXResult.Confirmed)
