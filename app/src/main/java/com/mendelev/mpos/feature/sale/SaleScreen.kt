@@ -177,7 +177,7 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
     var printing by remember {mutableStateOf(false)}
     var showTerminalPin by remember { mutableStateOf(false) }
     var terminalPin by remember { mutableStateOf("") }
-    if(!history && (ui.terminalOperation!=null || ui.terminalBusy)) MposDialog("Оплата через iKassa",{},false,maxWidth=560.dp) {
+    if(!history && (ui.terminalOperation!=null || ui.terminalBusy)) MposDialog("Оплата через iKassa",onBack,closable=!ui.pending,maxWidth=560.dp) {
         (ui.terminalAmount ?: ui.quote?.total)?.let { Text(money(it),style=MaterialTheme.typography.headlineSmall) }
         Text("Завершите операцию на терминале и проверьте результат.")
         ui.terminalOperation?.let { Text("Операция $it",style=MaterialTheme.typography.bodySmall) }
@@ -185,6 +185,8 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
         if(ui.terminalBusy) CircularProgressIndicator()
         else {
             MposButton("Проверить результат оплаты",model::checkTerminal,Modifier.fillMaxWidth(),busy=ui.pending)
+            MposButton("Вернуться к заказу",onBack,Modifier.fillMaxWidth(),enabled=!ui.pending,style=ActionStyle.Outline)
+            Text("Заказ сохранён. Чтобы снова проверить оплату, откройте «Оплатить» в текущем заказе.",style=MaterialTheme.typography.bodySmall)
             if(showTerminalPin) {
                 MposField(terminalPin,{terminalPin=it.take(32)},"PIN СКО",password=true)
                 MposButton("Авторизовать и проверить",{
