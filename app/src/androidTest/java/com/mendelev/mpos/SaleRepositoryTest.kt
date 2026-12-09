@@ -165,6 +165,25 @@ class SaleRepositoryTest {
         } finally {db.close()}
     }
 
+    @Test fun smartXRetainsOriginalFailureWhileCheckingTheSameOperation(): Unit=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
+        try {
+            val terminal=Terminal()
+            val draft=seed(db,PaymentInput("card",200))
+            val payments=SmartXPayments(db,terminal)
+            terminal.saleResponse={SmartXProtocol.saleResult(400,JSONObject()
+                .put("resultCode",399).put("type","SALE").put("messageDetail","Ошибка запуска оплаты 4111 1111 1111 1111"),
+                terminal.target.register,200)}
+            terminal.statusResponse=SmartXResult.Unknown(427)
+            reject {payments.start(draft,terminal.target)}
+            assertEquals("Ошибка запуска оплаты [номер скрыт]",SmartXCheckout(db).load()?.saleFailure)
+            reject {payments.resume(draft)}
+            assertEquals("Ошибка запуска оплаты [номер скрыт]",SmartXCheckout(db).load()?.saleFailure)
+            assertEquals(1,terminal.charges)
+            assertTrue(db.sales().history().isEmpty())
+        } finally {db.close()}
+    }
+
     @Test fun smartXRestoresLegacyEndpointWithDefaultPort() {
         val legacy = JSONObject("""{"ip":"192.168.10.8","register":"123","serial":"serial"}""")
         assertEquals(37015,SmartXTarget.fromJson(legacy).port)

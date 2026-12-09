@@ -48,7 +48,7 @@ data class SmartXEvidence(val uid: String, val receipt: String, val rrn: String?
 sealed interface SmartXResult {
     data class Confirmed(val evidence: SmartXEvidence, val zReport: String? = null) : SmartXResult
     data class Rejected(val code: Int) : SmartXResult
-    data class Unknown(val code: Int? = null, val canReconcileManually: Boolean = false) : SmartXResult
+    data class Unknown(val code: Int? = null, val canReconcileManually: Boolean = false, val detail: String? = null) : SmartXResult
 }
 
 internal object SmartXProtocol {
@@ -104,12 +104,21 @@ internal object SmartXProtocol {
 
     private fun JSONObject.nonblank(key: String) = if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
 
+    private fun JSONObject.failureDetail(): String? =
+        nonblank("messageDetail")
+            ?.take(2048)
+            ?.replace(Regex("""(?:[0-9][ -]?){12,19}"""), "[номер скрыт]")
+            ?.replace(Regex("""[\p{Cc}\p{Cf}]+"""), " ")
+            ?.trim()
+            ?.take(400)
+            ?.takeIf { it.isNotBlank() }
+
     fun saleResult(http: Int, json: JSONObject, register: String, amount: Long, method: String = "card", given: Long? = null): SmartXResult {
         val code = json.optInt("resultCode", -1)
         if (http !in listOf(200, 400) || json.optString("type") != "SALE") return SmartXResult.Unknown()
         if (code in preflightRejections) return SmartXResult.Rejected(code)
         if (http != 200 || code != 200 || json.optString("registerNumberSKO") != register || !json.hasExactPayment(amount, method, given))
-            return SmartXResult.Unknown(code.takeIf { it > 0 })
+            return SmartXResult.Unknown(code.takeIf { it > 0 }, detail = json.failureDetail().takeIf { code != 200 })
         val uid = json.nonblank("uid") ?: return SmartXResult.Unknown()
         val receipt = json.nonblank("numberCheck") ?: return SmartXResult.Unknown()
         return SmartXResult.Confirmed(SmartXEvidence(uid, receipt, json.nonblank("rrn")))

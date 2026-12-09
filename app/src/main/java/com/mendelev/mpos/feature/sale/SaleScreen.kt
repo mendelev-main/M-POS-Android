@@ -184,6 +184,10 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
         Text("Завершите операцию на терминале и проверьте результат.")
         ui.terminalOperation?.let { Text("Операция $it",style=MaterialTheme.typography.bodySmall) }
         ui.message?.let { MposNotice(it,true) }
+        ui.terminalSaleFailure?.let {
+            Text("Ответ iKassa на оплату",style=MaterialTheme.typography.labelLarge)
+            Text(it,Modifier.heightIn(max=96.dp).verticalScroll(rememberScrollState()),style=MaterialTheme.typography.bodySmall)
+        }
         if(ui.terminalBusy) CircularProgressIndicator()
         else if(confirmNoCharge) {
             Text("Проверьте на F20 историю банковских операций и незавершённые платежи. Подтверждайте только если списания точно не было.")
