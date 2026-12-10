@@ -50,7 +50,8 @@ internal fun TerminalPaymentDialog(
     detail: String?,
     busy: Boolean,
     onCheck: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onManualCard: (() -> Unit)? = null
 ) {
     val waiting = status == TerminalPaymentStatus.Waiting
     MposDialog("Оплата через терминал", onClose, closable = !busy && !waiting, maxWidth = 420.dp,
@@ -71,6 +72,8 @@ internal fun TerminalPaymentDialog(
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             MposButton("Проверить результат", onCheck, Modifier.fillMaxWidth(), enabled = !busy)
         }
+        if (onManualCard != null)
+            MposButton("Оплата вручную", onManualCard, Modifier.fillMaxWidth(), enabled = !busy, style = ActionStyle.Outline)
         MposButton("Закрыть", onClose, Modifier.fillMaxWidth(), enabled = !busy && !waiting, style = ActionStyle.Outline)
     }
 }

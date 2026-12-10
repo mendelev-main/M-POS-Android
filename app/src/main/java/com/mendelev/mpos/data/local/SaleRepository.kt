@@ -86,6 +86,12 @@ class SaleRepository(private val db: CatalogDatabase,private val clock: Clock=Cl
             attempt to payload
         } }
 
+    internal suspend fun previewManualCard(saved: SavedCheckout): SaleQuote = db.withTransaction {
+        check(saved.draft.parts.singleOrNull()?.method == "card")
+        SmartXCheckout(db).requireNone()
+        validate(saved).quote
+    }
+
     private data class ValidSale(
         val progress: SplitProgress?, val shift: com.mendelev.mpos.domain.shift.Shift,
         val shiftState: com.mendelev.mpos.domain.shift.ShiftSnapshot, val work: WorkspaceSnapshot,

@@ -177,6 +177,32 @@ class SaleRepositoryTest {
         } finally {db.close()}
     }
 
+    @Test fun manualCardAfterUnansweredTerminalKeepsTheCheckoutAndCreatesNoTerminalSticker(): Unit = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        try {
+            val saved = seed(db, PaymentInput("card", 200))
+            val terminal = Terminal().apply {
+                saleResponse = { SmartXResult.Unknown() }
+                statusFailure = java.net.SocketTimeoutException()
+            }
+            val repo = SaleRepository(db)
+            val payments = SmartXPayments(db, terminal)
+            reject { payments.start(saved, terminal.target) }
+            reject { repo.previewManualCard(saved) }
+            payments.closePayment(saved)
+            assertEquals(200L, repo.previewManualCard(saved).total)
+            assertTrue(db.sales().history().isEmpty())
+
+            val id = repo.commit(saved)
+            assertEquals(id, repo.commit(saved))
+            val receipt = repo.receipt(id)!!.second
+            assertEquals(200L, receipt.payment.card)
+            assertNull(receipt.terminalReceipt)
+            assertEquals("9", db.catalog().balance("p")!!.quantity)
+            assertEquals(1, terminal.charges)
+        } finally { db.close() }
+    }
+
     @Test fun smartXOfflineReconciliationRestoresEditingAndParkingAfterReopen(): Unit=runBlocking {
         val name = "smartx-offline-${UUID.randomUUID()}.db"
         fun open() = Room.databaseBuilder(context, CatalogDatabase::class.java, name).build()

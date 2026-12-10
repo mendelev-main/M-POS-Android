@@ -225,6 +225,7 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
     var printing by remember {mutableStateOf(false)}
     val paid=ui.completed
     val terminalReceipt = paid?.second?.takeIf { it.terminalReceipt != null }
+    var confirmManualCard by remember(ui.terminalOperation) { mutableStateOf(false) }
     if (!history && (ui.terminalBusy || ui.terminalOperation != null || ui.terminalMessage != null || terminalReceipt != null)) {
         val status = when {
             ui.terminalBusy -> TerminalPaymentStatus.Waiting
@@ -240,8 +241,21 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
                 else ui.terminalMessage ?: ui.message ?: ui.terminalSaleFailure,
             busy = ui.pending,
             onCheck = model::checkTerminal,
-            onClose = { if (terminalReceipt != null) model.finish(onBack) else model.closeTerminal() }
+            onClose = { if (terminalReceipt != null) model.finish(onBack) else model.closeTerminal() },
+            onManualCard = if (status in setOf(TerminalPaymentStatus.Unknown, TerminalPaymentStatus.Rejected,
+                    TerminalPaymentStatus.Cancelled) && ui.draft?.draft?.parts?.singleOrNull()?.method == "card") {
+                { if (ui.terminalOperation != null) confirmManualCard = true else model.prepareManualCardFallback() }
+            } else null
         )
+    }
+    if (!history && confirmManualCard && ui.terminalOperation != null) {
+        MposDialog("Оплата вручную", { confirmManualCard = false }, maxWidth = 420.dp) {
+            Text("Проверьте на терминале, что предыдущая оплата не прошла и терминал больше её не ожидает.")
+            MposButton("Оплата не прошла", {
+                confirmManualCard = false
+                model.prepareManualCardFallback()
+            }, Modifier.fillMaxWidth())
+        }
     }
     if(!history && (paid!=null && terminalReceipt==null || ui.preview!=null && ui.form.mode=="card")) MposDialog(if(paid!=null) "Чек оплачен" else "Оплата картой",{if(paid!=null) model.finish(onBack) else model.dismissPreview()},!ui.pending,maxWidth=560.dp) {
         if(paid!=null) {
@@ -253,12 +267,15 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
                 MposPosControl("Готово",{model.finish(onBack)},Modifier.weight(1f).testTag("saleDone"),!ui.pending,PosControl.Cash,height=48.dp,radius=16.dp)
             }
         } else {
-            Text("Проведите оплату на терминале",style=MaterialTheme.typography.bodyLarge)
+            Text(if (ui.manualCardSaveFailed) "Повторите сохранение уже проведённой оплаты"
+                else if (ui.manualCardFallback) "Введите сумму на терминале и оплатите картой"
+                else "Проведите оплату на терминале", style=MaterialTheme.typography.bodyLarge)
             Text(money(ui.quote!!.total),Modifier.fillMaxWidth().padding(vertical=24.dp).testTag("salePreviewTotal"),style=MaterialTheme.typography.displaySmall,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
             ui.message?.let {MposNotice(it,true)}
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                 MposPosControl("Отмена",model::dismissPreview,Modifier.weight(1f),!ui.pending,PosControl.Secondary,height=52.dp,radius=16.dp)
-                MposPosControl("Оплата прошла",model::commit,Modifier.weight(1f).testTag("saleConfirm"),!ui.pending,PosControl.Card,height=52.dp,radius=16.dp)
+                MposPosControl(if (ui.manualCardSaveFailed) "Повторить сохранение" else "Оплата прошла",
+                    model::commit,Modifier.weight(1f).testTag("saleConfirm"),!ui.pending,PosControl.Card,height=52.dp,radius=16.dp)
             }
         }
     }
