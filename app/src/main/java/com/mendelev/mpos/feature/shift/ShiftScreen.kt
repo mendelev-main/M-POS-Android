@@ -30,6 +30,9 @@ import com.mendelev.mpos.domain.shift.ShiftRules
     var showTerminal by rememberSaveable {mutableStateOf(false)}
     LaunchedEffect(ui.committedCashId) {ui.committedCashId?.let {printer.drawer("cash:$it",automatic=true)}}
     val admin by Administration.session.state.collectAsStateWithLifecycle()
+    val lastOpenDiagnostic by model.openDiagnostic.collectAsStateWithLifecycle()
+    val openDiagnostic = lastOpenDiagnostic?.takeIf { admin.active && Administration.session.current(it.generation) }
+    var showOpenJson by remember(admin.generation) { mutableStateOf(false) }
     LaunchedEffect(model) {model.loadCashiers()}
     var dialog by rememberSaveable {mutableStateOf<String?>(null)}
     var report by rememberSaveable {mutableStateOf<String?>(null)}
@@ -50,7 +53,9 @@ import com.mendelev.mpos.domain.shift.ShiftRules
     val navigationEnabled=!ui.pending && !showTerminal && dialog==null && report==null && planned==null && ui.cashForm==null && ui.cashUnresolved==null && ui.terminalPending==null
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        MposAppBar("M-POS · Смена",navigationEnabled=navigationEnabled) {
+        MposAppBar("M-POS · Смена",navigationEnabled=navigationEnabled && !(showOpenJson && openDiagnostic != null)) {
+            if (openDiagnostic != null && dialog == null)
+                MposNavigationAction("JSON открытия смены") { showOpenJson = true }
             MposNavigationAction("Товары",onCatalog);MposNavigationAction("Рабочая зона",onWorkspace);MposNavigationAction("Настройки",onSettings)
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start=26.dp,end=26.dp,top=22.dp,bottom=40.dp)) {
@@ -111,6 +116,9 @@ import com.mendelev.mpos.domain.shift.ShiftRules
             MposWebSelect("Сотрудник", actor, ui.cashiers.map { it.id to it.name },
                 { actor = it }, !ui.pending, "shiftEmployeeSelection")
             ui.message?.let { MposNotice(it, true) }
+            if (openDiagnostic != null)
+                MposButton("Посмотреть JSON", { showOpenJson = true }, Modifier.fillMaxWidth(),
+                    enabled = !ui.pending, style = ActionStyle.Outline)
             ShiftConfirmationActions(dismissShift, "Открыть смену", ui.pending, ui.cashiers.any { it.id == actor }) {
                 model.open(revision, previous, actor) {
                     model.state.value.snapshot?.last?.id?.let { shiftCommitted(it, false) }
@@ -157,6 +165,9 @@ import com.mendelev.mpos.domain.shift.ShiftRules
         MposWebModal(operation,{},false) {
             Text("Проверьте выполнение операции на терминале iKassa.")
             ui.message?.let { MposNotice(it,true) }
+            if (openDiagnostic != null)
+                MposButton("Посмотреть JSON", { showOpenJson = true }, Modifier.fillMaxWidth(),
+                    enabled = !ui.pending, style = ActionStyle.Outline)
             MposButton("Проверить результат",{model.resumeTerminal(shiftDone=::shiftCommitted)},Modifier.fillMaxWidth(),busy=ui.pending)
             if(showPin) {
                 MposField(pin,{pin=it.take(32)},"PIN СКО",enabled=!ui.pending,password=true)
@@ -167,6 +178,16 @@ import com.mendelev.mpos.domain.shift.ShiftRules
                     model.resumeTerminal(entered,::shiftCommitted)
                 },Modifier.fillMaxWidth(),enabled=!ui.pending && pin.isNotBlank(),style=ActionStyle.Outline)
             } else MposButton("Авторизовать iKassa",{showPin=true},Modifier.fillMaxWidth(),enabled=!ui.pending,style=ActionStyle.Outline)
+        }
+    }
+    if (showOpenJson && openDiagnostic != null) {
+        MposDialog("JSON открытия смены", { showOpenJson = false }, maxWidth = 760.dp) {
+            TerminalJsonBody(openDiagnostic.exchanges.flatMapIndexed { index, exchange ->
+                val label = "${index + 1}. ${exchange.operation}"
+                val status = exchange.http?.let { " · HTTP $it" }.orEmpty()
+                listOf("$label · Запрос" to exchange.request, "Ответ$status" to
+                    (exchange.response ?: if (exchange.http == null) "HTTP-ответ не получен" else "Ответ без JSON"))
+            })
         }
     }
     val reportRow=ui.dashboard?.summaries?.find {it.shift.id==report && !it.shift.isOpen}

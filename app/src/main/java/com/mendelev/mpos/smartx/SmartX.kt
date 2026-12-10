@@ -17,6 +17,7 @@ import org.json.JSONObject
 import java.math.BigDecimal
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
 
 data class SmartXTarget(val ip: String, val register: String, val serial: String, val port: Int = DEFAULT_PORT) {
     init { require(isLanIp(ip) && port in 1..65535 && register.isNotBlank() && serial.isNotBlank()) }
@@ -178,7 +179,8 @@ data class SmartXExchange(val request: String, val http: Int? = null, val respon
 
 internal fun smartXDiagnosticResponse(response: JSONObject): String {
     val visible = setOf("dateTime", "messageTitle", "messageDetail", "numberCheck", "registerNumberSKO",
-        "resultCode", "type", "uid", "uuid", "isPrintSuccess", "total", "change", "remain", "payments", "sum")
+        "resultCode", "type", "uid", "uuid", "isPrintSuccess", "total", "change", "remain", "payments", "sum",
+        "shift_status", "version_code_apk", "coreVersion", "bankShiftRequired", "printCheque")
     fun redact(value: Any?): Any? = when (value) {
         is JSONObject -> JSONObject().apply {
             value.keys().forEach { key -> put(key, if (key in visible) redact(value.get(key)) else "[скрыто]") }
@@ -213,11 +215,20 @@ object SmartXHttp : SmartXTerminal {
         }
         val request = Request.Builder().url("http://$ip:$port/v1").header("INTENT_OPERATION_TYPE", operation)
             .post(payload).build()
+        val trace = coroutineContext[SmartXOpenTrace]
+        val entry = trace?.begin(operation, json)
         return client.newCall(request).apply { this.timeout().timeout(timeout, TimeUnit.SECONDS) }
             .consumeResponse { response ->
-                val body = response.body?.source() ?: throw IllegalStateException("Нет ответа iKassa")
-                require(!body.request(128L * 1024)) { "Ответ iKassa слишком большой" }
-                response.code to JSONObject(body.readUtf8())
+                var parsed: JSONObject? = null
+                try {
+                    val body = response.body?.source() ?: throw IllegalStateException("Нет ответа iKassa")
+                    require(!body.request(128L * 1024)) { "Ответ iKassa слишком большой" }
+                    val jsonResponse = JSONObject(body.readUtf8())
+                    parsed = jsonResponse
+                    response.code to jsonResponse
+                } finally {
+                    if (entry != null) trace?.finish(entry, response.code, parsed)
+                }
             }
     }
 

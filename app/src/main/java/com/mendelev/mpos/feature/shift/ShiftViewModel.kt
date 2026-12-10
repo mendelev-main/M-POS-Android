@@ -2,10 +2,13 @@ package com.mendelev.mpos.feature.shift
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.mendelev.mpos.core.access.Administration
 import com.mendelev.mpos.data.local.*
 import com.mendelev.mpos.domain.catalog.CatalogFailure
 import com.mendelev.mpos.domain.shift.*
 import com.mendelev.mpos.smartx.SmartXInfo
+import com.mendelev.mpos.smartx.SmartXOpenExchange
+import com.mendelev.mpos.smartx.SmartXOpenTrace
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import java.util.UUID
@@ -24,7 +27,18 @@ class ShiftViewModel(private val repo: ShiftRepository,private val cash: ShiftCa
     private var watchGeneration=0L
     private var historyGeneration=0L
     private var historyJob: Job?=null
-    init {watch()}
+    internal data class OpenDiagnostic(val generation: Long, val exchanges: List<SmartXOpenExchange>)
+    private val openTrace = MutableStateFlow<OpenDiagnostic?>(null)
+    internal val openDiagnostic = openTrace.asStateFlow()
+
+    init {
+        watch()
+        viewModelScope.launch {
+            Administration.session.state.collect {
+                openTrace.update { trace -> trace?.takeIf { Administration.session.current(it.generation) } }
+            }
+        }
+    }
     private fun watch() {val generation=++watchGeneration;watcher?.cancel();watcher=viewModelScope.launch {
         try {
             withContext(Dispatchers.IO) {repo.initialize()}
@@ -147,7 +161,25 @@ class ShiftViewModel(private val repo: ShiftRepository,private val cash: ShiftCa
             finally {mutable.update {it.copy(pending=false)}}
         }
     }
-    fun open(revision: Long,previous: String?,actor: String,done: () -> Unit)=command({repo.open(it,revision,previous,actor)},done)
+    fun open(revision: Long, previous: String?, actor: String, done: () -> Unit) {
+        val session = Administration.session
+        val generation = session.state.value.generation
+        command({ id ->
+            openTrace.value = null
+            if (session.current(generation)) {
+                val trace = SmartXOpenTrace(active = { session.current(generation) }) { exchange, complete ->
+                    openTrace.update { old ->
+                        if (!session.current(generation)) old
+                        else {
+                            val steps = old?.exchanges.orEmpty()
+                            OpenDiagnostic(generation, (if (complete) steps.dropLast(1) else steps) + exchange)
+                        }
+                    }
+                }
+                withContext(trace) { repo.open(id, revision, previous, actor) }
+            } else repo.open(id, revision, previous, actor)
+        }, done)
+    }
     internal fun terminalCloseEnabled() = repo.terminalCloseEnabled()
 
     internal fun loadTerminalClose() {

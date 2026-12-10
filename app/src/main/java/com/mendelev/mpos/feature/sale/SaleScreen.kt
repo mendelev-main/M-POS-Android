@@ -25,18 +25,6 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 private fun money(value: Long)=ShiftRules.money(value)
-@Composable private fun TerminalJsonBody(sections: List<Pair<String, String>>) {
-    Column(Modifier.fillMaxWidth().heightIn(max=340.dp).verticalScroll(rememberScrollState()),
-        verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        sections.forEach { (title, json) ->
-            Text(title, style=MaterialTheme.typography.titleSmall)
-            Surface(shape=MaterialTheme.shapes.medium, color=MaterialTheme.colorScheme.surfaceVariant) {
-                Text(json, Modifier.fillMaxWidth().padding(12.dp), style=MaterialTheme.typography.bodySmall,
-                    fontFamily=androidx.compose.ui.text.font.FontFamily.Monospace)
-            }
-        }
-    }
-}
 private fun date(value: Long)=DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm").withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(value))
 private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.terminalOperation!=null || refund.pending || refund.unresolved!=null || ui.unresolved!=null || ui.splitUncertain || (ui.split?.paid?.isNotEmpty()==true && ui.completed==null)
 

@@ -371,6 +371,30 @@ class SmartXRegisterTest {
         assertEquals(3, delivered.size)
     }
 
+    @Test fun openingTraceRecordsCommandsAndMasksSecretsUntilSessionEnds() {
+        var active = true
+        val exchanges = mutableListOf<SmartXOpenExchange>()
+        val trace = SmartXOpenTrace({ active }) { entry, complete ->
+            if (complete) exchanges[exchanges.lastIndex] = entry else exchanges += entry
+        }
+        val info = trace.begin("OTHER_INFO", JSONObject())!!
+        trace.finish(info, 400, JSONObject().put("resultCode", 401))
+        val auth = trace.begin("AUTH", JSONObject().put("pin", "1234"))!!
+        trace.finish(auth, 200, JSONObject().put("token", "do-not-show"))
+        val open = trace.begin("OPEN_SHIFT", JSONObject())!!
+        trace.finish(open, 400, JSONObject().put("resultCode", 494).put("messageDetail", "Экран заблокирован"))
+        assertEquals(listOf("OTHER_INFO", "AUTH", "OPEN_SHIFT"), exchanges.map { it.operation })
+        assertEquals(listOf(400, 200, 400), exchanges.map { it.http })
+        assertFalse(exchanges[1].request.contains("1234"))
+        assertFalse(exchanges[1].response!!.contains("do-not-show"))
+        assertEquals(494, JSONObject(exchanges.last().response!!).getInt("resultCode"))
+        assertNull(trace.begin("SALE", JSONObject()))
+        active = false
+        trace.finish(open, 200, JSONObject().put("resultCode", 200))
+        assertEquals(400, exchanges.last().http)
+        assertNull(trace.begin("OPEN_SHIFT", JSONObject()))
+    }
+
     @Test fun existingBindingKeepsOnlyCardEnabledAndEachNewChoiceRoundTrips() {
         val legacy = JSONObject("""{"ip":"192.168.10.8","register":"123","serial":"serial"}""")
         val old = SmartXConfiguration.fromJson(legacy)
