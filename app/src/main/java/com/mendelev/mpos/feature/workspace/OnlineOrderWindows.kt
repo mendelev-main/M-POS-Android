@@ -175,6 +175,13 @@ private fun onlineFulfilmentLabel(order: JSONObject): Pair<String,String> {
                             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                                 Text(onlineText(item,"product_name"),fontSize=14.sp,fontWeight=FontWeight.SemiBold)
                                 Text("${item.get("quantity")} × ${onlineMoney(item.opt("price"))}",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                item.optJSONArray("modifiers")?.let {modifiers->
+                                    repeat(modifiers.length()) {index->
+                                        val modifier=modifiers.getJSONObject(index)
+                                        Text("${onlineText(modifier,"groupName")} · ${onlineText(modifier,"name")}",
+                                            fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
                                 onlineText(item,"comment").takeIf {it.isNotBlank()}?.let {Text(it,fontSize=12.sp)}
                             }
                             Text(onlineMoney(BigDecimal(item.get("price").toString())*BigDecimal(item.get("quantity").toString())).removeSuffix(" BYN"),fontSize=13.sp,fontWeight=FontWeight.SemiBold)

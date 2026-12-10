@@ -79,7 +79,20 @@ class OnlineOrderRepository(private val db: CatalogDatabase,private val afterWri
             val matches=if(external!=null) state.products.filter {it.id==external || it.id==WebIdentity.mapped("product",external)} else state.products.filter {it.name==item.getString("product_name")}
             require(matches.size==1) {"Товар сайта не найден или неоднозначен: ${item.optString("product_name")}"}
             val p=matches.single();val quantity=CatalogRules.decimal(item.get("quantity").toString(),9,"Количество");require(quantity.toBigDecimal().signum()>0)
-            CartEngine.quoted(p.id,item.get("price").toString(),"$session:$i",state.products,state.graph)
+            val modifiers=item.optJSONArray("modifiers") ?: JSONArray()
+            val choices=List(modifiers.length()) {index->modifiers.getJSONObject(index)}
+            val selected=choices.map {it.getString("id")}.toSet()
+            require(selected.size==choices.size) {"Повторяющийся модификатор онлайн-заказа"}
+            val localOptions=p.groups.flatMap {it.options}.associateBy {it.id}
+            for(choice in choices) {
+                val option=localOptions[choice.getString("id")]
+                val ingredientId=choice.getString("externalId")
+                require(option!=null && (option.productId==ingredientId || option.productId==WebIdentity.mapped("product",ingredientId)) &&
+                    option.quantity.toBigDecimal().compareTo(choice.getString("quantity").toBigDecimal())==0) {
+                    "Модификаторы товара ${p.name} изменились после заказа"
+                }
+            }
+            CartEngine.quoted(p.id,item.get("price").toString(),"$session:$i",state.products,state.graph,selected)
                 .copy(quantity=quantity,name=item.optString("product_name",p.name),comment=item.optString("comment").takeUnless {it=="null"}.orEmpty())
         }
         fun money(key: String)=order.opt(key)?.toString()?.takeUnless {it=="null"}?.toBigDecimal()?.movePointRight(2)?.longValueExact() ?: 0L

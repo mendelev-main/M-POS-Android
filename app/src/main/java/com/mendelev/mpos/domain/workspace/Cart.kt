@@ -31,14 +31,16 @@ sealed interface CartAction {
     data class Clear(val expectedRevision: Long): CartAction
 }
 object CartEngine {
-    /** Website protocol has no modifier selections. Keep the accepted price while refreshing recipe revisions. */
-    fun quoted(productId: String,price: String,lineId: String,products: List<WorkspaceProduct>,graph: List<RecipeProduct>): CartLine {
+    /** Keep the accepted website price while building requests for the selected options. */
+    fun quoted(productId: String,price: String,lineId: String,products: List<WorkspaceProduct>,graph: List<RecipeProduct>,selected: Set<String> = emptySet()): CartLine {
         val amount=CatalogRules.decimal(price,2,"Цена онлайн-заказа")
         val p=products.singleOrNull {it.id==productId} ?: throw CatalogFailure("reference","Товар онлайн-заказа не найден")
         if(p.sellingBasis==WeightSale.BASIS) throw CatalogFailure("weight","Для товара ${p.name} требуется взвешивание на кассе")
-        if(p.groups.any {it.minimum.toInt()>0}) throw CatalogFailure("modifiers","Сайт не передал обязательные модификаторы товара ${p.name}")
-        val projected=products.map {if(it.id==p.id) it.copy(price=if(amount.toBigDecimal().signum()==0) "0.01" else amount) else it}
-        return configure(CartAction.Add(p.id,p.revision,emptySet(),null,lineId),projected,graph)
+        val selectedDelta=p.groups.flatMap {it.options}.filter {it.id in selected}
+            .fold(BigDecimal.ZERO) {sum,option->sum+option.priceDelta.toBigDecimal()}
+        val recipeBase=amount.toBigDecimal().max(BigDecimal("0.01")).max(selectedDelta.negate())
+        val projected=products.map {if(it.id==p.id) it.copy(price=recipeBase.toPlainString()) else it}
+        return configure(CartAction.Add(p.id,p.revision,selected,null,lineId),projected,graph)
             .copy(basePrice=amount,unitPrice=amount,quotedPrice=amount)
     }
     fun stale(line: CartLine, products: List<WorkspaceProduct>) = line.references.any { (id,rev) -> products.find { it.id==id }?.revision!=rev }

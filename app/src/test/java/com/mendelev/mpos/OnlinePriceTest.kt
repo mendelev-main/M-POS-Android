@@ -26,6 +26,17 @@ class OnlinePriceTest {
         assertEquals(2,next.lines.size)
         assertEquals(1,next.lines.count {it.quotedPrice!=null})
     }
+    @Test fun websiteSelectionPreservesPriceAndConsumesModifierStockAfterRefresh() {
+        val group=ModifierGroupInput("g","Молоко","1","1",listOf(ModifierOptionInput("m","milk",quantity="0.5",priceDelta="3")))
+        val catalog=listOf(products.single().copy(groups=listOf(group)),WorkspaceProduct("milk","Молоко","","5",1,"piece"))
+        val recipes=graph+RecipeProduct.Simple("milk",QuantityUnit.PIECE,BigDecimal.TEN)
+        val line=CartEngine.quoted("p","13","line",catalog,recipes,setOf("m")).copy(quantity="2")
+        val cart=CurrentCart(listOf(line),recipes,"order",123,OrderDetails("Веб 1"))
+        val refreshed=CartRevalidator.refresh(cart,catalog.map {it.copy(revision=3)},recipes)
+        assertEquals("13",refreshed.lines.single().unitPrice)
+        assertEquals("m",refreshed.lines.single().options.single().id)
+        assertEquals(0,BigDecimal.ONE.compareTo(CartEngine.reserved(refreshed).getValue("milk")))
+    }
     @Test fun requiredModifiersAreRefusedInsteadOfInventingSelection() {
         val group=ModifierGroupInput("g","Молоко","1","1",listOf(ModifierOptionInput("m","p2")))
         try {CartEngine.quoted("p","10","l",products.map {it.copy(groups=listOf(group))},graph);fail()} catch(_:CatalogFailure) {}

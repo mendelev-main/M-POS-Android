@@ -23,6 +23,9 @@ import java.util.UUID
 
 data class MenuPublication(val payload: String,val photos: Map<String,String>,val excluded: Int,val tariffs: String,val tariffVersion: Long?=null) {
     val products get()=JSONObject(payload).getJSONArray("products").length()
+    val configuredProducts get()=JSONObject(payload).getJSONArray("products").let {rows->
+        (0 until rows.length()).count {(rows.getJSONObject(it).optJSONArray("modifierGroups")?.length() ?: 0)>0}
+    }
     val categories get()=JSONObject(payload).getJSONArray("categories").length()
     override fun toString()="MenuPublication(products=$products, categories=$categories, credentials=redacted)"
 }
@@ -68,7 +71,9 @@ class BackendPublication(private val context: Context,private val http: BackendH
                 .put("sortOrder",c.sortOrder).put("isActive",true).put("availableOnline",(categoryChannels[c.id]?.order ?: true)).put("visibleInOnlineMenu",(categoryChannels[c.id]?.menu ?: true))}.toMutableList()
             if(work.products.any {it.categoryId.isBlank()}) catRows+=JSONObject().put("externalId","category:Без категории").put("name","Без категории").put("color","").put("sortOrder",catRows.size).put("isActive",true)
             val photos=linkedMapOf<String,String>()
-            val eligible=work.products.filter {p->p.sellingBasis!=WeightSale.BASIS && p.groups.none {it.minimum.toInt()>0}}
+            val productsById=work.products.associateBy {it.id}
+            val graphById=work.graph.associateBy {it.id}
+            val eligible=work.products.filter {it.sellingBasis!=WeightSale.BASIS}
             val productRows=eligible.mapIndexed {index,p->
                 val origin=imported[p.id]
                 val metadata=origin?.metadata?.payload?.let {JSONObject(it).getJSONObject("values")} ?: JSONObject()
@@ -76,10 +81,26 @@ class BackendPublication(private val context: Context,private val http: BackendH
                 val external=origin?.sourceId ?: p.id
                 p.photoId?.let {photos[external]=it}
                 val category=names[p.categoryId] ?: "Без категории"
+                val modifierGroups=p.groups.map {group->
+                    JSONObject().put("id",group.id).put("name",group.name)
+                        .put("minimum",group.minimum.toInt()).put("maximum",group.maximum.toInt())
+                        .put("options",JSONArray(group.options.map {option->
+                            val ingredient=productsById.getValue(option.productId)
+                            val quantity=option.quantity.toBigDecimal()
+                            val stockQuantity=if(ingredient.sellingBasis=="recipe-batch") {
+                                quantity.divide((graphById.getValue(ingredient.id) as RecipeProduct.Composite).yield,12,java.math.RoundingMode.UP)
+                            } else quantity
+                            JSONObject().put("id",option.id).put("name",option.posName.ifBlank {ingredient.name})
+                                .put("externalId",imported[ingredient.id]?.sourceId ?: ingredient.id)
+                                .put("quantity",option.quantity).put("stockQuantity",stockQuantity.toPlainString())
+                                .put("priceDelta",option.priceDelta)
+                        }))
+                }
                 JSONObject().put("externalId",external).put("name",p.name).put("description",details.description ?: metadata.optString("description").takeUnless {it=="null"}.orEmpty())
                     .put("price",BigDecimal(p.price)).put("category",category).put("sortOrder",origin?.metadata?.sortOrder?.toBigDecimal() ?: index.toBigDecimal())
                     .put("isActive",true).put("availableOnline",(details.onlineOrder ?: metadata.optBoolean("availableOnline",true)) && (categoryChannels[p.categoryId]?.order ?: true))
                     .put("visibleInOnlineMenu",(details.onlineMenu ?: metadata.optBoolean("availableInOnlineMenu",true)) && (categoryChannels[p.categoryId]?.menu ?: true))
+                    .put("modifierGroups",JSONArray(modifierGroups))
                     .put("imageUrl",if(p.photoId==null && origin?.externalPhoto==true) sourcePhotos[origin.sourceId].orEmpty() else "")
             }
             val rates=SettingsRepository(db).snapshot().rows(SettingKind.DELIVERY)
@@ -97,6 +118,12 @@ class BackendPublication(private val context: Context,private val http: BackendH
         // Guard local persistence before the first mutation; a damaged journal must never be overwritten.
         guard();save(s,state(s))
         val payload=JSONObject(preview.payload)
+        if(preview.configuredProducts>0) {
+            guard()
+            check(http.json(s,s.healthPath).optInt("menuModifiersVersion")==1) {
+                "Сначала обновите backend до версии с поддержкой модификаторов"
+            }
+        }
         progress("Публикуем каталог…");menu(payload)
         val errors=mutableListOf<String>();var uploaded=0
         val products=payload.getJSONArray("products")

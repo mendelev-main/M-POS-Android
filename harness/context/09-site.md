@@ -35,3 +35,9 @@ N05/N06 и визуальная/staging приёмка не закрыты. Не
 2026-11-16 A17.1/AB03–AB04: Telegram preparation callback стал suspend с coroutine Mutex и guard после подготовки; SSE — suspend consumer и ordered bounded channel2 с cancellation Call. runBlocking из обоих Runtime удалён. Сетевые команды/payload/journal keys прежние; sync JSON HTTP до timeout остаётся A17.2. См. ../../docs/A17-CRITICAL-SECTIONS.md; результаты отдельно в build-log.
 
 2026-11-16 A17.2/AB06–AB08: BackendHttp/TelegramHttpTransport используют общий suspend consumeResponse с cancel Call/close body. Протоколы/timeouts/лимиты/запрет redirect+autoretry прежние. Remote admin writes привязаны к отменяемому lease/generation, logout не ждёт сеть; поздний ответ не выдаётся за успех, серверный commit отменой не откатывается. Pending/idempotency/journal semantics сохранены. Контракт ../../docs/A17-CRITICAL-SECTIONS.md; evidence build-log. Проверка локальная, без push/production network.
+
+## Модификаторы онлайн-каталога
+
+N04 и ON03 реализованы локально для товаров, которые можно продавать без взвешивания. Полная публикация передаёт группы выбора с границами, доплатами и складскими количествами. Android проверяет поддержку протокола через health перед отправкой каталога. Backend применяет миграцию 020 до обновления приложения.
+
+При принятии заказа Android проверяет стабильные ID вариантов и их складские количества. Цена берётся из принятого заказа. Для списания используются обычные запросы рецептуры с выбранными модификаторами. При изменении состава касса отклоняет несовместимую конфигурацию. Реальный заказ и публикация рабочего каталога остаются на приёмку.
