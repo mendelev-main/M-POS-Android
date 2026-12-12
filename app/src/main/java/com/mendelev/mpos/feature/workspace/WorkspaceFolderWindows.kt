@@ -103,7 +103,7 @@ import com.mendelev.mpos.domain.workspace.*
     val gridHeight=(rows*rowHeight+(rows-1)*10+8).coerceAtMost(rowHeight*3+28).coerceAtMost((config.screenHeightDp-180).coerceAtLeast(120))
     Dialog({if(!busy)onClose()},properties=DialogProperties(usePlatformDefaultWidth=false)) {
         MposDialogStatusBar()
-        Surface(Modifier.padding(20.dp).widthIn(max=listOf(280,448,660,872)[columns-1].dp).fillMaxWidth()
+        Surface(Modifier.dismissKeyboardOnBackgroundTap().padding(20.dp).widthIn(max=listOf(280,448,660,872)[columns-1].dp).fillMaxWidth()
             .heightIn(max=(config.screenHeightDp-40).dp).testTag("workspaceFolderWindow"),shape=RoundedCornerShape(22.dp),color=MaterialTheme.colorScheme.surface) {
             Column(Modifier.padding(18.dp)) {
                 Row(Modifier.fillMaxWidth().padding(bottom=12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {

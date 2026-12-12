@@ -46,7 +46,7 @@ internal fun orderSettingsTotal(cart: CurrentCart,discounts: Map<String,SaleDisc
     Dialog({if(!busy) onClose()},properties=DialogProperties(usePlatformDefaultWidth=false)) {
         MposDialogStatusBar()
         val maxHeight=(LocalConfiguration.current.screenHeightDp*.92f).dp
-        Surface(Modifier.padding(20.dp).widthIn(max=460.dp).fillMaxWidth().heightIn(max=maxHeight).testTag("orderSettingsWindow"),shape=RoundedCornerShape(22.dp),color=MaterialTheme.colorScheme.surface) {
+        Surface(Modifier.dismissKeyboardOnBackgroundTap().padding(20.dp).widthIn(max=460.dp).fillMaxWidth().heightIn(max=maxHeight).testTag("orderSettingsWindow"),shape=RoundedCornerShape(22.dp),color=MaterialTheme.colorScheme.surface) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(28.dp)) {
                 // The pinned Web modal has no close icon; shared dialog dismiss/back remains available.
                 Text("Параметры заказа",Modifier.padding(bottom=16.dp),fontSize=18.sp,fontWeight=FontWeight.ExtraBold)

@@ -4,6 +4,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.*
@@ -140,7 +141,20 @@ private fun catalogMoney(value: BigDecimal?)=value?.setScale(2,RoundingMode.HALF
         Row(Modifier.heightIn(min=48.dp).padding(start=17.dp,end=5.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(16.dp)) {
             com.mendelev.mpos.feature.workspace.PosIcon("search",c.onSurfaceVariant)
             BasicTextField(value,onChange,Modifier.weight(1f).testTag("catalogSearch"),singleLine=true,textStyle=TextStyle(color=c.onSurface,fontSize=14.sp,fontFamily=MaterialTheme.typography.bodyMedium.fontFamily),decorationBox={inner->Box {if(value.isEmpty()) Text("Поиск товаров",fontSize=14.sp,color=c.onSurfaceVariant);inner()}})
-            if(value.isNotEmpty()) TextButton({onChange("")},Modifier.size(38.dp).testTag("catalogSearchClear")) {Text("×",fontSize=20.sp)}
+            if (value.isNotEmpty()) {
+                IconButton(
+                    onClick = { onChange("") },
+                    modifier = Modifier.size(48.dp).testTag("catalogSearchClear")
+                        .semantics { contentDescription = "Очистить поиск" }
+                ) {
+                    Box(
+                        Modifier.size(34.dp).border(1.dp, c.outline, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        MposPosIcon("close", Modifier.size(20.dp), tint = c.onSurfaceVariant)
+                    }
+                }
+            }
         }
     }
 }

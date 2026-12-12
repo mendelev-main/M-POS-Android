@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -51,7 +52,14 @@ class MainActivity : ComponentActivity() {
         // Test fixture override is restricted to loopback/emulator host in DEBUG; release never accepts an endpoint from Intent.
         val fixture = if (BuildConfig.DEBUG) intent.getStringExtra("mpos.testUpdateUrl")
             ?.takeIf(UpdatePolicy::isLocalUrl) else null
-        setContent { com.mendelev.mpos.feature.backup.RecoveryStartupScreen(applicationContext,{finishAndRemoveTask();android.os.Process.killProcess(android.os.Process.myPid())}) {FoundationScreen(fixture)} }
+        setContent {
+            Box(Modifier.fillMaxSize().dismissKeyboardOnBackgroundTap()) {
+                com.mendelev.mpos.feature.backup.RecoveryStartupScreen(applicationContext,
+                    {finishAndRemoveTask();android.os.Process.killProcess(android.os.Process.myPid())}) {
+                    FoundationScreen(fixture)
+                }
+            }
+        }
         val originalCallback = window.callback
         // Consume scanner frames before the focused field, then use normal dispatch for other keyboards.
         window.callback = object : android.view.Window.Callback by originalCallback {

@@ -12,11 +12,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mendelev.mpos.core.access.Administration
 import com.mendelev.mpos.core.ui.*
 import com.mendelev.mpos.domain.shift.ShiftRules
+import com.mendelev.mpos.smartx.SmartXIntegration
+import com.mendelev.mpos.smartx.SmartXSettings
 
 @Composable fun ShiftScreen(model: ShiftViewModel,onCatalog: ()->Unit,onWorkspace: ()->Unit,onSettings: ()->Unit) {
     val ui by model.state.collectAsStateWithLifecycle();val s=ui.snapshot
@@ -26,6 +27,7 @@ import com.mendelev.mpos.domain.shift.ShiftRules
     val printerContext=androidx.compose.ui.platform.LocalContext.current
     val printer=remember {com.mendelev.mpos.print.PrintRuntime.get(printerContext)}
     val printStatus by printer.status.collectAsStateWithLifecycle()
+    val terminalConfiguration = remember(printerContext) { SmartXSettings(printerContext).read() }
     var printReport by rememberSaveable {mutableStateOf<String?>(null)}
     var showTerminal by rememberSaveable {mutableStateOf(false)}
     LaunchedEffect(ui.committedCashId) {ui.committedCashId?.let {printer.drawer("cash:$it",automatic=true)}}
@@ -50,7 +52,7 @@ import com.mendelev.mpos.domain.shift.ShiftRules
         printer.shiftCommitted(id,closed)
         com.mendelev.mpos.telegram.TelegramRuntime.get(printerContext).shiftCommitted(id,closed)
     }
-    val navigationEnabled=!ui.pending && !showTerminal && dialog==null && report==null && planned==null && ui.cashForm==null && ui.cashUnresolved==null && ui.terminalPending==null
+    val navigationEnabled=!ui.pending && !(showTerminal && terminalConfiguration != null) && dialog==null && report==null && planned==null && ui.cashForm==null && ui.cashUnresolved==null && ui.terminalPending==null
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         MposAppBar("M-POS · Смена",navigationEnabled=navigationEnabled && !(showOpenJson && openDiagnostic != null)) {
@@ -68,24 +70,19 @@ import com.mendelev.mpos.domain.shift.ShiftRules
                 if(ui.dashboardMessage!=null) {MposNotice(ui.dashboardMessage!!,true);MposButton("Повторить чтение",model::refresh,enabled=navigationEnabled)}
                 val data=ui.dashboard
                 if(data!=null) ShiftOverview(data,!ui.pending && ui.cashForm==null && ui.cashUnresolved==null && ui.terminalPending==null,
-                    !ui.staffLoading && ui.staffMessage==null && ui.cashiers.isNotEmpty(),admin.active,::open,::close,
+                    !ui.staffLoading && ui.staffMessage==null && ui.cashiers.isNotEmpty(),terminalConfiguration != null,::open,::close,
                     {model.cashOpen("deposit")},{model.cashOpen("withdrawal")},{printer.clearStatus();printer.drawer();planned="Кассовый ящик"},{report=it},
                     onTerminal={model.dismiss();showTerminal=true},historyLoading=ui.historyLoading,historyMessage=ui.historyMessage,onMore=model::loadMoreHistory)
                 else if(ui.dashboardMessage==null) Text("Загрузка итогов смены…")
                 if(s.active==null) {
                     ui.staffMessage?.let {MposNotice(it,true);MposButton("Повторить чтение сотрудников",model::loadCashiers)}
-                    if(!ui.staffLoading && ui.staffMessage==null && ui.cashiers.isEmpty()) {
-                        Text("В панели администратора откройте «Управление» и разрешите сотруднику открывать смену.",Modifier.padding(top=16.dp),fontSize=13.sp)
-                        MposButton("Настройки сотрудников",onSettings,Modifier.testTag("shiftSetupEmployees"),style=ActionStyle.Secondary)
-                    }
                 }
             }
         }
     }
-    if(showTerminal && ui.terminalPending==null) {
-        val configuration = com.mendelev.mpos.smartx.SmartXSettings(printerContext).read()
-        ShiftTerminalDialog(configuration?.target,
-            movementsEnabled=configuration?.integrations?.contains(com.mendelev.mpos.smartx.SmartXIntegration.MOVEMENTS)==true,
+    if(showTerminal && terminalConfiguration != null && ui.terminalPending==null) {
+        ShiftTerminalDialog(terminalConfiguration.target,
+            movementsEnabled=SmartXIntegration.MOVEMENTS in terminalConfiguration.integrations,
             movementPending=ui.pending, movementError=ui.message, cashVersion=terminalCashVersion,
             onMovement=model::moveTerminalCash, onDismissError=model::dismiss) { showTerminal=false;model.dismiss() }
     }
@@ -114,7 +111,7 @@ import com.mendelev.mpos.domain.shift.ShiftRules
             ShiftBalance("Наличные в M‑POS", listOf(ShiftRules.money(expected)),
                 "Сумма перенесена с прошлой смены", Modifier.testTag("shiftCarry"))
             MposWebSelect("Сотрудник", actor, ui.cashiers.map { it.id to it.name },
-                { actor = it }, !ui.pending, "shiftEmployeeSelection")
+                { actor = it }, !ui.pending, "shiftEmployeeSelection", showIndicator = false)
             ui.message?.let { MposNotice(it, true) }
             if (openDiagnostic != null)
                 MposButton("Посмотреть JSON", { showOpenJson = true }, Modifier.fillMaxWidth(),

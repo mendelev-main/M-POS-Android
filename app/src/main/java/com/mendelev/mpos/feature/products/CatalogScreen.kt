@@ -182,13 +182,12 @@ import kotlinx.coroutines.launch
         categoryId=c?.id ?: UUID.randomUUID().toString();categoryRevision=c?.revision;categoryName=c?.name.orEmpty();categoryColor=c?.color ?: CategoryAppearance.DEFAULT_COLOR;categorySymbol=c?.symbol.orEmpty();categoryCommand=UUID.randomUUID().toString();model.dismissMessage()
     }
     if(categories && categoryId==null) CategoryListWindow(state.categories,state.products.groupingBy {it.product.categoryId}.eachCount(),!state.busy,administration.active,state.message.takeIf {state.error},
-        {categories=false},{openCategory(null)},{openCategory(it)},{openCategory(it);deleteCategory=true},{id,direction->model.moveCategory(id,direction)},state.categoryChannels,model::categoryChannel)
+        {categories=false},{openCategory(null)},::openCategory,{id,direction->model.moveCategory(id,direction)},state.categoryChannels,model::categoryChannel)
     if(administration.active && categoryId!=null && !deleteCategory) MposWebModal(if(categoryRevision==null) "Новая категория" else "Изменить категорию", { categoryId=null }, !state.busy) {
         if(state.error && state.message!=null) MposNotice(state.message!!, true)
         Column(Modifier.heightIn(max=380.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             MposWebField(categoryName,{categoryName=it;categoryCommand=UUID.randomUUID().toString();model.dismissMessage()},"Название категории","categoryName",!state.busy,placeholder="Например, Напитки")
-            MposWebField(categorySymbol,{categorySymbol=it;categoryCommand=UUID.randomUUID().toString();model.dismissMessage()},"Обозначение на плитке","categorySymbol",!state.busy,placeholder="До 3 символов: ☕ / К / КФ")
-            Text("Например: ☕, К или КФ. Пустое обозначение допустимо.",style=MaterialTheme.typography.bodySmall)
+            MposWebField(categorySymbol,{categorySymbol=it;categoryCommand=UUID.randomUUID().toString();model.dismissMessage()},"Обозначение на плитке","categorySymbol",!state.busy)
             Text("Цвет категории",style=MaterialTheme.typography.titleSmall)
             MposColorPicker(CategoryAppearance.palette,categoryColor,{
                 categoryColor=it;categoryCommand=UUID.randomUUID().toString();model.dismissMessage()
@@ -200,16 +199,39 @@ import kotlinx.coroutines.launch
                     Switch(if(menu) categoryMenu else categoryOrder,{if(menu) categoryMenu=it else categoryOrder=it;categoryCommand=UUID.randomUUID().toString()},enabled=!state.busy)
                 }
             }
-            if(categoryRevision!=null) Text("При переименовании категория изменится у всех товаров, которые к ней относятся.",style=MaterialTheme.typography.bodySmall)
         }
         MposWebActions({categoryId=null;model.dismissMessage()},"Сохранить",{model.categorySave(categoryId!!,categoryRevision,categoryName,categoryCommand,categoryColor,categorySymbol,CategoryChannels(categoryMenu,categoryOrder).takeUnless { !siteEnabled }) {categoryId=null}},!state.busy,tag="categorySave")
-        if(categoryRevision!=null) TextButton({deleteCategory=true},enabled=!state.busy,modifier=Modifier.testTag("categoryEditorDelete")) {Text("Удалить категорию",color=MaterialTheme.colorScheme.error)}
+        if (categoryRevision != null) {
+            Spacer(Modifier.height(10.dp))
+            MposPosControl(
+                "Удалить категорию", { deleteCategory = true },
+                Modifier.fillMaxWidth().testTag("categoryEditorDelete"), !state.busy,
+                PosControl.Delete, height = 48.dp, radius = 16.dp, fontSize = 14.5f
+            )
+        }
     }
-    if(administration.active && confirmDiscard) MposWebModal("Сохранить изменения?", { confirmDiscard=false }) {
+    if (administration.active && confirmDiscard) MposWebModal("Сохранить изменения?", { confirmDiscard = false }, !state.busy) {
         Text("В карточке есть несохранённые изменения.")
-        MposPosControl("Сохранить и продолжить",{confirmDiscard=false;if(fromReceiving) saveReceivingProduct() else {val target=nextProduct;model.saveAndContinue {target?.let {id->state.products.find {it.product.id==id}?.let {model.edit(it)}};nextProduct=null}}},Modifier.fillMaxWidth(),!state.busy,PosControl.Cash)
-        MposPosControl("Не сохранять",{confirmDiscard=false;val target=nextProduct;model.discardAndContinue {if(fromReceiving) onReturnToReceiving(false) else target?.let {id->state.products.find {it.product.id==id}?.let {model.edit(it)}};nextProduct=null}},Modifier.fillMaxWidth(),!state.busy,PosControl.Secondary)
-        MposPosControl("Остаться в карточке",{confirmDiscard=false},Modifier.fillMaxWidth(),!state.busy,PosControl.Outline)
+        Column(Modifier.fillMaxWidth().padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            MposPosControl("Сохранить изменения", {
+                confirmDiscard = false
+                if (fromReceiving) saveReceivingProduct()
+                else {
+                    val target = nextProduct
+                    model.saveAndContinue { target?.let { id -> state.products.find { it.product.id == id }?.let { model.edit(it) } } }
+                    nextProduct = null
+                }
+            }, Modifier.fillMaxWidth(), !state.busy, PosControl.Cash, height = 48.dp, radius = 16.dp)
+            MposPosControl("Отменить изменения", {
+                confirmDiscard = false
+                val target = nextProduct
+                model.discardAndContinue {
+                    if (fromReceiving) onReturnToReceiving(false)
+                    else target?.let { id -> state.products.find { it.product.id == id }?.let { model.edit(it) } }
+                }
+                nextProduct = null
+            }, Modifier.fillMaxWidth(), !state.busy, PosControl.Secondary, height = 48.dp, radius = 16.dp)
+        }
     }
     if(administration.active && confirmDelete) MposWebModal("Удаление товара",{confirmDelete=false},!state.busy) {
         Text("Удалить «${d?.name.orEmpty()}»?")
@@ -218,10 +240,10 @@ import kotlinx.coroutines.launch
             MposPosControl("Удалить",{confirmDelete=false;model.deleteProduct()},Modifier.weight(1f),!state.busy,PosControl.Delete)
         }
     }
-    if(administration.active && deleteCategory) MposWebModal("Удаление категории",{deleteCategory=false;categoryId=null},!state.busy) {
+    if(administration.active && deleteCategory) MposWebModal("Удаление категории",{deleteCategory=false},!state.busy) {
         Text("Удалить «$categoryName»?")
         Row(Modifier.fillMaxWidth().padding(top=18.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-            MposPosControl("Отмена",{deleteCategory=false;categoryId=null},Modifier.weight(1f),!state.busy,PosControl.Secondary)
+            MposPosControl("Отмена",{deleteCategory=false},Modifier.weight(1f),!state.busy,PosControl.Secondary)
             MposPosControl("Удалить",{
                 deleteCategory=false
                 state.categories.find {it.id==categoryId}?.let {model.categoryDelete(it) {categoryId=null}}

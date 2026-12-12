@@ -49,7 +49,7 @@ internal fun cartItemStep(quantity: String,original: String,delta: Int): String 
     val c=MaterialTheme.colorScheme
     Dialog({if(!busy) onClose()},properties=DialogProperties(usePlatformDefaultWidth=false)) {
         MposDialogStatusBar()
-        Surface(Modifier.padding(20.dp).widthIn(max=560.dp).fillMaxWidth().heightIn(max=(LocalConfiguration.current.screenHeightDp*.92f).dp).testTag("cartItemWindow"),shape=RoundedCornerShape(22.dp),color=c.surface) {
+        Surface(Modifier.dismissKeyboardOnBackgroundTap().padding(20.dp).widthIn(max=560.dp).fillMaxWidth().heightIn(max=(LocalConfiguration.current.screenHeightDp*.92f).dp).testTag("cartItemWindow"),shape=RoundedCornerShape(22.dp),color=c.surface) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(28.dp)) {
                 Text(line.name,fontSize=18.sp,lineHeight=24.sp,fontWeight=FontWeight.ExtraBold,modifier=Modifier.padding(bottom=16.dp))
                 if(line.soldByWeight) {

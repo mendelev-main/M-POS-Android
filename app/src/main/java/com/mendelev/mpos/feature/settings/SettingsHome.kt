@@ -95,7 +95,11 @@ internal data class SettingsDirectory(val employees: List<Employee> = emptyList(
                 FlowRow(Modifier.fillMaxWidth().padding(bottom=22.dp).testTag("settingsHeader"),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     Text("Настройки",Modifier.weight(1f).widthIn(min=160.dp).heightIn(min=48.dp).wrapContentHeight().testTag("settingsTitle"),fontSize=24.sp,fontWeight=FontWeight.Bold,maxLines=1)
                     FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                        SettingsHeaderIcon("backup","Резервная копия",{onBackup?.invoke() ?: run {planned="Резервная копия"}},Modifier.testTag("settingsBackup"))
+                        if (admin.permits(AdminCapability.BACKUP) && onBackup != null) {
+                            SettingsHeaderIcon(
+                                "backup", "Резервная копия", onBackup, Modifier.testTag("settingsBackup")
+                            )
+                        }
                         AdminControl(model=accessModel,compact=true,onPanel={panel=true},iconOnly=true)
                         SettingsHeaderIcon("refresh","Проверить обновления приложения",onUpdates,Modifier.testTag("settingsUpdatesInfo"),alert=updateAvailable)
                         Surface(modifier=Modifier.width(152.dp).height(48.dp).testTag("settingsThemeControl"),shape=RoundedCornerShape(14.dp),border=BorderStroke(1.dp,MaterialTheme.colorScheme.outline),color=MaterialTheme.colorScheme.surface) {

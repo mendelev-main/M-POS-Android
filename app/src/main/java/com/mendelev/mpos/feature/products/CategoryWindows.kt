@@ -24,13 +24,9 @@ import com.mendelev.mpos.data.local.CategoryChannels
 import androidx.compose.ui.semantics.Role
 
 @OptIn(ExperimentalFoundationApi::class)
-@Composable internal fun CategoryListWindow(categories: List<CategoryEntity>,counts: Map<String?,Int>,enabled: Boolean,admin: Boolean,error: String?,onClose: ()->Unit,onAdd: ()->Unit,onEdit: (CategoryEntity)->Unit,onDelete: (CategoryEntity)->Unit,onMove: (String,Int)->Unit,channels: Map<String,CategoryChannels> = emptyMap(),onChannel: (CategoryEntity,Boolean)->Unit = {_,_->}) {
+@Composable internal fun CategoryListWindow(categories: List<CategoryEntity>,counts: Map<String?,Int>,enabled: Boolean,admin: Boolean,error: String?,onClose: ()->Unit,onAdd: ()->Unit,onEdit: (CategoryEntity)->Unit,onMove: (String,Int)->Unit,channels: Map<String,CategoryChannels> = emptyMap(),onChannel: (CategoryEntity,Boolean)->Unit = {_,_->}) {
     var menu by remember {mutableStateOf<String?>(null)}
     MposWebModal("Категории",onClose,enabled) {
-        Text("Добавляйте, переименовывайте, настраивайте цвет и удаляйте категории.",Modifier.padding(bottom=12.dp),fontSize=13.sp,lineHeight=19.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(Modifier.fillMaxWidth().padding(bottom=10.dp),horizontalArrangement=Arrangement.End) {
-            MposPosControl("+ Добавить категорию",onAdd,Modifier.testTag("categoryAdd"),enabled && admin,PosControl.Cash,radius=16.dp)
-        }
         error?.let {MposNotice(it,true)}
         LazyColumn(Modifier.fillMaxWidth().heightIn(max=(LocalConfiguration.current.screenHeightDp*.52f).dp).testTag("categoryList")) {
             if(categories.isEmpty()) item {Text("Категорий пока нет.",Modifier.padding(vertical=20.dp),fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)}
@@ -49,7 +45,6 @@ import androidx.compose.ui.semantics.Role
                             CategoryChannelToggle("ЗАКАЗ",channels[c.id]?.order ?: true,enabled && admin) {onChannel(c,false)}
                         }
                         MposPosControl("",{onEdit(c)},Modifier.width(44.dp).testTag("categoryEdit:${c.id}").semantics {contentDescription="Изменить категорию ${c.name}"},enabled && admin,height=44.dp,radius=10.dp,fontSize=18f,horizontalPadding=0.dp,icon="edit")
-                        MposPosControl("",{onDelete(c)},Modifier.width(44.dp).testTag("categoryDelete:${c.id}").semantics {contentDescription="Удалить категорию ${c.name}"},enabled && admin,PosControl.Delete,height=44.dp,radius=10.dp,fontSize=22f,horizontalPadding=0.dp,icon="close")
                     }
                     DropdownMenu(menu==c.id,{menu=null}) {
                         DropdownMenuItem(text={Text("Выше")},onClick={menu=null;onMove(c.id,-1)},enabled=index>0 && enabled,modifier=Modifier.testTag("categoryUp:${c.id}"))
@@ -60,7 +55,8 @@ import androidx.compose.ui.semantics.Role
             }
         }
         Spacer(Modifier.height(18.dp))
-        MposPosControl("Закрыть",onClose,Modifier.fillMaxWidth(),enabled,PosControl.Secondary,height=48.dp,radius=16.dp)
+        MposPosControl("Добавить категорию", onAdd, Modifier.fillMaxWidth().testTag("categoryAdd"),
+            enabled && admin, PosControl.Cash, height = 48.dp, radius = 16.dp)
     }
 }
 

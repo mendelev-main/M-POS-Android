@@ -28,7 +28,7 @@ import androidx.compose.ui.window.DialogProperties
 @Composable fun MposWebModal(title: String,onClose: ()->Unit,enabled: Boolean=true,wide: Boolean=false,content: @Composable ColumnScope.()->Unit) {
     Dialog({if(enabled) onClose()},properties=DialogProperties(usePlatformDefaultWidth=false)) {
         MposDialogStatusBar()
-        Surface(Modifier.padding(20.dp).widthIn(max=if(wide) 560.dp else 460.dp).fillMaxWidth().heightIn(max=(LocalConfiguration.current.screenHeightDp*.92f).dp).semantics {testTagsAsResourceId=true},shape=RoundedCornerShape(22.dp),color=MaterialTheme.colorScheme.surface) {
+        Surface(Modifier.dismissKeyboardOnBackgroundTap().padding(20.dp).widthIn(max=if(wide) 560.dp else 460.dp).fillMaxWidth().heightIn(max=(LocalConfiguration.current.screenHeightDp*.92f).dp).semantics {testTagsAsResourceId=true},shape=RoundedCornerShape(22.dp),color=MaterialTheme.colorScheme.surface) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(28.dp)) {
                 Row(Modifier.fillMaxWidth().padding(bottom=16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                     Text(title,Modifier.weight(1f),fontSize=18.sp,lineHeight=24.sp,fontWeight=FontWeight.ExtraBold)
@@ -54,7 +54,7 @@ import androidx.compose.ui.window.DialogProperties
         })
     }
 }
-@Composable fun MposWebSelect(label: String,value: String,options: List<Pair<String,String>>,onChange: (String)->Unit,enabled: Boolean=true,tag: String="") {
+@Composable fun MposWebSelect(label: String,value: String,options: List<Pair<String,String>>,onChange: (String)->Unit,enabled: Boolean=true,tag: String="",showIndicator: Boolean=true) {
     var expanded by remember {mutableStateOf(false)}
     Column(Modifier.fillMaxWidth().padding(bottom=14.dp)) {
         MposWebLabel(label)
@@ -62,7 +62,7 @@ import androidx.compose.ui.window.DialogProperties
             Surface(onClick={expanded=true},enabled=enabled,modifier=Modifier.fillMaxWidth().heightIn(min=46.dp).testTag(tag),shape=RoundedCornerShape(10.dp),border=BorderStroke(1.5.dp,MaterialTheme.colorScheme.outline)) {
                 Row(Modifier.padding(horizontal=14.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically) {
                     Text(options.find {it.first==value}?.second ?: "Выберите сотрудника",Modifier.weight(1f),fontSize=15.sp,lineHeight=20.sp)
-                    Text("⌄")
+                    if (showIndicator) Text("⌄")
                 }
             }
             DropdownMenu(expanded && enabled,{expanded=false}) {options.forEach {(id,text)->DropdownMenuItem(text={Text(text)},onClick={expanded=false;onChange(id)})}}

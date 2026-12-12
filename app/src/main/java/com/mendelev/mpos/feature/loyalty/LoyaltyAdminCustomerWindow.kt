@@ -70,7 +70,7 @@ import java.util.UUID
         return
     }
     Dialog(onDismissRequest={if(!loading) onClose()},properties=DialogProperties(usePlatformDefaultWidth=false,dismissOnBackPress=!loading,dismissOnClickOutside=false)) {
-      Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background) {
+      Surface(Modifier.fillMaxSize().dismissKeyboardOnBackgroundTap(),color=MaterialTheme.colorScheme.background) {
        Column {
         Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal=24.dp,vertical=16.dp),verticalAlignment=Alignment.CenterVertically) {
             Text("Карточка клиента",Modifier.weight(1f),fontSize=22.sp,fontWeight=FontWeight.ExtraBold)
