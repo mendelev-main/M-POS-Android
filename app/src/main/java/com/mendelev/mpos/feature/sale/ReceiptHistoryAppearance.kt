@@ -158,10 +158,11 @@ internal fun receiptPaymentLabel(snapshot: ReceiptSnapshot): String = when(snaps
         }
     }
 }
-@Composable internal fun ReceiptMoneyRow(label: String,amount: Long,tag: String?=null,accent: Boolean=false,small: Boolean=false,amountTag: String?=null) {
+@Composable internal fun ReceiptMoneyRow(label: String,amount: Long,tag: String?=null,accent: Boolean=false,small: Boolean=false,amountTag: String?=null,
+    fontSize: androidx.compose.ui.unit.TextUnit = if (small || accent) 12.sp else 13.5.sp) {
     Row(Modifier.fillMaxWidth().padding(vertical=5.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-        Text(label,Modifier.weight(1f).then(if(tag!=null) Modifier.testTag(tag) else Modifier),fontSize=if(small || accent) 12.sp else 13.5.sp,lineHeight=18.5.sp,color=if(accent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-        Text(ShiftRules.money(amount),if(amountTag!=null) Modifier.testTag(amountTag) else Modifier,fontSize=if(small || accent) 12.sp else 13.5.sp,lineHeight=18.5.sp,color=if(accent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+        Text(label,Modifier.weight(1f).then(if(tag!=null) Modifier.testTag(tag) else Modifier),fontSize=fontSize,lineHeight=18.5.sp,color=if(accent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+        Text(ShiftRules.money(amount),if(amountTag!=null) Modifier.testTag(amountTag) else Modifier,fontSize=fontSize,lineHeight=18.5.sp,color=if(accent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
     }
 }
 @Composable internal fun ReturnSticker(modifier: Modifier=Modifier) {

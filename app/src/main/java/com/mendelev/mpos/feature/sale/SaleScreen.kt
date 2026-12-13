@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mendelev.mpos.core.ui.*
 import com.mendelev.mpos.data.local.*
@@ -208,18 +209,21 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
         var useTerminal by remember(suggested) { mutableStateOf(suggested == true) }
         MposDialog("Оплата наличными", { confirmCash = false }, maxWidth = 420.dp) {
             model.estimate()?.let { Text(money(it.total), style = MaterialTheme.typography.headlineSmall) }
-            MposFlag("Терминал", useTerminal, { useTerminal = it }, enabled = terminalAvailable && suggested != null)
-            Text(
-                if (suggested == null) "Проверяем настройки отправки"
-                else if (useTerminal) "Чек будет отправлен на терминал"
-                else if (terminalAvailable) "Чек будет проведён только в M‑POS"
-                else "Интеграция наличных выключена. Чек будет проведён в M‑POS.",
-                style = MaterialTheme.typography.bodyMedium
-            )
+            if (terminalAvailable) {
+                MposFlag("Терминал", useTerminal, { useTerminal = it }, enabled = suggested != null)
+                Text(
+                    when {
+                        suggested == null -> "Проверяем настройки отправки"
+                        useTerminal -> "Чек будет отправлен на терминал"
+                        else -> "Чек будет проведён только в M‑POS"
+                    },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
             MposButton("Оплатить", {
                 confirmCash = false
-                model.payCash(useTerminal)
-            }, Modifier.fillMaxWidth(), enabled = suggested != null)
+                model.payCash(terminalAvailable && useTerminal)
+            }, Modifier.fillMaxWidth(), enabled = !terminalAvailable || suggested != null)
         }
     }
     var printing by remember {mutableStateOf(false)}
@@ -379,18 +383,21 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
         }
         if(s.quote.discount>0) ReceiptMoneyRow("Скидки на товары",-s.quote.discount,accent=true)
         s.quote.delivery?.let {ReceiptMoneyRow("Доставка",it.fee)}
-        Text("Платежи",Modifier.padding(top=10.dp),style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        s.payment.parts.forEachIndexed {i,p->
-            ReceiptMoneyRow("Платёж ${i+1} · ${if(p.method=="cash") "Наличные" else "Карта"}",p.amount)
-            if(p.given!=null) {
-                ReceiptMoneyRow("Наличные · внесено",p.given!!,small=true)
-                ReceiptMoneyRow("Сдача",p.change!!,small=true)
-            }
+        HorizontalDivider(Modifier.padding(top = 8.dp))
+        Text("Платежи", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val splitPayment = s.payment.parts.size > 1
+        s.payment.parts.forEachIndexed { index, payment ->
+            val method = if (payment.method == "cash") "Наличные" else "Карта"
+            val label = if (splitPayment) "Платёж ${index + 1} · $method" else method
+            ReceiptMoneyRow(label, payment.amount)
+            payment.given?.let { ReceiptMoneyRow("Получено наличных", it, fontSize = 15.sp) }
+            payment.change?.let { ReceiptMoneyRow("Сдача", it, accent = true, fontSize = 15.sp) }
         }
-        HorizontalDivider(Modifier.padding(top=8.dp))
-        Row(Modifier.fillMaxWidth().padding(top=10.dp),horizontalArrangement=Arrangement.SpaceBetween) {
-            Text("Итого",style=MaterialTheme.typography.titleMedium)
-            Text(money(r.total),Modifier.testTag("receiptTotal"),style=MaterialTheme.typography.titleMedium)
+        HorizontalDivider(Modifier.padding(top = 8.dp))
+        Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Итого", style = MaterialTheme.typography.titleLarge)
+            Text(money(r.total), Modifier.testTag("receiptTotal"), style = MaterialTheme.typography.titleLarge)
         }
     }
 }

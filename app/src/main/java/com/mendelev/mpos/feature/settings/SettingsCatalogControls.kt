@@ -1,12 +1,15 @@
 package com.mendelev.mpos.feature.settings
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -37,13 +40,27 @@ internal fun newSetting(kind: SettingKind)=SettingEntry(UUID.randomUUID().toStri
     }
     MposDialog(title,onClose,closable=!ui.busy) {
         MposField(name,{name=it},"Название",Modifier.testTag("settingName"),!ui.busy)
-        if(row.kind==SettingKind.DISCOUNT) MposSelect("Тип скидки",type,listOf("percent" to "Процент","fixed" to "Фиксированная сумма"),{type=it},!ui.busy,Modifier.testTag("settingDiscountType"))
+        if (row.kind == SettingKind.DISCOUNT) {
+            Row(
+                Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup().testTag("settingDiscountType"),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                for ((id, label) in listOf("percent" to "Процент", "fixed" to "Сумма")) {
+                    MposPosControl(
+                        label, { type = id },
+                        Modifier.weight(1f).fillMaxHeight().semantics { selected = type == id },
+                        enabled = !ui.busy, kind = if (type == id) PosControl.Cash else PosControl.Outline,
+                        height = 48.dp, radius = 16.dp
+                    )
+                }
+            }
+        }
         if(row.kind!=SettingKind.RECEIPT_LABEL) MposField(value,{value=it},if(row.kind==SettingKind.DELIVERY) "Стоимость, BYN" else "Размер скидки",Modifier.testTag("settingValue"),!ui.busy,numeric=true)
         ui.error?.let {MposNotice(it,true)}
         if(editing && com.mendelev.mpos.core.access.Administration.session.state.collectAsStateWithLifecycle().value.active) MposButton("Удалить",{model.delete(row,revision,onClose)},Modifier.fillMaxWidth().testTag("settingsDelete:${row.id}"),!ui.busy,ActionStyle.Danger)
-        Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-            MposButton("Отмена",onClose,Modifier.weight(1f),!ui.busy,ActionStyle.Secondary)
-            MposButton(if(row.kind==SettingKind.DISCOUNT && !editing) "Добавить" else "Сохранить",{model.save(row.copy(name=name,type=type,value=value),revision,onClose)},Modifier.weight(1f).testTag("settingSave"),busy=ui.busy)
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+            MposButton("Отмена",onClose,Modifier.weight(1f).fillMaxHeight(),!ui.busy,ActionStyle.Secondary)
+            MposButton(if(row.kind==SettingKind.DISCOUNT && !editing) "Добавить" else "Сохранить",{model.save(row.copy(name=name,type=type,value=value),revision,onClose)},Modifier.weight(1f).fillMaxHeight().testTag("settingSave"),busy=ui.busy)
         }
     }
 }

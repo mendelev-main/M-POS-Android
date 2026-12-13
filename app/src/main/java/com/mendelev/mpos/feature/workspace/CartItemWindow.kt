@@ -11,7 +11,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
@@ -94,10 +93,6 @@ internal fun cartItemStep(quantity: String,original: String,delta: Int): String 
                         }
                         if(row.size==1) Spacer(Modifier.weight(1f))
                     }}
-                }
-                Spacer(Modifier.height(14.dp))
-                Surface(shape=RoundedCornerShape(14.dp),border=BorderStroke(1.dp,if(isMposDarkTheme()) Color(0xFF5A4A30) else Color(0xFFF5DCB8)),color=if(isMposDarkTheme()) Color(0xFF3A3022) else Color(0xFFFFF4E9)) {
-                    Text("Скидка применяется только к этому товару в текущем заказе.",Modifier.padding(horizontal=15.dp,vertical=14.dp),fontSize=12.5.sp,lineHeight=18.75.sp,color=if(isMposDarkTheme()) Color(0xFFE9C989) else Color(0xFF8A5A17))
                 }
                 error?.let {Spacer(Modifier.height(10.dp));MposNotice(it,true)}
                 if(!validChoice) MposNotice("Скидка больше не существует. Выберите другую или «Без скидки».",true)
