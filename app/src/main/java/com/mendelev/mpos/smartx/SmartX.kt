@@ -104,10 +104,16 @@ internal object SmartXProtocol {
             .put("payment_method", if (method == "card") "INTERNAL" else null).put("printCheque", true)
     }
 
-    private fun JSONObject.hasExactPayment(amount: Long, method: String, given: Long?): Boolean {
+    private fun JSONObject.hasExactPayment(amount: Long, method: String, given: Long?, status: Boolean = false): Boolean {
         fun String.minor() = toBigDecimalOrNull()?.let { runCatching { it.movePointRight(2).longValueExact() }.getOrNull() }
         val payments = optJSONArray("payments") ?: return false
         if (payments.length() != 1 || optString("total").minor() != amount) return false
+        // OPERATION_ID can list just the payment method. SALE must carry the paid amount.
+        if (status && payments.opt(0) is String) return when (method) {
+            "card" -> payments.opt(0) == "Cashless"
+            "cash" -> payments.opt(0) == "Cash"
+            else -> false
+        }
         val part = payments.optJSONObject(0) ?: return false
         val sum = part.optString("sum").minor() ?: return false
         return when (method) {
@@ -156,7 +162,8 @@ internal object SmartXProtocol {
             hasPaymentEvidence = json.hasPaymentEvidence() || header?.nonblank("chequeNumber") != null || json.opt("isSucceed") == true
         )
         if (http != 200 || json.optString("operationId") != operation || json.optString("operationType") != "Sale" ||
-            json.opt("isSucceed") != true || header?.optString("currency") != "BYN" || !json.hasExactPayment(amount, method, given)
+            json.opt("isSucceed") != true || header?.optString("currency") != "BYN" ||
+            (json.has("resultCode") && code != 200) || !json.hasExactPayment(amount, method, given, status = true)
         ) return unknown
         val uid = json.nonblank("uid") ?: return unknown
         val receipt = header.nonblank("chequeNumber") ?: return unknown
@@ -175,11 +182,12 @@ internal object SmartXProtocol {
     }
 }
 
-data class SmartXExchange(val request: String, val http: Int? = null, val response: String? = null)
+data class SmartXExchange(val request: String, val http: Int? = null, val response: String? = null, val command: String = "SALE")
 
 internal fun smartXDiagnosticResponse(response: JSONObject): String {
     val visible = setOf("dateTime", "messageTitle", "messageDetail", "numberCheck", "registerNumberSKO",
         "resultCode", "type", "uid", "uuid", "isPrintSuccess", "total", "change", "remain", "payments", "sum",
+        "operationId", "operationType", "isSucceed", "header", "currency", "chequeNumber",
         "shift_status", "version_code_apk", "coreVersion", "bankShiftRequired", "printCheque")
     fun redact(value: Any?): Any? = when (value) {
         is JSONObject -> JSONObject().apply {
@@ -196,7 +204,8 @@ interface SmartXTerminal {
     suspend fun info(ip: String, port: Int): SmartXInfo
     suspend fun sale(target: SmartXTarget, payload: JSONObject, amount: Long, method: String, given: Long?,
         observe: ((SmartXExchange) -> Unit)? = null): SmartXResult
-    suspend fun status(target: SmartXTarget, operation: String, amount: Long, method: String, given: Long?): SmartXResult
+    suspend fun status(target: SmartXTarget, operation: String, amount: Long, method: String, given: Long?,
+        observe: ((SmartXExchange) -> Unit)? = null): SmartXResult
 }
 
 object SmartXHttp : SmartXTerminal {
@@ -316,9 +325,14 @@ object SmartXHttp : SmartXTerminal {
         return SmartXProtocol.saleResult(http, json, target.register, amount, method, given)
     }
 
-    override suspend fun status(target: SmartXTarget, operation: String, amount: Long, method: String, given: Long?): SmartXResult {
+    override suspend fun status(target: SmartXTarget, operation: String, amount: Long, method: String, given: Long?,
+        observe: ((SmartXExchange) -> Unit)?): SmartXResult {
         if (info(target.ip, target.port).target != target) throw CatalogFailure("smartx", "По этому адресу отвечает другое СКО")
-        val (http, json) = call(target.ip, target.port, "OPERATION_ID", JSONObject().put("operationId", operation), 8)
+        val payload = JSONObject().put("operationId", operation)
+        val trace = observe?.let { SmartXExchange(payload.toString(2), command = "OPERATION_ID") }
+        if (trace != null) observe?.invoke(trace)
+        val (http, json) = call(target.ip, target.port, "OPERATION_ID", payload, 8)
+        if (trace != null) observe?.invoke(trace.copy(http = http, response = runCatching { smartXDiagnosticResponse(json) }.getOrNull()))
         return SmartXProtocol.statusResult(http, json, operation, amount, method, given)
     }
 }

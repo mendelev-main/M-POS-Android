@@ -39,6 +39,7 @@ internal enum class TerminalPaymentStatus(val title: String, val hint: String) {
     Waiting("Ожидаем ответ терминала", "Завершите оплату на терминале"),
     Paid("Чек оплачен", "Терминал подтвердил оплату"),
     Cancelled("Оплата отменена", "Выберите способ оплаты ещё раз"),
+    SaveFailed("Чек не сохранён", "Повторите сохранение без повторной оплаты"),
     Rejected("Оплата отклонена", "Терминал не подтвердил оплату"),
     Unknown("Результат неизвестен", "Проверьте, прошла ли оплата на терминале")
 }
@@ -51,10 +52,11 @@ internal fun TerminalPaymentDialog(
     busy: Boolean,
     onCheck: () -> Unit,
     onClose: () -> Unit,
+    onUnpaid: () -> Unit,
+    onJson: (() -> Unit)? = null,
     onManualCard: (() -> Unit)? = null
 ) {
-    val waiting = status == TerminalPaymentStatus.Waiting
-    MposDialog("Оплата через терминал", onClose, closable = !busy && !waiting, maxWidth = 420.dp,
+    MposDialog("Оплата через терминал", onClose, closable = true, maxWidth = 420.dp,
         header = { Text("Оплата через терминал", style = MaterialTheme.typography.titleMedium) }) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             TerminalPaymentSignal(status)
@@ -67,14 +69,18 @@ internal fun TerminalPaymentDialog(
             Text(it, Modifier.fillMaxWidth(), style = MaterialTheme.typography.displaySmall, textAlign = TextAlign.Center)
         }
         if (status == TerminalPaymentStatus.Unknown) {
-            Text("Если оплата не прошла, закройте окно, чтобы продолжить.",
+            Text("Закрытие окна не отменяет платёж. Сверьте списание перед повторной оплатой.",
                 Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             MposButton("Проверить результат", onCheck, Modifier.fillMaxWidth(), enabled = !busy)
         }
         if (onManualCard != null)
             MposButton("Оплата вручную", onManualCard, Modifier.fillMaxWidth(), enabled = !busy, style = ActionStyle.Outline)
-        MposButton("Закрыть", onClose, Modifier.fillMaxWidth(), enabled = !busy && !waiting, style = ActionStyle.Outline)
+        if (status == TerminalPaymentStatus.Unknown)
+            MposButton("Оплата не прошла", onUnpaid, Modifier.fillMaxWidth(), enabled = !busy, style = ActionStyle.Outline)
+        if (onJson != null)
+            MposButton("Посмотреть JSON", onJson, Modifier.fillMaxWidth(), style = ActionStyle.Outline)
+        MposButton("Закрыть", onClose, Modifier.fillMaxWidth(), style = ActionStyle.Outline)
     }
 }
 
@@ -84,7 +90,7 @@ private fun TerminalPaymentSignal(status: TerminalPaymentStatus) {
     val target = when (status) {
         TerminalPaymentStatus.Waiting -> colors.onSurfaceVariant
         TerminalPaymentStatus.Paid -> colors.primary
-        TerminalPaymentStatus.Cancelled, TerminalPaymentStatus.Rejected -> colors.error
+        TerminalPaymentStatus.Cancelled, TerminalPaymentStatus.SaveFailed, TerminalPaymentStatus.Rejected -> colors.error
         TerminalPaymentStatus.Unknown -> if (isMposDarkTheme()) Color(0xFFE9C989) else Color(0xFF8A5A17)
     }
     val tint by animateColorAsState(target, tween(240), label = "payment signal color")
