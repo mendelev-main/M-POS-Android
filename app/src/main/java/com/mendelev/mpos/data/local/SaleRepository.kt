@@ -135,7 +135,13 @@ class SaleRepository(private val db: CatalogDatabase,private val clock: Clock=Cl
 
     /** The caller retains the submitted snapshot until outcome lookup/replay resolves any lost response. */
     suspend fun commit(saved: SavedCheckout): String = commit(saved,null)
-    internal suspend fun commit(saved: SavedCheckout,terminalOperation: String?): String=InstallationGate.write {db.withTransaction {
+    internal suspend fun commit(saved: SavedCheckout, terminalOperation: String?): String =
+        recordSale(saved, terminalOperation, manualCard = false)
+
+    internal suspend fun confirmManualCard(saved: SavedCheckout, expectedOperation: String?): String =
+        recordSale(saved, expectedOperation, manualCard = true)
+
+    private suspend fun recordSale(saved: SavedCheckout, terminalOperation: String?, manualCard: Boolean): String=InstallationGate.write {db.withTransaction {
         val d=CheckoutCodec.decode(CheckoutCodec.encode(saved.draft))
         val submitted=SavedCheckout(saved.revision,d)
         require(d.commandId.isNotBlank() && d.commandId.length<=100)
@@ -146,7 +152,8 @@ class SaleRepository(private val db: CatalogDatabase,private val clock: Clock=Cl
             return@withTransaction old.resultId
         }
         val attempt = SmartXCheckout(db).load()
-        if (attempt != null && (attempt.evidence == null || attempt.operationId != terminalOperation))
+        if (manualCard && d.parts.singleOrNull()?.method != "card") conflict()
+        if (attempt != null && ((!manualCard && attempt.evidence == null) || attempt.operationId != terminalOperation))
             throw CatalogFailure("smartx", "Нужно подтверждение оплаты от iKassa")
         if (attempt == null && terminalOperation != null) conflict()
         val (progress,shift,shiftState,work,quote,payment,consumption,productIds,metadata,now) = validate(submitted)
@@ -156,7 +163,7 @@ class SaleRepository(private val db: CatalogDatabase,private val clock: Clock=Cl
         val number=Math.addExact(prior.lastOrNull()?.number ?: 0L,1L)
         val id=UUID.randomUUID().toString()
         db.sales().insert(ReceiptEntity(id,d.commandId,cart.sessionId,shift.id,number,now,quote.total,payment.cash,payment.card,payment.deliveryCashOut,
-            ReceiptCodec.encode(cart,d,quote,payment,consumption,metadata,attempt?.let { a -> JSONObject().put("operationId",a.operationId)
+            ReceiptCodec.encode(cart,d,quote,payment,consumption,metadata,attempt?.takeIf { it.evidence != null }?.let { a -> JSONObject().put("operationId",a.operationId)
                 .put("register",a.target.register).put("uid",a.evidence!!.uid)
                 .put("receipt",a.evidence.receipt).put("rrn",a.evidence.rrn) })));wrote()
         if (payment.parts.singleOrNull()?.method == "cash") {
@@ -180,6 +187,10 @@ class SaleRepository(private val db: CatalogDatabase,private val clock: Clock=Cl
         db.workspace().put(WorkspaceDocument("checkout",saved.revision+1,JSONObject().put("version",1).put("discarded",true).put("receiptId",id).toString()));wrote()
         if(progress!=null) {SplitPaymentRepository(db).finish(progress);wrote()}
         db.catalog().result(ResultEntity(d.commandId,fp,id));wrote()
+        if (manualCard && attempt?.evidence == null) {
+            db.catalog().audit(AuditEntity(UUID.randomUUID().toString(), d.commandId, d.actorId,
+                "smartx.payment.manually_confirmed", terminalOperation ?: id, now))
+        }
         db.catalog().audit(AuditEntity(UUID.randomUUID().toString(),d.commandId,d.actorId,"sale.commit",id,now));wrote()
         id
     }}

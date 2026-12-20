@@ -65,7 +65,8 @@ class SaleRepositoryTest {
             assertFalse(item.has("taxRate"))
             return saleResponse()
         }
-        override suspend fun status(target: SmartXTarget,operation: String,amount: Long,method: String,given: Long?): SmartXResult {
+        override suspend fun status(target: SmartXTarget,operation: String,amount: Long,method: String,given: Long?,
+            observe: ((SmartXExchange) -> Unit)?): SmartXResult {
             checks++
             assertEquals(this.target,target)
             assertEquals(this.operation,operation)
@@ -175,6 +176,60 @@ class SaleRepositoryTest {
             SaleRepository(db).commit(cash)
             assertEquals("9",db.catalog().balance("p")!!.quantity)
         } finally {db.close()}
+    }
+
+    @Test fun manualCardRecoversPartialEvidenceWithoutAnotherRequest(): Unit = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        try {
+            val saved = seed(db, PaymentInput("card", 200))
+            val terminal = Terminal().apply { saleResponse = { SmartXResult.Unknown(399, hasPaymentEvidence = true) } }
+            val payments = SmartXPayments(db, terminal)
+            val repo = SaleRepository(db)
+            reject { payments.start(saved, terminal.target) }
+            val operation = SmartXCheckout(db).load()!!.operationId
+            reject { repo.confirmManualCard(saved, "wrong") }
+            reject { repo.commit(saved) }
+            val id = repo.confirmManualCard(saved, operation)
+            assertEquals(id, repo.confirmManualCard(saved, operation))
+            assertEquals(id, payments.resume(saved))
+            assertNull(SmartXCheckout(db).load())
+            assertNull(repo.receipt(id)!!.second.terminalReceipt)
+            assertEquals(200L, repo.receipt(id)!!.second.payment.card)
+            assertEquals(1, db.sales().history().size)
+            assertEquals("9", db.catalog().balance("p")!!.quantity)
+            assertEquals(1, terminal.charges)
+            assertEquals(0, terminal.checks)
+        } finally { db.close() }
+    }
+
+    @Test fun manualCardCannotConfirmCash(): Unit = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        try {
+            val saved = seed(db)
+            reject { SaleRepository(db).confirmManualCard(saved, null) }
+            assertTrue(db.sales().history().isEmpty())
+        } finally { db.close() }
+    }
+
+    @Test fun lateSaleResponseCannotOverwriteManualReceipt(): Unit = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        try {
+            val saved = seed(db, PaymentInput("card", 200))
+            val repo = SaleRepository(db)
+            val terminal = Terminal()
+            terminal.saleResponse = {
+                repo.confirmManualCard(saved, terminal.operation)
+                SmartXResult.Confirmed(terminal.evidence)
+            }
+            val payments = SmartXPayments(db, terminal)
+            val completed = payments.start(saved, terminal.target)
+            val receipt = db.sales().history().single()
+            assertEquals(receipt.id, completed)
+            assertEquals(receipt.id, payments.resume(saved))
+            assertNull(repo.receipt(receipt.id)!!.second.terminalReceipt)
+            assertEquals("9", db.catalog().balance("p")!!.quantity)
+            assertEquals(1, terminal.charges)
+        } finally { db.close() }
     }
 
     @Test fun manualCardAfterUnansweredTerminalKeepsTheCheckoutAndCreatesNoTerminalSticker(): Unit = runBlocking {
@@ -417,6 +472,15 @@ class SaleRepositoryTest {
         assertTrue(SmartXProtocol.statusResult(200,status,"other",200) is SmartXResult.Unknown)
         status.getJSONArray("payments").getJSONObject(0).put("type","Cash")
         assertTrue((SmartXProtocol.statusResult(200,status,"same",200) as SmartXResult.Unknown).hasPaymentEvidence)
+        status.put("payments", org.json.JSONArray().put("Cash"))
+        assertTrue(SmartXProtocol.statusResult(200,status,"same",200,"cash") is SmartXResult.Confirmed)
+        assertTrue(SmartXProtocol.statusResult(200,status,"same",200) is SmartXResult.Unknown)
+        status.put("payments", org.json.JSONArray().put("Cashless"))
+        assertTrue(SmartXProtocol.statusResult(200,status,"same",200) is SmartXResult.Confirmed)
+        assertTrue(SmartXProtocol.statusResult(200,status,"same",201) is SmartXResult.Unknown)
+        assertTrue(SmartXProtocol.statusResult(200,status,"wrong",200) is SmartXResult.Unknown)
+        status.put("resultCode", 399)
+        assertTrue(SmartXProtocol.statusResult(200,status,"same",200) is SmartXResult.Unknown)
     }
 
     @Test fun atomicSaleReplayReopenHistoricalSnapshotAndClosePreview(): Unit=runBlocking {

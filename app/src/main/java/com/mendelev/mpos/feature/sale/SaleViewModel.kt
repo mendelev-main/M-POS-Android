@@ -31,7 +31,7 @@ data class SaleUi(val loading: Boolean=true,val autoCommitting: Boolean=false,va
     val paymentEditing: Pair<ReceiptEntity,ReceiptSnapshot>?=null,val paymentEditError: String?=null,val unresolved: SavedCheckout?=null,val split: SplitProgress?=null,val partPreview: SplitPart?=null,val splitUncertain: Boolean=false,val loyaltyBlocked: Boolean=false,val terminalOperation: String?=null,val terminalAmount: Long?=null,val terminalBusy: Boolean=false,val terminalSaleFailure: String?=null,
     val terminalPaidReceipts: Set<String> = emptySet(),
     val terminalMessage: String? = null, val terminalCancelled: Boolean = false,
-    val manualCardFallback: Boolean = false, val manualCardSaveFailed: Boolean = false)
+    val savingManual: Boolean = false, val manualFailed: Boolean = false)
 class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: suspend (WorkspaceSnapshot,Map<String,SaleDiscount>)->WorkspaceSnapshot={work,_->
     if(work.cart.loyalty?.selected?.isNotEmpty()==true) throw CatalogFailure("loyalty","Проверка лояльности недоступна");work
 },private val historyPage: suspend (ReceiptHistoryCursor)->ReceiptHistoryPageResult={ReceiptHistoryPaging(db).page(it)},private val smartXTarget: (SmartXIntegration)->SmartXTarget?={null},
@@ -205,7 +205,7 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
     }
     fun edit(change: (SaleForm)->SaleForm) {if(!state.value.pending && state.value.unresolved==null && state.value.split==null && state.value.terminalOperation==null && !state.value.splitUncertain) mutable.update {it.copy(form=change(it.form),preview=null,message=null)}}
     fun dismissPreview() {if(!state.value.pending) mutable.update {
-        it.copy(preview=null, manualCardFallback=false, manualCardSaveFailed=false)
+        it.copy(preview=null)
     }}
     fun equal(count: Int) {
         try {
@@ -333,7 +333,7 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
     fun checkTerminal() {
         val ui = state.value
         val saved = ui.draft ?: return
-        if (ui.terminalOperation != null) runTerminal { smartX.resume(saved) }
+        if (ui.terminalOperation != null) runTerminal { smartX.resume(saved, observer(saved)) }
     }
 
     fun closeTerminal() {
@@ -347,30 +347,25 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
         }
     }
 
-    fun prepareManualCardFallback() {
+    fun confirmManualCard() {
         val ui = state.value
         val saved = ui.draft ?: return
         if (saved.draft.parts.singleOrNull()?.method != "card" ||
             (ui.terminalOperation == null && ui.terminalMessage == null)) return
-        runTerminal(manualCheckout = saved) {
-            if (ui.terminalOperation != null) smartX.closePayment(saved)
-        }
+        runTerminal(manual = true) { repo.confirmManualCard(saved, ui.terminalOperation) }
     }
 
-    private fun runTerminal(manualCheckout: SavedCheckout? = null, block: suspend () -> Unit) {
+    private fun runTerminal(manual: Boolean = false, block: suspend () -> Unit) {
         val ui = state.value
         if (ui.pending) return
         val amount = ui.terminalAmount ?: ui.quote?.total
-        mutable.update { it.copy(pending = true, message = null, terminalBusy = true,
+        mutable.update { it.copy(pending = true, message = null, terminalBusy = true, savingManual = manual,
             terminalAmount = amount, terminalMessage = null, terminalCancelled = false) }
         viewModelScope.launch {
             try {
                 mutable.value = withContext(Dispatchers.IO) {
                     block()
-                    val next = readState(false)
-                    if (manualCheckout != null && next.completed == null) {
-                        next.copy(preview = manualCheckout, quote = repo.previewManualCard(manualCheckout), manualCardFallback = true)
-                    } else next
+                    readState(false)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -383,15 +378,22 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
                     mutable.update { it.copy(fatal = true, message = "Не удалось прочитать результат оплаты. Откройте оплату повторно") }
                     return@launch
                 }
-                val detail = (e as? CatalogFailure)?.message ?: if (next.terminalOperation == null) {
+                if (next.completed != null) {
+                    mutable.value = next
+                    return@launch
+                }
+                val detail = if (manual) {
+                    "Не удалось сохранить чек. Не списывайте деньги повторно. " +
+                        ((e as? CatalogFailure)?.message ?: "Повторите сохранение.")
+                } else (e as? CatalogFailure)?.message ?: if (next.terminalOperation == null) {
                     "Проверьте подключение терминала"
                 } else {
                     "Проверьте результат оплаты на терминале"
                 }
-                mutable.value = next.copy(terminalAmount = next.terminalAmount ?: amount, terminalMessage = detail,
+                mutable.value = next.copy(terminalAmount = next.terminalAmount ?: amount, terminalMessage = detail, manualFailed = manual,
                     terminalCancelled = e is CatalogFailure && e.kind == "smartx-cancelled")
             } finally {
-                mutable.update { it.copy(pending = false, terminalBusy = false) }
+                mutable.update { it.copy(pending = false, terminalBusy = false, savingManual = false) }
             }
         }
     }
@@ -411,10 +413,8 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
                     val result=withContext(Dispatchers.IO) {repo.outcome(saved.draft.commandId)?.let {repo.receipt(it.id)}}
                     if(result!=null) mutable.update {it.copy(completed=result,preview=null,unresolved=null)}
                     else {
-                        mutable.update { it.copy(preview = saved.takeIf { _ -> ui.manualCardFallback }, unresolved = null,
-                            manualCardSaveFailed = ui.manualCardFallback) }
-                        error(e, if (ui.manualCardFallback) "Чек не сохранён. Повторите сохранение уже проведённой оплаты"
-                            else "Продажа не сохранена. Заказ и оплата сохранены для повтора")
+                        mutable.update { it.copy(preview = null, unresolved = null) }
+                        error(e, "Продажа не сохранена. Заказ и оплата сохранены для повтора")
                     }
                 } catch(e2:CancellationException) {throw e2}
                 catch(_:Exception) {mutable.update {it.copy(unresolved=saved,preview=null,message="Не удалось определить результат. Повторите проверку результата; новую оплату не создавайте")}}

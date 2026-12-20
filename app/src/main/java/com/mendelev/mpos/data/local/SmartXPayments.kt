@@ -34,17 +34,17 @@ internal class SmartXPayments(
         val (attempt, payload) = if (expectedRequest == null) sales.prepareSmartX(saved, target)
         else checkNotNull(permit).write { sales.prepareSmartX(saved, target, expectedRequest = expectedRequest) }
         val result = request { terminal.sale(target, payload, attempt.amount, attempt.method, saved.draft.parts.single().given, observe) }
-        resolve(saved, attempt, result)
+        sales.outcome(saved.draft.commandId)?.id ?: resolve(saved, attempt, result)
     }
 
-    suspend fun resume(saved: SavedCheckout): String = operations.withLock {
+    suspend fun resume(saved: SavedCheckout, observe: ((SmartXExchange) -> Unit)? = null): String = operations.withLock {
         sales.outcome(saved.draft.commandId)?.let { return@withLock it.id }
         val attempt = db.withTransaction {
             check(CheckoutRepository(db).load() == saved)
             checkNotNull(attempts.load())
         }
         if (attempt.evidence != null) return@withLock sales.commit(saved, attempt.operationId)
-        resolve(saved, attempt, request { terminal.status(attempt.target, attempt.operationId, attempt.amount, attempt.method, saved.draft.parts.single().given) })
+        resolve(saved, attempt, request { terminal.status(attempt.target, attempt.operationId, attempt.amount, attempt.method, saved.draft.parts.single().given, observe) })
     }
 
     /** Closing an unresolved payment checks for a receipt before releasing the checkout. */

@@ -27,7 +27,7 @@ import java.time.format.DateTimeFormatter
 
 private fun money(value: Long)=ShiftRules.money(value)
 private fun date(value: Long)=DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm").withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(value))
-private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.terminalOperation!=null || refund.pending || refund.unresolved!=null || ui.unresolved!=null || ui.splitUncertain || (ui.split?.paid?.isNotEmpty()==true && ui.completed==null)
+private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui.terminalBusy) || refund.pending || refund.unresolved!=null || ui.unresolved!=null || ui.splitUncertain || (ui.split?.paid?.isNotEmpty()==true && ui.completed==null)
 
 /** The history shell survives loading and selection; only its body can show a spinner. */
 @Composable fun SaleScreen(model: SaleViewModel,history: Boolean,onBack: ()->Unit,onHistory: ()->Unit,onShift: ()->Unit,refundModel: RefundViewModel) {
@@ -57,7 +57,7 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
     LaunchedEffect(model,history) {
         if(history) model.openHistory() else model.open()
         refundModel.refresh()
-        model.state.first {!it.loading && !it.pending}
+        model.state.first {!it.loading && (!it.pending || it.terminalBusy)}
         entryReady=true
     }
     if(!history && (!entryReady || ui.loading)) {
@@ -230,34 +230,50 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
     val paid=ui.completed
     val terminalReceipt = paid?.second?.takeIf { it.terminalReceipt != null }
     var confirmManualCard by remember(ui.terminalOperation) { mutableStateOf(false) }
+    var confirmUnpaid by remember(ui.terminalOperation) { mutableStateOf(false) }
     if (!history && (ui.terminalBusy || ui.terminalOperation != null || ui.terminalMessage != null || terminalReceipt != null)) {
         val status = when {
             ui.terminalBusy -> TerminalPaymentStatus.Waiting
             terminalReceipt != null -> TerminalPaymentStatus.Paid
             ui.terminalOperation != null -> TerminalPaymentStatus.Unknown
+            ui.manualFailed && ui.terminalOperation == null -> TerminalPaymentStatus.SaveFailed
             ui.terminalCancelled -> TerminalPaymentStatus.Cancelled
             else -> TerminalPaymentStatus.Rejected
         }
         TerminalPaymentDialog(
             status = status,
             amount = (terminalReceipt?.quote?.total ?: ui.terminalAmount)?.let(::money),
-            detail = if (ui.terminalBusy && ui.terminalOperation != null) "Проверяем результат оплаты"
+            detail = if (ui.savingManual) "Сохраняем чек без повторного списания"
+                else if (ui.terminalBusy && ui.terminalOperation != null) "Проверяем результат оплаты"
                 else ui.terminalMessage ?: ui.message ?: ui.terminalSaleFailure,
             busy = ui.pending,
             onCheck = model::checkTerminal,
-            onClose = { if (terminalReceipt != null) model.finish(onBack) else model.closeTerminal() },
-            onManualCard = if (status in setOf(TerminalPaymentStatus.Unknown, TerminalPaymentStatus.Rejected,
+            onClose = { if (terminalReceipt != null) model.finish {}
+                onBack() },
+            onJson = if (exchange != null) ({ showJson = true }) else null,
+            onUnpaid = { confirmUnpaid = true },
+            onManualCard = if (status in setOf(TerminalPaymentStatus.Unknown, TerminalPaymentStatus.SaveFailed, TerminalPaymentStatus.Rejected,
                     TerminalPaymentStatus.Cancelled) && ui.draft?.draft?.parts?.singleOrNull()?.method == "card") {
-                { if (ui.terminalOperation != null) confirmManualCard = true else model.prepareManualCardFallback() }
+                { confirmManualCard = true }
             } else null
         )
     }
-    if (!history && confirmManualCard && ui.terminalOperation != null) {
+    if (!history && confirmUnpaid && ui.terminalOperation != null) {
+        MposDialog("Оплата не прошла?", { confirmUnpaid = false }, maxWidth = 420.dp) {
+            Text("Убедитесь, что операция завершена без списания и терминал не ожидает карту.")
+            MposButton("Подтверждаю отсутствие оплаты", {
+                confirmUnpaid = false
+                model.closeTerminal()
+            }, Modifier.fillMaxWidth(), enabled = !ui.pending)
+        }
+    }
+    val card = ui.draft?.draft?.parts?.singleOrNull()?.takeIf { it.method == "card" }
+    if (!history && confirmManualCard && card != null) {
         MposDialog("Оплата вручную", { confirmManualCard = false }, maxWidth = 420.dp) {
-            Text("Проверьте на терминале, что предыдущая оплата не прошла и терминал больше её не ожидает.")
-            MposButton("Оплата не прошла", {
+            Text("Проверьте на терминале оплату на ${money(card.amount)}. Если деньги уже списаны, повторно карту не прикладывайте. Подтвердите только успешную оплату.")
+            MposButton("Оплата прошла · сохранить чек", {
                 confirmManualCard = false
-                model.prepareManualCardFallback()
+                model.confirmManualCard()
             }, Modifier.fillMaxWidth())
         }
     }
@@ -271,14 +287,12 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
                 MposPosControl("Готово",{model.finish(onBack)},Modifier.weight(1f).testTag("saleDone"),!ui.pending,PosControl.Cash,height=48.dp,radius=16.dp)
             }
         } else {
-            Text(if (ui.manualCardSaveFailed) "Повторите сохранение уже проведённой оплаты"
-                else if (ui.manualCardFallback) "Введите сумму на терминале и оплатите картой"
-                else "Проведите оплату на терминале", style=MaterialTheme.typography.bodyLarge)
+            Text("Проведите оплату на терминале", style=MaterialTheme.typography.bodyLarge)
             Text(money(ui.quote!!.total),Modifier.fillMaxWidth().padding(vertical=24.dp).testTag("salePreviewTotal"),style=MaterialTheme.typography.displaySmall,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
             ui.message?.let {MposNotice(it,true)}
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                 MposPosControl("Отмена",model::dismissPreview,Modifier.weight(1f),!ui.pending,PosControl.Secondary,height=52.dp,radius=16.dp)
-                MposPosControl(if (ui.manualCardSaveFailed) "Повторить сохранение" else "Оплата прошла",
+                MposPosControl("Оплата прошла",
                     model::commit,Modifier.weight(1f).testTag("saleConfirm"),!ui.pending,PosControl.Card,height=52.dp,radius=16.dp)
             }
         }
@@ -289,7 +303,7 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=ui.pending || ui.t
         MposButton("Отправить на терминал",model::sendTerminalPreview,Modifier.fillMaxWidth(),enabled=!ui.pending)
     }
     if(showJson && exchange!=null) MposDialog("JSON оплаты через терминал",{showJson=false},maxWidth=760.dp) {
-        TerminalJsonBody(listOf("Отправленный запрос SALE" to exchange.request,
+        TerminalJsonBody(listOf("Отправленный запрос ${exchange.command}" to exchange.request,
             ("Ответ терминала"+(exchange.http?.let {" · HTTP $it"} ?: "")) to
                 (exchange.response ?: if(ui.terminalBusy) "Ожидаем ответ…" else "JSON-ответ не получен")))
     }
