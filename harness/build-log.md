@@ -2827,3 +2827,8 @@ Harness preflight, 37 Python-тестов, JVM, Android lint и сборка deb
 ### Форма скидки и позиция заказа
 
 Добавлены равные переключатели типа скидки, выровнены кнопки формы и убрана поясняющая плашка в позиции заказа. Harness preflight и `:app:compileDebugKotlin` прошли.
+
+
+### 2026-12-23 — подтверждение удаления и закрепление отложенных чеков
+
+Локальные проверки: git diff --check, :app:compileDebugKotlin, :app:compileDebugAndroidTestKotlin — успешно. Адресный WorkspaceRepositoryTest#parkedPinsPersistAndMoveToTopWithoutChangingCartOrStock прошёл на M_POS_API36, Android 16 (1 тест). Визуальная приёмка владельцем pending.

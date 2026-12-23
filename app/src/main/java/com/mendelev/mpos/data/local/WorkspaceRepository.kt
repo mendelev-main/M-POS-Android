@@ -114,7 +114,8 @@ class WorkspaceRepository(private val db: CatalogDatabase, private val afterWrit
         val current=WorkspaceCodec.cart(cart.payload)
         if(current.sessionId.isBlank()) throw CatalogFailure("workspace","Требуется обновление формата заказа")
         val parked=documents.values.filter {it.id.startsWith("parked:")}.map {WorkspaceCodec.parked(it.id,it.revision,it.payload)}
-            .sortedWith {a,b -> OrderRules.compareLabels(a.cart.details.label,b.cart.details.label).takeIf {it!=0} ?: b.parkedAt.compareTo(a.parkedAt)}
+            .sortedWith {a,b -> compareValues(b.pinSequence,a.pinSequence).takeIf {it!=0}
+                ?: OrderRules.compareLabels(a.cart.details.label,b.cart.details.label).takeIf {it!=0} ?: b.parkedAt.compareTo(a.parkedAt)}
         val owners=listOf(current.sessionId)+parked.map {it.id}
         if(owners.distinct().size!=owners.size) throw CatalogFailure("orderOwner","Заказ имеет двух владельцев")
         val home=documents["home"] ?: error("Главный экран не открыт")
@@ -248,6 +249,22 @@ class WorkspaceRepository(private val db: CatalogDatabase, private val afterWrit
         work.delete("parked:$id");afterWrite?.invoke()
         advanceOrders(state);record("resume",id,commandId,fp)
     }
+    suspend fun setParkedPinned(id: String, expectedRevision: Long, pinned: Boolean, commandId: String) =
+        com.mendelev.mpos.core.operations.InstallationGate.write { db.withTransaction {
+            val fingerprint = CatalogRules.fingerprint("workspace.pinParked", id, expectedRevision, pinned)
+            if (repeat(commandId, fingerprint)) return@withTransaction
+            val state = snapshot()
+            val order = state.parked.singleOrNull { it.id == id && it.revision == expectedRevision }
+                ?: throw CatalogFailure("conflict", "Отложенный заказ изменился")
+            val nextRevision = Math.addExact(state.ordersRevision, 1)
+            val updated = order.copy(
+                revision = Math.addExact(order.revision, 1),
+                pinSequence = if (pinned) nextRevision else null
+            )
+            put(WorkspaceDocument("parked:$id", updated.revision, WorkspaceCodec.parked(updated)))
+            advanceOrders(state)
+            record("pinParked", id, commandId, fingerprint)
+        } }
     suspend fun deleteParked(id: String, expectedRevision: Long, commandId: String) = db.withTransaction {
         OnlineOrderRepository(db).requireLocalRemovalAllowed(id)
         val fp=CatalogRules.fingerprint("workspace.deleteParked",id,expectedRevision)

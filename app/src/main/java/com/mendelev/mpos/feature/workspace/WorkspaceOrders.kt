@@ -63,7 +63,7 @@ import com.mendelev.mpos.domain.workspace.*
             ui.message?.let {MposNotice(it,true)}
             LazyColumn(Modifier.heightIn(max=420.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 if(s.parked.isEmpty()) item {Text("Нет отложенных чеков")}
-                items(s.parked.sortedBy {it.cart.details.label}) {order->
+                items(s.parked.sortedWith(compareByDescending<ParkedOrder> {it.pinSequence}.thenBy {it.cart.details.label})) {order->
                     MposPosControl(order.cart.details.label,{target=order.id;targetRevision=order.revision;targetLabel=order.cart.details.label;requestRevision=s.cartRevision;requestOwner=s.cart.sessionId;onMode("transferConfirm")},Modifier.fillMaxWidth().testTag("transferTarget:${order.id}"),!busy,PosControl.Surface,height=64.dp,radius=16.dp)
                 }
             }
@@ -83,7 +83,8 @@ import com.mendelev.mpos.domain.workspace.*
     }
     if(mode=="list") {
         ParkedOrdersWindow(s.parked,busy,ui.message,{order->order.cart.lines.any {CartEngine.stale(it,s.products)}},
-            {close()},{choose(it,false)},{choose(it,true)},onlineAction={order->
+            {close()},{choose(it,false)},{choose(it,true)},
+            onPin={order->model.setParkedPinned(order.id,order.revision,order.pinSequence==null)},onlineAction={order->
                 online.singleOrNull {it.sessionId==order.cart.sessionId && !it.cancelled}?.let {OnlineReadyAction(it,runtime,true,enabled=!busy)}
             })
         return

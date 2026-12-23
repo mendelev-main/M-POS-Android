@@ -26,15 +26,13 @@ import com.mendelev.mpos.core.ui.*
 import com.mendelev.mpos.data.local.WorkspaceSnapshot
 import com.mendelev.mpos.domain.catalog.*
 import com.mendelev.mpos.domain.workspace.*
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import java.math.BigDecimal
 import java.math.RoundingMode
 
 internal fun posMoney(value: BigDecimal)=value.setScale(2,RoundingMode.HALF_UP).toPlainString().replace('.',',')+" BYN"
 
 @Composable internal fun WorkspaceCartPanel(s: WorkspaceSnapshot,pending: Int,modifier: Modifier,onQuantity: (String)->Unit,
-    onStep: (String,Int)->Unit,onRemove: (String)->Unit,onClear: ()->Unit,onDetails: ()->Unit,onPark: ()->Unit,
+    onStep: (String,Int)->Unit,onRequestRemoval: (String)->Unit,onClear: ()->Unit,onDetails: ()->Unit,onPark: ()->Unit,
     onRevalidate: ()->Unit,onCheckout: ()->Unit,onSoon: (String)->Unit,shiftOpen: Boolean,onTransfer: ()->Unit={},onSplitOrder:()->Unit={},onOptions: (CartAction.SetOptions,String,()->Unit)->Unit={_,_,_->},error: String?=null,discounts: List<com.mendelev.mpos.domain.settings.SettingEntry> = emptyList(),onlineFooter: @Composable ()->Unit={}) {
     var selectedRevision by rememberSaveable {mutableStateOf(0L)}
     var selectedOwner by rememberSaveable {mutableStateOf("")}
@@ -87,8 +85,8 @@ internal fun posMoney(value: BigDecimal)=value.setScale(2,RoundingMode.HALF_UP).
 
                     Column(Modifier.animateItem(fadeInSpec = null, fadeOutSpec = tween(170),
                         placementSpec = tween(220, easing = FastOutSlowInEasing))) {
-                        CartRowSwipe(pending == 0, { onRemove(line.id) }, Modifier.padding(vertical = 2.dp).clip(rowShape)) {
-                            Column(Modifier.fillMaxWidth().background(rowColor).testTag("workspaceLine:${line.id}").semantics {customActions=listOf(CustomAccessibilityAction("Удалить позицию") {if(pending==0) {onRemove(line.id);true} else false})}.clickable(enabled=pending==0) {selectedRevision=s.cartRevision;selectedOwner=s.cart.sessionId;selected=line.id}.padding(horizontal=6.dp,vertical=9.dp)) {
+                        CartRowSwipe(pending == 0, { onRequestRemoval(line.id) }, Modifier.padding(vertical = 2.dp).clip(rowShape)) {
+                            Column(Modifier.fillMaxWidth().background(rowColor).testTag("workspaceLine:${line.id}").semantics {customActions=listOf(CustomAccessibilityAction("Удалить позицию") {if(pending==0) {onRequestRemoval(line.id);true} else false})}.clickable(enabled=pending==0) {selectedRevision=s.cartRevision;selectedOwner=s.cart.sessionId;selected=line.id}.padding(horizontal=6.dp,vertical=9.dp)) {
                                 Row(horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.Top,modifier=Modifier.padding(bottom=3.dp)) {
                                     Text(line.name,Modifier.weight(1f).alignByBaseline(),style=MaterialTheme.typography.titleSmall.copy(fontSize=14.sp,lineHeight=18.9.sp))
                                     Text(runCatching {com.mendelev.mpos.domain.shift.ShiftRules.money(com.mendelev.mpos.domain.loyalty.LoyaltyRules.quote(s.cart,s.sourceDiscounts,s.sourceDelivery).lines.single {it.id==line.id}.net)}.getOrDefault("—"),modifier=Modifier.alignByBaseline(),style=MaterialTheme.typography.titleSmall.copy(fontSize=14.5.sp,fontWeight=FontWeight.ExtraBold))
@@ -150,9 +148,6 @@ internal fun posMoney(value: BigDecimal)=value.setScale(2,RoundingMode.HALF_UP).
     LaunchedEffect(state.settledValue) {
         if (state.settledValue == SwipeToDismissBoxValue.EndToStart) {
             if (latestEnabled) latestDelete()
-            // Keep the dismissed row offscreen while the command completes. A surviving row means removal failed.
-            delay(120)
-            snapshotFlow { latestEnabled }.first { it }
             state.reset()
         }
     }

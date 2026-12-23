@@ -139,11 +139,12 @@ object WorkspaceCodec {
                 if(it.has("deliveryEdited")) it.getBoolean("deliveryEdited") else false))
         },loyalty=j.optJSONObject("loyalty")?.let(LoyaltyCodec::decode))
     }
-    fun parked(order: ParkedOrder): String=JSONObject().put("version",1).put("parkedAt",order.parkedAt).put("cart",JSONObject(cart(order.cart))).toString()
+    fun parked(order: ParkedOrder): String=JSONObject().put("version",1).put("parkedAt",order.parkedAt).put("pinSequence",order.pinSequence).put("cart",JSONObject(cart(order.cart))).toString()
     fun parked(id: String, revision: Long, payload: String): ParkedOrder {
         val j=root(payload);val cart=cart(j.getJSONObject("cart").toString())
         if(id!="parked:${cart.sessionId}" || cart.lines.isEmpty()) throw CatalogFailure("workspace","Некорректный владелец отложенного заказа")
-        return ParkedOrder(cart.sessionId,revision,cart,j.getLong("parkedAt"))
+        return ParkedOrder(cart.sessionId,revision,cart,j.getLong("parkedAt"),
+            if (j.isNull("pinSequence")) null else j.getLong("pinSequence"))
     }
     fun registry(raw: String) { root(raw) }
 }

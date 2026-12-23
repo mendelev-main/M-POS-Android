@@ -6,7 +6,7 @@ import java.text.Normalizer
 import java.util.Locale
 
 data class OrderDetails(val label: String = "", val type: String = "here", val comment: String = "", val address: String = "", val phone: String = "", val customerName: String = "", val deliveryTariff: com.mendelev.mpos.domain.sale.DeliveryCharge? = null, val deliveryEdited: Boolean = false)
-data class ParkedOrder(val id: String, val revision: Long, val cart: CurrentCart, val parkedAt: Long)
+data class ParkedOrder(val id: String, val revision: Long, val cart: CurrentCart, val parkedAt: Long, val pinSequence: Long? = null)
 
 object OrderRules {
     private fun text(raw: String, maximum: Int, field: String, multiline: Boolean = false): String = raw.trim().also {

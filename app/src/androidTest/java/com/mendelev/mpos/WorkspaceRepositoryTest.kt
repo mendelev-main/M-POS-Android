@@ -23,6 +23,44 @@ class WorkspaceRepositoryTest {
     private suspend fun WorkspaceRepository.applyCart(action: CartAction,command: String)=cart(action,command,snapshot().cart.sessionId)
     private fun add(id: String="line")=CartAction.Add("tea",1,emptySet(),null,id)
     private suspend fun reject(block: suspend () -> Unit) {try {block();fail("Expected rejection")} catch(_:CatalogFailure) {}}
+    @Test fun parkedPinsPersistAndMoveToTopWithoutChangingCartOrStock() = runBlocking {
+        val name = "parked-pins-${UUID.randomUUID()}.db"
+        fun open() = Room.databaseBuilder(context, CatalogDatabase::class.java, name).build()
+        var db = open()
+        try {
+            seed(db)
+            var repo = WorkspaceRepository(db)
+            for (label in listOf("А", "Б", "В")) {
+                repo.applyCart(add("line-$label"), "add-$label")
+                val state = repo.snapshot()
+                repo.park(state.cartRevision, state.cart.sessionId, label, "park-$label")
+            }
+            val initial = repo.snapshot()
+            val last = initial.parked.last()
+            repo.setParkedPinned(last.id, last.revision, true, "pin-last")
+            repo.setParkedPinned(last.id, last.revision, true, "pin-last")
+            val first = repo.snapshot()
+            assertEquals(listOf("В", "А", "Б"), first.parked.map { it.cart.details.label })
+            val second = first.parked.last()
+            repo.setParkedPinned(second.id, second.revision, true, "pin-second")
+            val pinned = repo.snapshot()
+            assertEquals(listOf("Б", "В", "А"), pinned.parked.map { it.cart.details.label })
+            assertEquals(initial.balances, pinned.balances)
+            assertEquals(initial.cart, pinned.cart)
+            reject { repo.setParkedPinned(last.id, last.revision, false, "stale-pin") }
+            db.close()
+            db = open()
+            repo = WorkspaceRepository(db)
+            assertEquals(pinned, repo.snapshot())
+            val latest = repo.snapshot().parked.first()
+            repo.setParkedPinned(latest.id, latest.revision, false, "unpin")
+            assertEquals(listOf("В", "А", "Б"), repo.snapshot().parked.map { it.cart.details.label })
+        } finally {
+            db.close()
+            context.deleteDatabase(name)
+        }
+    }
+
     @Test fun transferIsAtomicReplaysOnceAndKeepsTargetDetailsWithoutStockWrites() = runBlocking {
         val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
         try {

@@ -2,6 +2,7 @@ package com.mendelev.mpos.feature.workspace
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -22,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mendelev.mpos.core.ui.*
 import com.mendelev.mpos.data.local.*
@@ -78,7 +80,8 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
     var noteProductId by rememberSaveable {mutableStateOf<String?>(null)}
     var newFolderSlot by rememberSaveable {mutableStateOf<Int?>(null)}
     val busy=ui.pending>0
-    val modal=noteProductId!=null || comingSoon!=null || revalidationOpen || configId!=null || manageId!=null || quantityId!=null || clearRevision!=null || ordersDialog!=null
+    var removalId by remember(s?.cart?.sessionId, s?.cartRevision) { mutableStateOf<String?>(null) }
+    val modal=removalId!=null || noteProductId!=null || comingSoon!=null || revalidationOpen || configId!=null || manageId!=null || quantityId!=null || clearRevision!=null || ordersDialog!=null
     // Lazy item callbacks can outlive a composition; always target the current persisted owner.
     val currentSnapshot by rememberUpdatedState(s)
     fun configure(p: WorkspaceProduct) {
@@ -90,15 +93,15 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
     }
     val scanner = remember(printerContext) { com.mendelev.mpos.scanner.ScannerInput.get(printerContext) }
     val scannerScope = rememberCoroutineScope()
-    val scannerFeedback = remember(scannerScope) { TransientMessages(scannerScope) }
-    val scannerNotice by scannerFeedback.state.collectAsStateWithLifecycle()
+    val workspaceFeedback = remember(scannerScope) { TransientMessages(scannerScope) }
+    val workspaceNotice by workspaceFeedback.state.collectAsStateWithLifecycle()
     val scanHandler by rememberUpdatedState<(String) -> Unit> { sku ->
         val snapshot = model.state.value.snapshot
         if (!modal && !editing && !ui.loading && !ui.fatal && snapshot != null) {
             try {
                 configure(com.mendelev.mpos.scanner.scannerProduct(snapshot.products, sku))
             } catch (e: CatalogFailure) {
-                scannerFeedback.show(e.message ?: "Не удалось найти товар",isError=true)
+                workspaceFeedback.show(e.message ?: "Не удалось найти товар",isError=true)
             }
         }
     }
@@ -155,7 +158,7 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
                 }
                 val cart: @Composable (Modifier)->Unit = { modifier ->
                     WorkspaceCartPanel(s,ui.pending,modifier,{id -> quantityId=id;quantity=s.cart.lines.first {it.id==id}.quantity;quantityRevision=s.cartRevision;quantityOwner=s.cart.sessionId;model.dismiss()},
-                        {id,delta -> model.step(id,delta,s.cart.sessionId)},{id -> model.remove(id,s.cart.sessionId)},
+                        {id,delta -> model.step(id,delta,s.cart.sessionId)},{id -> removalId = id},
                         {clearRevision=s.cartRevision;clearOwner=s.cart.sessionId},{ordersDialog="details"},{if(s.cart.details.label.isBlank()) ordersDialog="park" else model.park(s.cart.details.label,s.cartRevision,s.cart.sessionId) {}},{
                             revalidationOwner=s.cart.sessionId;revalidationRevision=s.cartRevision
                             revalidationToken=runCatching {CartRevalidator.preview(s.cart,s.products,s.graph,s.balances,OrderReservations.total(s.parked.map {it.cart})).token}.getOrNull()
@@ -178,13 +181,79 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
             }
         }
     }
-        MposTopNotice(scannerNotice)
+        MposTopNotice(workspaceNotice)
+    }
+    if (s != null) s.cart.lines.firstOrNull { it.id == removalId }?.let { item ->
+        val cancelRemoval: () -> Unit = {
+            if (removalId == item.id) {
+                removalId = null
+                workspaceFeedback.show("Удаление отменено")
+            }
+        }
+        val title = "Действительно удалить?"
+        MposDialog(
+            title, cancelRemoval, maxWidth = 420.dp, contentPadding = 24.dp, spacing = 20.dp,
+            header = {
+                Text(
+                    title,
+                    modifier = Modifier.fillMaxWidth(),
+                    style = MaterialTheme.typography.titleLarge,
+                    textAlign = TextAlign.Center
+                )
+            }
+        ) {
+            val colors = MaterialTheme.colorScheme
+            val quantityLabel = if (item.soldByWeight) "${item.quantity.replace('.', ',')} кг" else "${item.quantity} шт."
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = colors.background,
+                border = BorderStroke(1.dp, colors.outline)
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        item.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        quantityLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    if (item.options.isNotEmpty()) {
+                        Text(
+                            item.options.joinToString(" · ") { it.name },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                MposButton("Отмена", cancelRemoval, Modifier.weight(1f), style = ActionStyle.Outline)
+                MposButton("Удалить", {
+                    if (removalId == item.id && !busy) {
+                        removalId = null
+                        model.remove(item.id, s.cart.sessionId) {
+                            workspaceFeedback.show("Товар «${item.name}» удалён")
+                        }
+                    }
+                }, Modifier.weight(1f), enabled = !busy, style = ActionStyle.Danger)
+            }
+        }
     }
     if(comingSoon in listOf("Печать счёта","Печать заказа") && s!=null) {
         val quote=if(comingSoon=="Печать заказа") com.mendelev.mpos.domain.sale.SaleQuote(s.cart.lines.map {com.mendelev.mpos.domain.sale.SaleLineMoney(it.id,0,0,0)},0,0,0,null,0) else runCatching {com.mendelev.mpos.domain.loyalty.LoyaltyRules.quote(s.cart,s.sourceDiscounts,s.sourceDelivery)}.getOrNull()
         if(quote!=null) com.mendelev.mpos.print.PrintWindow(com.mendelev.mpos.print.PrintDocuments.cart(s.cart,quote,if(comingSoon=="Печать заказа") com.mendelev.mpos.print.PrintKind.KITCHEN else com.mendelev.mpos.print.PrintKind.BILL,navigation?.shiftName ?: "Сотрудник",s.products.associate {p->p.id to (s.categories.find {it.id==p.categoryId}?.name ?: "")})) {comingSoon=null}
         else LaunchedEffect(comingSoon) {
-            scannerFeedback.show("Проверьте состав заказа и тариф доставки перед печатью",isError=true)
+            workspaceFeedback.show("Проверьте состав заказа и тариф доставки перед печатью",isError=true)
             comingSoon=null
         }
     } else if(comingSoon=="Клиент заказа" && s!=null) com.mendelev.mpos.feature.loyalty.CustomerWindow(s.cart,busy,ui.message,{comingSoon=null},persist={selection->

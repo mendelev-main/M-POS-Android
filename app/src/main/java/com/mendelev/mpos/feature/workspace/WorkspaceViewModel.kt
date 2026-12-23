@@ -67,7 +67,7 @@ class WorkspaceViewModel(private val repo: WorkspaceRepository): ViewModel() {
         val command=UUID.randomUUID().toString()
         enqueue {repo.transfer(id,targetRevision,currentRevision,owner,command);withContext(Dispatchers.Main) {done()}}
     }
-    fun remove(id: String,owner: String? = null) = cart(CartAction.Remove(id),owner)
+    fun remove(id: String,owner: String? = null,done: () -> Unit = {}) = cart(CartAction.Remove(id),owner,done)
     fun quantity(id: String,value: String,revision: Long,owner: String? = null,done: () -> Unit) = cart(CartAction.SetQuantity(id,value,revision),owner,done)
     fun clear(revision: Long,owner: String? = null) = cart(CartAction.Clear(revision),owner)
     fun details(details: OrderDetails,revision: Long,owner: String,done: () -> Unit) {
@@ -103,6 +103,10 @@ class WorkspaceViewModel(private val repo: WorkspaceRepository): ViewModel() {
         replaceEmptyDetails: Boolean = false,done: () -> Unit) {
         val command=UUID.randomUUID().toString()
         enqueue {repo.resume(id,parkedRevision,currentRevision,owner,command,label,replaceEmptyDetails);withContext(Dispatchers.Main) {if(label!=null) onParked?.invoke(owner);done()} }
+    }
+    fun setParkedPinned(id: String, revision: Long, pinned: Boolean) {
+        val command = UUID.randomUUID().toString()
+        enqueue { repo.setParkedPinned(id, revision, pinned, command) }
     }
     fun deleteParked(id: String,revision: Long,done: () -> Unit) {
         val command=UUID.randomUUID().toString()
