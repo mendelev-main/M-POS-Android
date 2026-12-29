@@ -66,6 +66,7 @@ object WorkspaceCodec {
     }
     fun cartVersion(raw: String)=root(raw,setOf(1,2,3)).getInt("version")
     fun cart(cart: CurrentCart): String=JSONObject().put("version",3).put("sessionId",cart.sessionId).put("createdAt",cart.createdAt)
+        .put("pinSequence", cart.pinSequence)
         .also {j->cart.loyalty?.let {j.put("loyalty",LoyaltyCodec.encode(it))}}
         .put("details",JSONObject().put("label",cart.details.label).put("type",cart.details.type).put("comment",cart.details.comment)
             .put("address",cart.details.address).put("phone",cart.details.phone).also {d->
@@ -137,14 +138,21 @@ object WorkspaceCodec {
                 if(it.has("customerName")) it.getString("customerName") else "",
                 if(it.has("deliveryTariff")) it.getJSONObject("deliveryTariff").let {t->com.mendelev.mpos.domain.sale.DeliveryCharge(t.getString("id"),t.getString("name"),t.get("fee").toString().toLongOrNull() ?: throw CatalogFailure("workspace","Некорректная сумма тарифа"),t.get("revision").toString().toLongOrNull() ?: throw CatalogFailure("workspace","Некорректная версия тарифа"))} else null,
                 if(it.has("deliveryEdited")) it.getBoolean("deliveryEdited") else false))
-        },loyalty=j.optJSONObject("loyalty")?.let(LoyaltyCodec::decode))
+        }, loyalty = j.optJSONObject("loyalty")?.let(LoyaltyCodec::decode),
+            pinSequence = if (j.isNull("pinSequence")) null else j.getLong("pinSequence"))
     }
-    fun parked(order: ParkedOrder): String=JSONObject().put("version",1).put("parkedAt",order.parkedAt).put("pinSequence",order.pinSequence).put("cart",JSONObject(cart(order.cart))).toString()
+    // Keep the existing parked document format for older installations and backups.
+    fun parked(order: ParkedOrder): String = JSONObject()
+        .put("version", 1)
+        .put("parkedAt", order.parkedAt)
+        .put("pinSequence", order.pinSequence)
+        .put("cart", JSONObject(cart(order.cart.copy(pinSequence = null))))
+        .toString()
     fun parked(id: String, revision: Long, payload: String): ParkedOrder {
         val j=root(payload);val cart=cart(j.getJSONObject("cart").toString())
         if(id!="parked:${cart.sessionId}" || cart.lines.isEmpty()) throw CatalogFailure("workspace","Некорректный владелец отложенного заказа")
-        return ParkedOrder(cart.sessionId,revision,cart,j.getLong("parkedAt"),
-            if (j.isNull("pinSequence")) null else j.getLong("pinSequence"))
+        val pin = if (j.isNull("pinSequence")) null else j.getLong("pinSequence")
+        return ParkedOrder(cart.sessionId, revision, cart.copy(pinSequence = pin), j.getLong("parkedAt"))
     }
     fun registry(raw: String) { root(raw) }
 }

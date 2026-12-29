@@ -116,7 +116,12 @@ private fun TopItem(label: String,route: String,nav: MposTopNavigation,enabled: 
     val background=when {inventory->Color(0xFF3A3022);shift->surface;selected->Color.White.copy(alpha=.086f);else->Color.Transparent}
     val chromeEdge=if(isMposDarkTheme()) Color(0xFF353B49) else Color(0xFF53596A)
     val outline=when {inventory->Color(0xFF69583A);selected->Color(0xFF7C8596);edge!=Color.Transparent->edge;else->chromeEdge}
-    val leadingIcon=icon ?: when(route) {"workspace"->"workspace-grid";"purchaseOrders"->"delivery";"history"->"bill";else->null}
+    val leadingIcon = icon ?: when (route) {
+        "workspace" -> "workspace-grid"
+        "purchaseOrders" -> "package"
+        "history" -> "receipt"
+        else -> null
+    }
     val minimumWidth=when(route) {"purchaseOrders"->132.dp;"workspace","history"->112.dp;else->0.dp}
     Box(Modifier.widthIn(min=minimumWidth).heightIn(min=48.dp).clip(topShape).background(background)
         .border(1.dp,outline,topShape)
@@ -130,9 +135,7 @@ private fun TopItem(label: String,route: String,nav: MposTopNavigation,enabled: 
                 drawCircle(dot.copy(alpha=.11f),radius=size.minDimension/2+4.dp.toPx())
                 drawCircle(dot)
             }
-            if(leadingIcon!=null) {
-                if(leadingIcon=="bell") TopIcon(leadingIcon,ink) else MposPosIcon(leadingIcon,Modifier.size(21.dp),tint=ink)
-            }
+            if (leadingIcon != null) TopIcon(leadingIcon, ink)
             Text(label,color=ink,style=MaterialTheme.typography.bodyMedium.copy(fontSize=14.sp,lineHeight=20.sp,fontWeight=FontWeight.SemiBold),
                 maxLines=1,softWrap=false,overflow=TextOverflow.Visible)
             // Count remains after the label, including all transient top-bar configurations.
@@ -141,20 +144,31 @@ private fun TopItem(label: String,route: String,nav: MposTopNavigation,enabled: 
     }
 }
 
-/** Same 24-unit SVG geometry as the source, rendered natively at 21dp. */
+/** Navigation icons share a 24-unit viewport and rounded strokes. */
 @Composable private fun TopIcon(kind: String, ink: Color) {
     val path=remember(kind) {
-        PathParser().parsePathString(if(kind=="bell")
-            "M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"
-        else
-            "M9.7 3.4h4.6l.6 2.1c.5.2 1 .5 1.4.8l2.1-.6 2.3 4-1.5 1.5v1.6l1.5 1.5-2.3 4-2.1-.6c-.4.3-.9.6-1.4.8l-.6 2.1H9.7l-.6-2.1c-.5-.2-1-.5-1.4-.8l-2.1.6-2.3-4 1.5-1.5v-1.6L3.3 9.7l2.3-4 2.1.6c.4-.3.9-.6 1.4-.8l.6-2.1Z"
-        ).toPath()
+        val geometry = when (kind) {
+            "workspace-grid" ->
+                "M4.5 3H9Q10.5 3 10.5 4.5V9Q10.5 10.5 9 10.5H4.5Q3 10.5 3 9V4.5Q3 3 4.5 3Z" +
+                "M15 3H19.5Q21 3 21 4.5V9Q21 10.5 19.5 10.5H15Q13.5 10.5 13.5 9V4.5Q13.5 3 15 3Z" +
+                "M4.5 13.5H9Q10.5 13.5 10.5 15V19.5Q10.5 21 9 21H4.5Q3 21 3 19.5V15Q3 13.5 4.5 13.5Z" +
+                "M15 13.5H19.5Q21 13.5 21 15V19.5Q21 21 19.5 21H15Q13.5 21 13.5 19.5V15Q13.5 13.5 15 13.5Z"
+            "package" ->
+                "M2.5 7L12 2L21.5 7V17L12 22L2.5 17ZM2.5 7L12 12L21.5 7M12 12V22M7.25 4.5L16.75 9.5V13"
+            "receipt" ->
+                "M4.5 21V4Q4.5 2.5 6 2.5H18Q19.5 2.5 19.5 4V21L17 19L14.5 21L12 19L9.5 21L7 19Z" +
+                "M8 7H16M8 11H16M8 15H12"
+            "bell" -> "M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"
+            else -> "M9.7 3.4h4.6l.6 2.1c.5.2 1 .5 1.4.8l2.1-.6 2.3 4-1.5 1.5v1.6l1.5 1.5-2.3 4-2.1-.6c-.4.3-.9.6-1.4.8l-.6 2.1H9.7l-.6-2.1c-.5-.2-1-.5-1.4-.8l-2.1.6-2.3-4 1.5-1.5v-1.6L3.3 9.7l2.3-4 2.1.6c.4-.3.9-.6 1.4-.8l.6-2.1Z"
+        }
+        PathParser().parsePathString(geometry).toPath()
     }
-    Canvas(Modifier.size(21.dp)) {
+    val sizeDp = if (kind == "bell" || kind == "settings") 21.dp else 22.dp
+    Canvas(Modifier.size(sizeDp)) {
         val scale=size.width/24f
         with(drawContext.canvas) {
             save(); scale(scale,scale)
-            val stroke=Stroke(width=if(kind=="bell") 1.9f else 1.8f,cap=StrokeCap.Round,join=StrokeJoin.Round)
+            val stroke=Stroke(width=if(kind=="settings") 1.8f else 1.9f,cap=StrokeCap.Round,join=StrokeJoin.Round)
             drawPath(path,ink,style=stroke)
             if(kind=="settings") drawCircle(ink,2.6f,Offset(12f,12f),style=stroke)
             restore()

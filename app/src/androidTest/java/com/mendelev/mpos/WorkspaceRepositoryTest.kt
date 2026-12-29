@@ -61,6 +61,62 @@ class WorkspaceRepositoryTest {
         }
     }
 
+    @Test fun openingAndParkingAgainPreservesPinUntilManualRemoval() = runBlocking {
+        val name = "repark-${UUID.randomUUID()}.db"
+        fun open() = Room.databaseBuilder(context, CatalogDatabase::class.java, name).build()
+        var db = open()
+        try {
+            seed(db)
+            var repo = WorkspaceRepository(db)
+            for (label in listOf("А", "Б", "В")) {
+                repo.applyCart(add("line-$label"), "add-$label")
+                val state = repo.snapshot()
+                repo.park(state.cartRevision, state.cart.sessionId, label, "park-$label")
+            }
+            val initial = repo.snapshot()
+            val first = initial.parked.last()
+            val second = initial.parked[1]
+            repo.setParkedPinned(first.id, first.revision, true, "pin-first")
+            repo.setParkedPinned(second.id, second.revision, true, "pin-second")
+            val pinned = repo.snapshot()
+            val originalPin = pinned.parked[1].pinSequence
+            assertNotNull(originalPin)
+            repo.resume(first.id, pinned.parked[1].revision, pinned.cartRevision, pinned.cart.sessionId, "open-first")
+            repo.applyCart(CartAction.Step("line-В", 1), "edit-first")
+            db.close()
+            db = open()
+            repo = WorkspaceRepository(db)
+            val current = repo.snapshot()
+            assertEquals(originalPin, current.cart.pinSequence)
+            repo.park(current.cartRevision, current.cart.sessionId, "В", "repark-first")
+            val restored = repo.snapshot()
+            assertEquals(listOf("Б", "В", "А"), restored.parked.map { it.cart.details.label })
+            assertEquals(originalPin, restored.parked[1].pinSequence)
+            assertNull(restored.cart.pinSequence)
+
+            repo.resume(first.id, restored.parked[1].revision, restored.cartRevision, restored.cart.sessionId, "open-again")
+            val active = repo.snapshot()
+            val other = active.parked.last()
+            repo.resume(other.id, other.revision, active.cartRevision, active.cart.sessionId, "swap", "В")
+            val swapped = repo.snapshot()
+            assertNull(swapped.cart.pinSequence)
+            val parkedAgain = swapped.parked.single { it.id == first.id }
+            assertEquals(originalPin, parkedAgain.pinSequence)
+            repo.setParkedPinned(first.id, parkedAgain.revision, false, "unpin-first")
+            val unpinned = repo.snapshot()
+            val target = unpinned.parked.single { it.id == first.id }
+            repo.resume(first.id, target.revision, unpinned.cartRevision, unpinned.cart.sessionId, "open-unpinned", "А")
+            val reopened = repo.snapshot()
+            repo.park(reopened.cartRevision, reopened.cart.sessionId, "В", "park-unpinned")
+            val finalOrders = repo.snapshot().parked
+            assertEquals(listOf("Б", "А", "В"), finalOrders.map { it.cart.details.label })
+            assertNull(finalOrders.last().pinSequence)
+        } finally {
+            db.close()
+            context.deleteDatabase(name)
+        }
+    }
+
     @Test fun transferIsAtomicReplaysOnceAndKeepsTargetDetailsWithoutStockWrites() = runBlocking {
         val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
         try {

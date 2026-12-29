@@ -19,7 +19,9 @@ data class CartLine(val id: String, val productId: String, val name: String, val
     }
 }
 data class CurrentCart(val lines: List<CartLine> = emptyList(), val graph: List<RecipeProduct> = emptyList(),
-    val sessionId: String = "", val createdAt: Long = 0, val details: OrderDetails = OrderDetails(),val loyalty: com.mendelev.mpos.domain.loyalty.LoyaltySelection?=null)
+    val sessionId: String = "", val createdAt: Long = 0, val details: OrderDetails = OrderDetails(),
+    val loyalty: com.mendelev.mpos.domain.loyalty.LoyaltySelection? = null,
+    val pinSequence: Long? = null)
 sealed interface CartAction {
     data class Add(val productId: String, val expectedProductRevision: Long, val selected: Set<String>, val manualPrice: String?, val lineId: String, val weightGrams: String? = null): CartAction
     data class Step(val lineId: String, val delta: Int): CartAction

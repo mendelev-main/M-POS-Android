@@ -2832,3 +2832,5 @@ Harness preflight, 37 Python-тестов, JVM, Android lint и сборка deb
 ### 2026-12-23 — подтверждение удаления и закрепление отложенных чеков
 
 Локальные проверки: git diff --check, :app:compileDebugKotlin, :app:compileDebugAndroidTestKotlin — успешно. Адресный WorkspaceRepositoryTest#parkedPinsPersistAndMoveToTopWithoutChangingCartOrStock прошёл на M_POS_API36, Android 16 (1 тест). Визуальная приёмка владельцем pending.
+
+2026-12-29 W04. Проверка git diff --check и два теста WorkspaceRepositoryTest на M_POS_API36 прошли успешно. Проверены сохранение закрепления после повторного открытия базы, переключение заказов, порядок и ручное открепление.

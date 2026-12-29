@@ -190,7 +190,7 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
                 workspaceFeedback.show("Удаление отменено")
             }
         }
-        val title = "Действительно удалить?"
+        val title = "Товар будет удалён"
         MposDialog(
             title, cancelRemoval, maxWidth = 420.dp, contentPadding = 24.dp, spacing = 20.dp,
             header = {

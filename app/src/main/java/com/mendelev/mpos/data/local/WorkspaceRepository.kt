@@ -259,7 +259,7 @@ class WorkspaceRepository(private val db: CatalogDatabase, private val afterWrit
             val nextRevision = Math.addExact(state.ordersRevision, 1)
             val updated = order.copy(
                 revision = Math.addExact(order.revision, 1),
-                pinSequence = if (pinned) nextRevision else null
+                cart = order.cart.copy(pinSequence = if (pinned) nextRevision else null)
             )
             put(WorkspaceDocument("parked:$id", updated.revision, WorkspaceCodec.parked(updated)))
             advanceOrders(state)

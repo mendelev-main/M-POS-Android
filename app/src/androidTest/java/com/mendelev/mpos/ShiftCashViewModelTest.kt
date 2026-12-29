@@ -3,6 +3,9 @@ package com.mendelev.mpos
 import androidx.lifecycle.*
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
+import com.mendelev.mpos.core.access.Administration
+import com.mendelev.mpos.core.access.AdminSession
+import com.mendelev.mpos.core.access.PasswordVerifier
 import com.mendelev.mpos.data.local.*
 import com.mendelev.mpos.domain.shift.*
 import com.mendelev.mpos.feature.shift.ShiftViewModel
@@ -21,6 +24,51 @@ class ShiftCashViewModelTest {
     private fun model(store: ViewModelStore,repo: ShiftRepository,cash: ShiftCashAccess)=ViewModelProvider(store,object: ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST") override fun <T: ViewModel> create(modelClass: Class<T>): T=ShiftViewModel(repo,cash) as T
     })[ShiftViewModel::class.java]
+    @Test fun closingShiftPreservesAdminSessionUntilManualLogout(): Unit = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val originalSession = Administration.session
+        val session = AdminSession(PasswordVerifier { it.concatToString() == "fixture-admin" })
+        for (temporary in listOf(false, true)) {
+            val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+            val store = ViewModelStore()
+            try {
+                val repo = ShiftRepository(db)
+                repo.initializeCashierFixture()
+                Administration.session = session
+                val initial = repo.snapshot()
+                val id = repo.open("open", initial.revision, null, initial.ownerId)
+                val vm = withContext(Dispatchers.Main) { model(store, repo, repo.cashAccess()) }
+                val opened = withTimeout(20_000) { vm.state.first { !it.loading } }.snapshot!!
+                if (temporary) {
+                    var code = ""
+                    session.requestTemporaryCode("shift-test") { code = it.concatToString() }
+                    assertTrue(session.loginTemporary(code.toCharArray(), "shift-test"))
+                } else {
+                    assertTrue(session.login("fixture-admin".toCharArray()))
+                }
+                val before = session.state.value
+                val completed = CompletableDeferred<Unit>()
+                withContext(Dispatchers.Main) {
+                    vm.close(id, opened.revision, ShiftRules.token(opened), opened.active!!.actorId) {
+                        completed.complete(Unit)
+                    }
+                }
+                withTimeout(20_000) { completed.await() }
+                assertNull(repo.snapshot().active)
+                assertTrue(session.allows())
+                assertEquals(before.generation, session.state.value.generation)
+                assertEquals(before.expiresAtMillis, session.state.value.expiresAtMillis)
+                session.logout()
+                assertFalse(session.allows())
+            } finally {
+                session.logout()
+                Administration.session = originalSession
+                withContext(Dispatchers.Main) { store.clear() }
+                db.close()
+            }
+        }
+    }
+
     @Test fun unknownCashLocksInputAndRetryResolvesSameCommandOnce(): Unit=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(InstrumentationRegistry.getInstrumentation().targetContext,CatalogDatabase::class.java).build();val store=ViewModelStore()
         try {
