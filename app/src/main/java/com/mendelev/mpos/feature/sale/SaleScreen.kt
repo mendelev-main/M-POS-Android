@@ -137,7 +137,7 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui
                     item {
                         Text("Оплата заказа",style=MaterialTheme.typography.headlineSmall)
                         Text(listOf(work.cart.details.label,OrderRules.typeLabel(work.cart.details.type)).filter {it.isNotBlank()}.joinToString(" · "))
-                        Text(if(model.terminalEnabled()) "Полная оплата картой проводится через iKassa. Раздельная оплата учитывается вручную." else "Карта учитывается вручную. Банковский терминал не подключён.",style=MaterialTheme.typography.bodySmall)
+                        Text(if(model.terminalEnabled()) "Оплата картой через терминал. В смешанном чеке сначала оплатите картой, затем наличными." else "Карта учитывается вручную. Банковский терминал не подключён.",style=MaterialTheme.typography.bodySmall)
                         if(work.cart.lines.isEmpty()) Text("Заказ пуст. Добавьте товары в рабочей зоне",Modifier.testTag("checkoutEmpty"))
                         if(ui.shift?.active==null) {MposNotice("Откройте смену перед оплатой",true);MposButton("Перейти к смене",onShift,enabled=enabled,style=ActionStyle.Secondary)}
                     }
@@ -231,7 +231,8 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui
     val terminalReceipt = paid?.second?.takeIf { it.terminalReceipt != null }
     var confirmManualCard by remember(ui.terminalOperation) { mutableStateOf(false) }
     var confirmUnpaid by remember(ui.terminalOperation) { mutableStateOf(false) }
-    if (!history && (ui.terminalBusy || ui.terminalOperation != null || ui.terminalMessage != null || terminalReceipt != null)) {
+    val lastSplitPayment = ui.terminalOperation != null && ui.split?.editable()?.parts?.count { !it.paid } == 1
+    if (!history && !ui.splitDialogClosed && (ui.terminalBusy || ui.terminalOperation != null || ui.terminalMessage != null || terminalReceipt != null)) {
         val status = when {
             ui.terminalBusy -> TerminalPaymentStatus.Waiting
             terminalReceipt != null -> TerminalPaymentStatus.Paid
@@ -248,11 +249,18 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui
                 else ui.terminalMessage ?: ui.message ?: ui.terminalSaleFailure,
             busy = ui.pending,
             onCheck = model::checkTerminal,
-            onClose = { if (terminalReceipt != null) model.finish {}
-                onBack() },
+            onRetry = if (ui.canRetryCard) model::retryTerminalCard else null,
+            onClose = {
+                if (ui.split != null) model.closeTerminal() else {
+                    if (terminalReceipt != null) model.finish {}
+                    onBack()
+                }
+            },
             onJson = if (exchange != null) ({ showJson = true }) else null,
             onUnpaid = { confirmUnpaid = true },
-            onManualCard = if (status in setOf(TerminalPaymentStatus.Unknown, TerminalPaymentStatus.SaveFailed, TerminalPaymentStatus.Rejected,
+            onManualCard = if (lastSplitPayment && status == TerminalPaymentStatus.Unknown) {
+                { confirmManualCard = true }
+            } else if (status in setOf(TerminalPaymentStatus.Unknown, TerminalPaymentStatus.SaveFailed, TerminalPaymentStatus.Rejected,
                     TerminalPaymentStatus.Cancelled) && ui.draft?.draft?.parts?.singleOrNull()?.method == "card") {
                 { confirmManualCard = true }
             } else null
@@ -263,11 +271,20 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui
             Text("Убедитесь, что операция завершена без списания и терминал не ожидает карту.")
             MposButton("Подтверждаю отсутствие оплаты", {
                 confirmUnpaid = false
-                model.closeTerminal()
+                if (ui.split != null) model.reconcileSplit(false) else model.closeTerminal()
             }, Modifier.fillMaxWidth(), enabled = !ui.pending)
         }
     }
     val card = ui.draft?.draft?.parts?.singleOrNull()?.takeIf { it.method == "card" }
+    if (!history && confirmManualCard && lastSplitPayment) {
+        MposDialog("Сверка с терминалом", { confirmManualCard = false }, maxWidth = 420.dp) {
+            Text("Проверьте готовый чек терминала на сумму ${money(ui.split!!.editable().total)} и все платежи. Подтвердите только полностью оплаченный чек.")
+            MposButton("Чек оплачен · сохранить вручную", {
+                confirmManualCard = false
+                model.reconcileSplit(true)
+            }, Modifier.fillMaxWidth(), enabled = !ui.pending)
+        }
+    }
     if (!history && confirmManualCard && card != null) {
         MposDialog("Оплата вручную", { confirmManualCard = false }, maxWidth = 420.dp) {
             Text("Проверьте на терминале оплату на ${money(card.amount)}. Если деньги уже списаны, повторно карту не прикладывайте. Подтвердите только успешную оплату.")
@@ -324,12 +341,18 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui
     }
     ui.paymentEditing?.let {selected->ReceiptPaymentEditWindow(selected,ui.pending,ui.paymentEditError,model::dismissPaymentEdit,model::confirmReceiptPayment)}
     ui.partPreview?.let {part->MposDialog("Оплата картой",model::dismissPart,!ui.pending) {
-        Text("Оплатите картой на терминале",Modifier.align(Alignment.CenterHorizontally))
+        val integrated = model.integratedCard()
+        val mixed = ui.split?.checkout?.draft?.parts?.any { it.method == "cash" } == true
+        Text(when {
+            integrated && mixed -> "Сначала карта. Остаток наличными также пройдёт через терминал."
+            integrated -> "Отправить платёж на терминал"
+            else -> "Оплатите картой на терминале"
+        },Modifier.align(Alignment.CenterHorizontally))
         Text(money(part.payment.amount),Modifier.align(Alignment.CenterHorizontally),style=MaterialTheme.typography.headlineLarge)
         ui.message?.let {MposNotice(it,true)}
         Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
             MposButton("Отмена",model::dismissPart,Modifier.weight(1f),!ui.pending,ActionStyle.Secondary)
-            MposButton("Оплата прошла",model::confirmPart,Modifier.weight(1f).testTag("splitConfirm"),busy=ui.pending)
+            MposButton(if (integrated) "Оплатить" else "Оплата прошла",model::confirmPart,Modifier.weight(1f).testTag("splitConfirm"),busy=ui.pending)
         }
     }}
     if(!history && refund.review==null && refund.unresolved==null && refund.result==null) ui.selected?.let {selected->
@@ -395,8 +418,10 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui
             if(line.options.isNotEmpty()) Text("↳ "+line.options.joinToString(" · ") {it.name},style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
             if(line.comment.isNotBlank()) Text("Комментарий: ${line.comment}",style=MaterialTheme.typography.bodySmall)
         }
+        s.quote.delivery?.takeUnless { it == DeliveryCharge.Waived }?.let {
+            ReceiptMoneyRow("${it.lineName} × 1", it.fee)
+        }
         if(s.quote.discount>0) ReceiptMoneyRow("Скидки на товары",-s.quote.discount,accent=true)
-        s.quote.delivery?.let {ReceiptMoneyRow("Доставка",it.fee)}
         HorizontalDivider(Modifier.padding(top = 8.dp))
         Text("Платежи", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant)

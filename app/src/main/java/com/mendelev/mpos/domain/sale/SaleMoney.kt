@@ -8,7 +8,15 @@ import java.math.RoundingMode
 data class SaleDiscount(val type: String,val value: String,val name: String="Скидка")
 data class SaleLineInput(val id: String,val unitPrice: String,val quantity: String,val discount: SaleDiscount?=null)
 data class SaleLineMoney(val id: String,val gross: Long,val discount: Long,val net: Long)
-data class DeliveryCharge(val id: String,val name: String,val fee: Long,val revision: Long)
+data class DeliveryCharge(val id: String,val name: String,val fee: Long,val revision: Long) {
+    val lineName: String
+        get() = if (name.startsWith("Доставка", ignoreCase = true)) name else "Доставка · $name"
+
+    companion object {
+        // An explicitly removed fee still satisfies the checkout requirement for a selected tariff.
+        val Waived = DeliveryCharge("delivery:waived", "Без оплаты доставки", 0, 1)
+    }
+}
 data class SaleQuote(val lines: List<SaleLineMoney>,val gross: Long,val subtotal: Long,val discount: Long,val delivery: DeliveryCharge?,val total: Long)
 data class PaymentInput(val method: String,val amount: Long,val given: Long?=null)
 data class PaymentAllocation(val method: String,val amount: Long,val given: Long?,val change: Long?)

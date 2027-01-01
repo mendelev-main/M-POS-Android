@@ -81,7 +81,8 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
     var newFolderSlot by rememberSaveable {mutableStateOf<Int?>(null)}
     val busy=ui.pending>0
     var removalId by remember(s?.cart?.sessionId, s?.cartRevision) { mutableStateOf<String?>(null) }
-    val modal=removalId!=null || noteProductId!=null || comingSoon!=null || revalidationOpen || configId!=null || manageId!=null || quantityId!=null || clearRevision!=null || ordersDialog!=null
+    var removingDelivery by remember(s?.cart?.sessionId, s?.cartRevision) { mutableStateOf(false) }
+    val modal=removingDelivery || removalId!=null || noteProductId!=null || comingSoon!=null || revalidationOpen || configId!=null || manageId!=null || quantityId!=null || clearRevision!=null || ordersDialog!=null
     // Lazy item callbacks can outlive a composition; always target the current persisted owner.
     val currentSnapshot by rememberUpdatedState(s)
     fun configure(p: WorkspaceProduct) {
@@ -159,6 +160,7 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
                 val cart: @Composable (Modifier)->Unit = { modifier ->
                     WorkspaceCartPanel(s,ui.pending,modifier,{id -> quantityId=id;quantity=s.cart.lines.first {it.id==id}.quantity;quantityRevision=s.cartRevision;quantityOwner=s.cart.sessionId;model.dismiss()},
                         {id,delta -> model.step(id,delta,s.cart.sessionId)},{id -> removalId = id},
+                        { removingDelivery = true },
                         {clearRevision=s.cartRevision;clearOwner=s.cart.sessionId},{ordersDialog="details"},{if(s.cart.details.label.isBlank()) ordersDialog="park" else model.park(s.cart.details.label,s.cartRevision,s.cart.sessionId) {}},{
                             revalidationOwner=s.cart.sessionId;revalidationRevision=s.cartRevision
                             revalidationToken=runCatching {CartRevalidator.preview(s.cart,s.products,s.graph,s.balances,OrderReservations.total(s.parked.map {it.cart})).token}.getOrNull()
@@ -183,14 +185,18 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
     }
         MposTopNotice(workspaceNotice)
     }
-    if (s != null) s.cart.lines.firstOrNull { it.id == removalId }?.let { item ->
+    val item = s?.cart?.lines?.firstOrNull { it.id == removalId }
+    val delivery = s?.sourceDelivery?.takeIf { removingDelivery }
+    if (s != null && (item != null || delivery != null)) {
+        val name = item?.name ?: checkNotNull(delivery).lineName
         val cancelRemoval: () -> Unit = {
-            if (removalId == item.id) {
+            if (removalId != null || removingDelivery) {
                 removalId = null
+                removingDelivery = false
                 workspaceFeedback.show("Удаление отменено")
             }
         }
-        val title = "Товар будет удалён"
+        val title = if (item != null) "Товар будет удалён" else "Стоимость доставки будет удалена"
         MposDialog(
             title, cancelRemoval, maxWidth = 420.dp, contentPadding = 24.dp, spacing = 20.dp,
             header = {
@@ -203,7 +209,11 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
             }
         ) {
             val colors = MaterialTheme.colorScheme
-            val quantityLabel = if (item.soldByWeight) "${item.quantity.replace('.', ',')} кг" else "${item.quantity} шт."
+            val quantityLabel = when {
+                item == null -> "1 шт."
+                item.soldByWeight -> "${item.quantity.replace('.', ',')} кг"
+                else -> "${item.quantity} шт."
+            }
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -216,7 +226,7 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        item.name,
+                        name,
                         style = MaterialTheme.typography.titleMedium,
                         textAlign = TextAlign.Center
                     )
@@ -226,7 +236,7 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
                         color = colors.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
-                    if (item.options.isNotEmpty()) {
+                    if (item != null && item.options.isNotEmpty()) {
                         Text(
                             item.options.joinToString(" · ") { it.name },
                             style = MaterialTheme.typography.bodySmall,
@@ -239,10 +249,16 @@ private fun money(value: String)=value.replace('.',',')+" BYN"
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 MposButton("Отмена", cancelRemoval, Modifier.weight(1f), style = ActionStyle.Outline)
                 MposButton("Удалить", {
-                    if (removalId == item.id && !busy) {
+                    if (item != null && removalId == item.id && !busy) {
                         removalId = null
                         model.remove(item.id, s.cart.sessionId) {
                             workspaceFeedback.show("Товар «${item.name}» удалён")
+                        }
+                    } else if (removingDelivery && !busy) {
+                        removingDelivery = false
+                        val details = OrderRules.withoutDeliveryFee(s.cart.details)
+                        model.details(details, s.cartRevision, s.cart.sessionId) {
+                            workspaceFeedback.show("Стоимость доставки удалена")
                         }
                     }
                 }, Modifier.weight(1f), enabled = !busy, style = ActionStyle.Danger)

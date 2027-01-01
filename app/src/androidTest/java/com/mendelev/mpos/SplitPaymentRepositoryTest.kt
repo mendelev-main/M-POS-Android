@@ -8,12 +8,185 @@ import com.mendelev.mpos.domain.sale.*
 import com.mendelev.mpos.domain.shift.*
 import com.mendelev.mpos.domain.workspace.*
 import com.mendelev.mpos.core.operations.InstallationGate
+import com.mendelev.mpos.smartx.*
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import com.mendelev.mpos.feature.sale.SaleViewModel
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.UUID
 
 class SplitPaymentRepositoryTest {
+    private class Terminal : SmartXTerminal {
+        val target = SmartXTarget("192.168.10.8", "123", "serial")
+        val commands = mutableListOf<String>()
+        private val payments = JSONArray()
+        private lateinit var cheque: JSONObject
+        var lostResponse = false
+        var lostFinal = false
+        var rejectCard = false
+        override suspend fun info(ip: String, port: Int) = SmartXInfo(target, true, true)
+        override suspend fun sale(target: SmartXTarget, payload: JSONObject, amount: Long, method: String,
+            given: Long?, observe: ((SmartXExchange) -> Unit)?): SmartXResult {
+            assertEquals("cash", method)
+            assertEquals("110.00", payload.getString("cash"))
+            commands.add("SALE")
+            return SmartXResult.Confirmed(SmartXEvidence("uid", "1234", null))
+        }
+        override suspend fun status(target: SmartXTarget, operation: String, amount: Long, method: String,
+            given: Long?, observe: ((SmartXExchange) -> Unit)?): SmartXResult = error("Unexpected status")
+
+        override suspend fun cheque(target: SmartXTarget, command: String, payload: JSONObject): Pair<Int, JSONObject> {
+            commands.add(command)
+            val response = JSONObject().put("resultCode", 200).put("type", command).put("registerNumberSKO", target.register)
+            when (command) {
+                "ADD_OR_EDIT_CHEQUES" -> {
+                    cheque = payload.getJSONArray("cheques").getJSONObject(0)
+                    assertEquals("Заказ", cheque.getJSONArray("items").getJSONObject(0).getString("name"))
+                    cheque.put("total", "100").put("payments", payments)
+                }
+                "GET_CHEQUES" -> response.put("cheques", JSONArray().put(cheque))
+                "REMOVE_CHEQUES" -> assertEquals(0, payments.length())
+                "CHEQUE_PAYMENT" -> {
+                    assertEquals("Администратор", payload.getString("cashier"))
+                    val uuid = cheque.getJSONObject("info").getString("uuid")
+                    assertEquals(uuid, payload.getString("uuid"))
+                    response.put("uuid", uuid).put("payments", payments)
+                    if (payload.getString("cashless") != "0") {
+                        assertEquals("60.00", payload.getString("cashless"))
+                        assertEquals("INTERNAL", payload.getString("payment_method"))
+                        if (rejectCard) return 400 to JSONObject().put("type", command).put("resultCode", 440)
+                        payments.put(JSONObject().put("type", "Cashless").put("sum", "60"))
+                        if (lostResponse) throw java.io.IOException()
+                        response.put("remain", "40.00")
+                    } else {
+                        assertEquals("50.00", payload.getString("cash"))
+                        payments.put(JSONObject().put("type", "Cash").put("sum", "50"))
+                        if (lostFinal) throw java.io.IOException()
+                        response.put("type", "SALE").put("total", "100").put("change", "10")
+                            .put("uid", "uid").put("numberCheck", "1234")
+                    }
+                }
+                else -> error(command)
+            }
+            return 200 to response
+        }
+    }
+
+    @Test fun splitTerminalRecoversCardAndFiscalizesCashOnce(): Unit = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        try {
+            val saved = seed(db)
+            val terminal = Terminal()
+            val splits = SplitPaymentRepository(db)
+            val service = SmartXSplitPayments(db, terminal)
+            val initial = SplitProgress(0, saved, emptySet(), format = 2)
+            reject { service.pay(initial, 1, terminal.target) }
+            terminal.rejectCard = true
+            reject { service.pay(initial, 2, terminal.target) }
+            assertNull(SmartXCheckout(db).load())
+            assertNull(splits.load())
+            terminal.rejectCard = false
+            terminal.lostResponse = true
+            try {
+                service.pay(initial, 2, terminal.target)
+                fail("Expected connection loss")
+            } catch (_: java.io.IOException) {}
+            reject { service.pay(initial, 2, terminal.target) }
+            reject { splits.confirmPart(saved, 2, saved.draft.parts[1], 0) }
+            val restored = SmartXSplitPayments(db, terminal)
+            restored.check(saved)
+            val paid = splits.load()!!
+            assertEquals(setOf(1), paid.paid)
+            assertTrue(db.sales().history().isEmpty())
+            reject { splits.cancel("cancel", paid) }
+            reject { splits.confirmPart(saved, 1, saved.draft.parts[0], paid.revision) }
+            restored.pay(paid, 1, terminal.target)
+            assertEquals(3, terminal.commands.count { it == "CHEQUE_PAYMENT" })
+            assertEquals(2, terminal.commands.count { it == "ADD_OR_EDIT_CHEQUES" })
+            assertEquals(1, db.sales().history().size)
+            val sale = SaleRepository(db)
+            val receipt = sale.receipt(sale.commit(saved))!!.second
+            assertNotNull(receipt.terminalReceipt)
+            assertEquals(1000L, receipt.payment.parts[0].change)
+            assertEquals(4000L, ShiftRepository(db).snapshot().currentCash)
+            assertEquals("9", db.catalog().balance("p")!!.quantity)
+        } finally { db.close() }
+    }
+
+    @Test fun viewModelSendsMixedPaymentsThroughConfiguredTerminal(): Unit = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        val store = ViewModelStore()
+        try {
+            seed(db)
+            val terminal = Terminal()
+            val model = withContext(Dispatchers.Main) {
+                val factory = object : ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                        SaleViewModel(db, smartXTarget = { terminal.target }, terminal = terminal) as T
+                }
+                ViewModelProvider(store, factory)[SaleViewModel::class.java]
+            }
+            suspend fun ready() = withTimeout(20_000) { model.state.first { !it.loading && !it.pending } }
+            ready()
+            withContext(Dispatchers.Main) {
+                model.reviewPart(2)
+                model.confirmPart()
+                model.confirmPart()
+            }
+            assertEquals(setOf(1), ready().split!!.paid)
+            withContext(Dispatchers.Main) { model.payCashPart(1, "50", useTerminal = true) }
+            assertNotNull(ready().completed!!.second.terminalReceipt)
+            assertEquals(2, terminal.commands.count { it == "CHEQUE_PAYMENT" })
+        } finally {
+            withContext(Dispatchers.Main) { store.clear() }
+            db.close()
+        }
+    }
+
+    @Test fun lostFinalResponseCanBeReconciledWithoutRepeatingPayment(): Unit = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        try {
+            val saved = seed(db)
+            val terminal = Terminal().apply { lostFinal = true }
+            val service = SmartXSplitPayments(db, terminal)
+            val splits = SplitPaymentRepository(db)
+            service.pay(SplitProgress(0, saved, emptySet(), format = 2), 2, terminal.target)
+            try {
+                service.pay(splits.load()!!, 1, terminal.target)
+                fail("Expected connection loss")
+            } catch (_: java.io.IOException) {}
+            val pending = SmartXCheckout(db).load()!!
+            reject { service.confirmUnpaid(saved, pending.operationId) }
+            reject { service.confirmManually(saved, "other-operation") }
+            service.confirmManually(saved, pending.operationId)
+            val sale = SaleRepository(db)
+            assertNull(sale.receipt(sale.commit(saved))!!.second.terminalReceipt)
+            assertEquals(2, terminal.commands.count { it == "CHEQUE_PAYMENT" })
+            assertEquals(1, db.sales().history().size)
+        } finally { db.close() }
+    }
+
+    @Test fun cashOnlySplitSendsOneSaleOnFinalTender(): Unit = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        try {
+            val saved = seed(db, parts = listOf(PaymentInput("cash", 4000, 5000), PaymentInput("cash", 6000, 6000)))
+            val terminal = Terminal()
+            val splits = SplitPaymentRepository(db)
+            splits.confirmPart(saved, 1, saved.draft.parts[0], 0)
+            SmartXSplitPayments(db, terminal).pay(splits.load()!!, 2, terminal.target)
+            assertEquals(listOf("SALE"), terminal.commands)
+            assertEquals(1L, SaleRepository(db).completedCashSales())
+            assertEquals(10000L, ShiftRepository(db).snapshot().currentCash)
+        } finally { db.close() }
+    }
+
     private val context=InstrumentationRegistry.getInstrumentation().targetContext
     private suspend fun reject(block: suspend ()->Unit) {try {block();fail("Expected refusal")} catch(_:CatalogFailure) {}}
     private suspend fun seed(db: CatalogDatabase,price: String="100",parts: List<PaymentInput> = listOf(PaymentInput("cash",4000,5000),PaymentInput("card",6000))): SavedCheckout {

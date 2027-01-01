@@ -32,11 +32,14 @@ import java.math.RoundingMode
 internal fun posMoney(value: BigDecimal)=value.setScale(2,RoundingMode.HALF_UP).toPlainString().replace('.',',')+" BYN"
 
 @Composable internal fun WorkspaceCartPanel(s: WorkspaceSnapshot,pending: Int,modifier: Modifier,onQuantity: (String)->Unit,
-    onStep: (String,Int)->Unit,onRequestRemoval: (String)->Unit,onClear: ()->Unit,onDetails: ()->Unit,onPark: ()->Unit,
+    onStep: (String,Int)->Unit,onRequestRemoval: (String)->Unit,onRequestDeliveryRemoval: () -> Unit,
+    onClear: ()->Unit,onDetails: ()->Unit,onPark: ()->Unit,
     onRevalidate: ()->Unit,onCheckout: ()->Unit,onSoon: (String)->Unit,shiftOpen: Boolean,onTransfer: ()->Unit={},onSplitOrder:()->Unit={},onOptions: (CartAction.SetOptions,String,()->Unit)->Unit={_,_,_->},error: String?=null,discounts: List<com.mendelev.mpos.domain.settings.SettingEntry> = emptyList(),onlineFooter: @Composable ()->Unit={}) {
     var selectedRevision by rememberSaveable {mutableStateOf(0L)}
     var selectedOwner by rememberSaveable {mutableStateOf("")}
     val listState=rememberLazyListState()
+    val delivery = s.sourceDelivery?.takeUnless { it == com.mendelev.mpos.domain.sale.DeliveryCharge.Waived }
+    val previousDelivery = remember(s.cart.sessionId) { mutableStateOf(delivery) }
     var previousQuantities by remember(s.cart.sessionId) {mutableStateOf(s.cart.lines.associate {it.id to it.quantity.toBigDecimal()})}
     var highlightTokens by remember(s.cart.sessionId) {mutableStateOf(emptyMap<String,Long>())}
     LaunchedEffect(s.cartRevision,s.cart.sessionId) {
@@ -45,7 +48,10 @@ internal fun posMoney(value: BigDecimal)=value.setScale(2,RoundingMode.HALF_UP).
         highlightTokens=highlightTokens.filterKeys {it in next}+changed.associateWith {s.cartRevision}
         previousQuantities=next
         val target=s.cart.lines.indexOfLast {it.id in changed}
-        if(target>=0) listState.animateScrollToItem(target)
+        val deliveryChanged = delivery != null && previousDelivery.value != delivery
+        previousDelivery.value = delivery
+        if (deliveryChanged) listState.animateScrollToItem(s.cart.lines.size)
+        else if(target>=0) listState.animateScrollToItem(target)
     }
     var more by remember {mutableStateOf(false)}
     var selected by rememberSaveable {mutableStateOf<String?>(null)}
@@ -87,10 +93,10 @@ internal fun posMoney(value: BigDecimal)=value.setScale(2,RoundingMode.HALF_UP).
                         placementSpec = tween(220, easing = FastOutSlowInEasing))) {
                         CartRowSwipe(pending == 0, { onRequestRemoval(line.id) }, Modifier.padding(vertical = 2.dp).clip(rowShape)) {
                             Column(Modifier.fillMaxWidth().background(rowColor).testTag("workspaceLine:${line.id}").semantics {customActions=listOf(CustomAccessibilityAction("Удалить позицию") {if(pending==0) {onRequestRemoval(line.id);true} else false})}.clickable(enabled=pending==0) {selectedRevision=s.cartRevision;selectedOwner=s.cart.sessionId;selected=line.id}.padding(horizontal=6.dp,vertical=9.dp)) {
-                                Row(horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.Top,modifier=Modifier.padding(bottom=3.dp)) {
-                                    Text(line.name,Modifier.weight(1f).alignByBaseline(),style=MaterialTheme.typography.titleSmall.copy(fontSize=14.sp,lineHeight=18.9.sp))
-                                    Text(runCatching {com.mendelev.mpos.domain.shift.ShiftRules.money(com.mendelev.mpos.domain.loyalty.LoyaltyRules.quote(s.cart,s.sourceDiscounts,s.sourceDelivery).lines.single {it.id==line.id}.net)}.getOrDefault("—"),modifier=Modifier.alignByBaseline(),style=MaterialTheme.typography.titleSmall.copy(fontSize=14.5.sp,fontWeight=FontWeight.ExtraBold))
-                                }
+                                CartLineHeader(line.name, runCatching {
+                                    val quote = com.mendelev.mpos.domain.loyalty.LoyaltyRules.quote(s.cart, s.sourceDiscounts, s.sourceDelivery)
+                                    com.mendelev.mpos.domain.shift.ShiftRules.money(quote.lines.single { it.id == line.id }.net)
+                                }.getOrDefault("—"))
                                 val quantityLabel=if(line.soldByWeight) "${line.quantity.replace('.',',')} кг × ${posMoney(line.unitPrice.toBigDecimal())}/кг" else "${posMoney(line.unitPrice.toBigDecimal())} · ×${line.quantity}"
                                 Text(quantityLabel+s.sourceDiscounts[line.id]?.let {" · "+it.name}.orEmpty(),modifier=Modifier.padding(top=2.dp),style=MaterialTheme.typography.bodySmall.copy(lineHeight=17.4.sp),color=MaterialTheme.colorScheme.onSurfaceVariant)
                                 if(s.cart.loyalty!=null) com.mendelev.mpos.domain.loyalty.LoyaltyRules.allocation(s.cart,s.sourceDiscounts).gifts.filter {it.lineId==line.id}.forEach {gift->Text("Подарок · "+gift.programName,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.primary)}
@@ -101,7 +107,31 @@ internal fun posMoney(value: BigDecimal)=value.setScale(2,RoundingMode.HALF_UP).
                         HorizontalDivider(color=MaterialTheme.colorScheme.outline)
                     }
                 }
-                if(s.cart.lines.isEmpty()) item {
+                if (delivery != null) item(key = "delivery:${s.cart.sessionId}:${delivery.id}") {
+                    Column(Modifier.animateItem(fadeInSpec = null, fadeOutSpec = tween(170),
+                        placementSpec = tween(220, easing = FastOutSlowInEasing))) {
+                        CartRowSwipe(pending == 0, onRequestDeliveryRemoval, Modifier.padding(vertical = 2.dp).clip(RoundedCornerShape(14.dp))) {
+                            val price = com.mendelev.mpos.domain.shift.ShiftRules.money(delivery.fee)
+                            Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
+                                .testTag("workspaceDelivery")
+                                .semantics {
+                                    customActions = listOf(CustomAccessibilityAction("Удалить позицию") {
+                                        if (pending == 0) onRequestDeliveryRemoval()
+                                        pending == 0
+                                    })
+                                }
+                                .clickable(enabled = pending == 0, onClick = onDetails)
+                                .padding(horizontal = 6.dp, vertical = 9.dp)) {
+                                CartLineHeader(delivery.lineName, price)
+                                Text("$price · ×1", Modifier.padding(top = 2.dp),
+                                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 17.4.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                    }
+                }
+                if(s.cart.lines.isEmpty() && delivery == null) item {
                     Box(Modifier.fillParentMaxHeight().fillMaxWidth().padding(horizontal=20.dp,vertical=40.dp),contentAlignment=Alignment.Center) {
                         Text("Заказ пуст.\nНажмите на товар слева, чтобы добавить его.",style=MaterialTheme.typography.bodyMedium.copy(fontSize=14.sp),color=MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign=androidx.compose.ui.text.style.TextAlign.Center)
@@ -110,10 +140,6 @@ internal fun posMoney(value: BigDecimal)=value.setScale(2,RoundingMode.HALF_UP).
             }
             HorizontalDivider(color=MaterialTheme.colorScheme.outline)
             Column(Modifier.padding(horizontal=12.dp,vertical=16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
-                if(s.cart.details.type=="delivery") Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                    Text("Доставка",style=MaterialTheme.typography.bodyMedium.copy(fontSize=14.sp))
-                    Text(s.sourceDelivery?.fee?.let(com.mendelev.mpos.domain.shift.ShiftRules::money) ?: "При оплате",style=MaterialTheme.typography.bodyMedium.copy(fontSize=14.sp),color=MaterialTheme.colorScheme.onSurfaceVariant)
-                }
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                     Text("Итого",Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium.copy(fontSize=14.5.sp,fontWeight=FontWeight.SemiBold),color=MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(runCatching {com.mendelev.mpos.domain.shift.ShiftRules.money(orderSettingsTotal(s.cart,s.sourceDiscounts,s.sourceDelivery))}.getOrDefault("—"),style=MaterialTheme.typography.titleLarge.copy(fontSize=26.sp),modifier=Modifier.testTag("workspaceTotal"))
@@ -133,6 +159,16 @@ internal fun posMoney(value: BigDecimal)=value.setScale(2,RoundingMode.HALF_UP).
     val line=s.cart.lines.find {it.id==selected}
     if(line!=null) CartItemWindow(line,s.sourceDiscounts[line.id],discounts,pending>0,error,{selected=null}) {quantity,comment,id,discount->
         onOptions(CartAction.SetOptions(line.id,quantity,comment,id,discount,selectedRevision),selectedOwner) {selected=null}
+    }
+}
+
+@Composable private fun CartLineHeader(name: String, amount: String) {
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top,
+        modifier = Modifier.padding(bottom = 3.dp)) {
+        Text(name, Modifier.weight(1f).alignByBaseline(),
+            style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, lineHeight = 18.9.sp))
+        Text(amount, Modifier.alignByBaseline(),
+            style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold))
     }
 }
 

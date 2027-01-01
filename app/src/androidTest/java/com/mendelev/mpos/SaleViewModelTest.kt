@@ -11,12 +11,74 @@ import com.mendelev.mpos.domain.workspace.*
 import com.mendelev.mpos.feature.sale.*
 import com.mendelev.mpos.smartx.SmartXIntegration
 import com.mendelev.mpos.smartx.SmartXTarget
+import com.mendelev.mpos.print.PrintDocuments
+import com.mendelev.mpos.print.PrintKind
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
 import org.junit.Test
 
 class SaleViewModelTest {
+    @Test fun removingDeliveryKeepsAddressAndAllowsPaymentWithoutSelectingAnotherTariff(): Unit = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        val store = ViewModelStore()
+        try {
+            val catalog = CatalogRepository(db)
+            catalog.initialize()
+            catalog.saveProduct(ProductInput("p", null, "Пицца", null, "20", "1", "10", null, true, "create"))
+            val work = WorkspaceRepository(db)
+            work.initialize()
+            val shifts = ShiftRepository(db)
+            shifts.initializeCashierFixture()
+            shifts.open("open", 0, null, shifts.snapshot().ownerId)
+            val owner = work.snapshot().cart.sessionId
+            work.cart(CartAction.Add("p", 1, emptySet(), null, "line"), "add", owner)
+            val rate = DeliveryCharge("city", "По городу", 500, 1)
+            val details = OrderDetails(type = "delivery", address = "Почтовая 6", phone = "123",
+                deliveryTariff = rate, deliveryEdited = true)
+            work.cart(CartAction.SetDetails(details, work.snapshot().cartRevision), "delivery", owner)
+            val withFee = work.snapshot()
+            val quote = com.mendelev.mpos.domain.loyalty.LoyaltyRules.quote(withFee.cart, emptyMap(), withFee.sourceDelivery)
+            val bill = PrintDocuments.cart(withFee.cart, quote, PrintKind.BILL, "Кассир", emptyMap())
+            assertEquals(2500L, bill.total)
+            assertEquals(listOf("Пицца", "Доставка · По городу"), bill.items.map { it.name })
+            assertEquals("1", bill.items.last().quantity)
+            assertEquals(500L, bill.items.last().net)
+            val rows = PrintDocuments.page(bill, PrinterConfiguration()).rows
+            assertEquals(1, rows.count { it.right == "5.00 BYN" })
+            assertEquals(1, PrintDocuments.cart(withFee.cart, quote, PrintKind.KITCHEN, "Кассир", emptyMap()).items.size)
+
+            work.cart(CartAction.SetDetails(OrderRules.withoutDeliveryFee(details), withFee.cartRevision), "remove-fee", owner)
+            val after = work.snapshot()
+            assertEquals(withFee.cart.lines, after.cart.lines)
+            assertEquals(details.address, after.cart.details.address)
+            assertEquals(details.phone, after.cart.details.phone)
+            assertEquals("delivery", after.cart.details.type)
+            assertEquals(DeliveryCharge.Waived, after.sourceDelivery)
+            work.park(after.cartRevision, owner, "Курьер", "park")
+            val parked = work.snapshot()
+            work.resume(owner, parked.parked.single().revision, parked.cartRevision, parked.cart.sessionId, "resume")
+            val model = withContext(Dispatchers.Main) {
+                ViewModelProvider(store, object : ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T = SaleViewModel(db) as T
+                })[SaleViewModel::class.java]
+            }
+            suspend fun ready() = withTimeout(20_000) { model.state.first { !it.loading && !it.pending } }
+            ready()
+            assertEquals(2000L, model.estimate()?.total)
+            withContext(Dispatchers.Main) { model.payCash(useTerminal = false) }
+            val paid = checkNotNull(ready().completed)
+            assertEquals(2000L, paid.first.total)
+            assertEquals(listOf("Пицца"), PrintDocuments.receipt(paid, "Кассир").items.map { it.name })
+            assertEquals("9", db.catalog().balance("p")!!.quantity)
+        } finally {
+            withContext(Dispatchers.Main) { store.clear() }
+            db.close()
+        }
+    }
+
     @Test fun cashCanStayLocalWhenTerminalIsEnabledAndNeverFallsBackWhenUnavailable(): Unit=runBlocking {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val db=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build();val store=ViewModelStore()

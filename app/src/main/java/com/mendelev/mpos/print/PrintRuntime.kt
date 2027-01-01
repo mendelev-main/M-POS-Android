@@ -123,7 +123,10 @@ class PrintRuntime private constructor(private val context: Context) {
             val kitchen=PrinterRouting.targets(PrintKind.KITCHEN,printers,true)
             printers.forEach {p->
                 if(p in receipts) repeat(p.copies.toInt()) {print(doc,p,"auto:${doc.key}:${p.id}:receipt:$it")}
-                if(p in kitchen && !kitchens.has(doc.session,p.id)) repeat(p.copies.toInt()) {print(doc.copy(kind=PrintKind.KITCHEN),p,"auto:${doc.key}:${p.id}:kitchen:$it")}
+                if (p in kitchen && !kitchens.has(doc.session, p.id)) {
+                    val order = PrintDocuments.receipt(value, employee, effect, PrintKind.KITCHEN)
+                    repeat(p.copies.toInt()) { print(order, p, "auto:${doc.key}:${p.id}:kitchen:$it") }
+                }
             }
             if(PrinterRouting.opensDrawer(doc)) drawer("sale:${value.first.id}",automatic=true)
         } catch(e:Exception) {mutable.value="Автопечать: ${e.message ?: "не удалось прочитать настройки"}"}}

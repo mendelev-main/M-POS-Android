@@ -128,8 +128,10 @@ internal fun receiptPaymentLabel(snapshot: ReceiptSnapshot): String = when(snaps
                     }
                     if(s.cart.details.comment.isNotBlank()) Text("Комментарий: ${s.cart.details.comment}",fontSize=12.sp,lineHeight=18.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     com.mendelev.mpos.feature.loyalty.ReceiptLoyaltyInfo(r,s)
+                    s.quote.delivery?.takeUnless { it == com.mendelev.mpos.domain.sale.DeliveryCharge.Waived }?.let {
+                        ReceiptMoneyRow("${it.lineName} × 1", it.fee)
+                    }
                     if(s.quote.discount>0) ReceiptMoneyRow("Скидки на товары",-s.quote.discount,accent=true)
-                    s.quote.delivery?.let {ReceiptMoneyRow("Доставка",it.fee)}
                     HorizontalDivider(Modifier.padding(top=10.dp),color=MaterialTheme.colorScheme.outline)
                     Text("Платежи",Modifier.padding(top=10.dp),fontSize=12.sp,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     s.payment.parts.forEachIndexed {i,p->ReceiptMoneyRow("Платёж ${i+1} · ${if(p.method=="cash") "Наличные" else "Карта"}",p.amount)}

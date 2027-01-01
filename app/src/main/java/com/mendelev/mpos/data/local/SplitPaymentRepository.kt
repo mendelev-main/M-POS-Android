@@ -13,7 +13,9 @@ import java.util.UUID
 data class SplitProgress(val revision: Long,val checkout: SavedCheckout,val paid: Set<Int>,
     val partIds: List<Long> = checkout.draft.parts.indices.map {it.toLong()+1},
     val nextPartId: Long = checkout.draft.parts.size.toLong()+1,val format: Int=1,
-    val importedOrigin: String?=null,val importedParts: Map<Long,Int> = emptyMap()) {
+    val importedOrigin: String?=null,val importedParts: Map<Long,Int> = emptyMap(),
+    val terminalJson: String? = null) {
+    internal val terminal: SmartXAttempt? get() = terminalJson?.let { SmartXAttempt.from(JSONObject(it)) }
     fun editable(): EditableSplit=EditableSplit(checkout.draft.parts.fold(0L) {sum,p->Math.addExact(sum,p.amount)},
         nextPartId,checkout.draft.parts.mapIndexed {i,p->SplitPart(partIds[i],p,i in paid)})
     val complete: Boolean get()=paid.size==checkout.draft.parts.size
@@ -39,7 +41,9 @@ class SplitPaymentRepository(private val db: CatalogDatabase,private val afterWr
         }
         SplitEditor.validate(progress.editable())
         if(version==3) WebPaidProvenance.validate(db,progress,knownSource)
-        progress
+        progress.copy(terminalJson = j.optJSONObject(SmartXAttempt.FIELD)?.let {
+            JSONObject().put(SmartXAttempt.FIELD, it).toString()
+        })
     }
     suspend fun revision(): Long=db.withTransaction {db.workspace().document(key)?.revision ?: 0L}
     /** Must be invoked by each durable writer inside its own transaction. */
@@ -66,6 +70,8 @@ class SplitPaymentRepository(private val db: CatalogDatabase,private val afterWr
     }
     /** Deterministic part identity survives taps, process restart and final receipt commit. */
     suspend fun confirm(saved: SavedCheckout,index: Int,expectedRevision: Long): String=InstallationGate.write {db.withTransaction {
+        SmartXCheckout(db).requireNone()
+        if (load()?.terminal != null) conflict()
         val d=CheckoutCodec.decode(CheckoutCodec.encode(saved.draft));val frozen=SavedCheckout(saved.revision,d)
         require(d.parts.size in 2..10 && index in d.parts.indices)
         val command=CatalogRules.fingerprint("split.part.command.v1",d.commandId,index)
@@ -84,7 +90,7 @@ class SplitPaymentRepository(private val db: CatalogDatabase,private val afterWr
         db.catalog().audit(AuditEntity(UUID.randomUUID().toString(),command,d.actorId,"sale.part.confirmed",d.commandId,now));afterWrite?.invoke()
         command
     }}
-    private suspend fun validateContext(d: CheckoutDraft,allowIncomplete: Boolean): Long {
+    internal suspend fun validateContext(d: CheckoutDraft,allowIncomplete: Boolean): Long {
         SmartXRegisterStore(db).requireNone()
         val shift=ShiftRepository(db).snapshot()
         if(shift.active?.id!=d.shiftId || shift.revision!=d.shiftRevision || shift.active?.actorId!=d.actorId) conflict()
@@ -110,6 +116,7 @@ class SplitPaymentRepository(private val db: CatalogDatabase,private val afterWr
         "split.part.v2",CheckoutCodec.encode(d.copy(parts=emptyList())),id,p.method,p.amount,p.given)
     internal fun payload(progress: SplitProgress): String=JSONObject().put("version",if(progress.importedOrigin==null) 2 else 3).put("completed",false)
         .put("checkoutRevision",progress.checkout.revision).put("checkout",JSONObject(CheckoutCodec.encode(progress.checkout.draft)))
+        .put(SmartXAttempt.FIELD, progress.terminal?.json())
         .put("paid",JSONArray(progress.paid.sorted())).put("partIds",JSONArray(progress.partIds)).put("nextPartId",progress.nextPartId).also {j->if(progress.importedOrigin!=null) {
             j.put("importedOrigin",progress.importedOrigin).put("importedParts",JSONArray(progress.importedParts.toSortedMap().map {(id,position)->JSONObject().put("id",id).put("position",position)}))
         }}.toString()
@@ -133,7 +140,17 @@ class SplitPaymentRepository(private val db: CatalogDatabase,private val afterWr
     suspend fun confirmPart(saved: SavedCheckout,id: Long,payment: PaymentInput,expectedRevision: Long): String=InstallationGate.write {
         db.withTransaction {confirmPartInTransaction(saved,id,payment,expectedRevision)}
     }
-    private suspend fun confirmPartInTransaction(saved: SavedCheckout,id: Long,payment: PaymentInput,expectedRevision: Long): String {
+    internal suspend fun confirmTerminal(progress: SplitProgress, attempt: SmartXAttempt, confirmed: SmartXAttempt) =
+        InstallationGate.write { db.withTransaction {
+            val id = requireNotNull(attempt.splitPartId)
+            val payment = progress.editable().parts.single { it.id == id }.payment
+            SmartXCheckout(db).replace(attempt, null)
+            confirmPartInTransaction(progress.checkout, id, payment, progress.revision, confirmed)
+        } }
+
+    private suspend fun confirmPartInTransaction(saved: SavedCheckout,id: Long,payment: PaymentInput,expectedRevision: Long,
+        terminal: SmartXAttempt? = null): String {
+        SmartXCheckout(db).requireNone()
         val d=CheckoutCodec.decode(CheckoutCodec.encode(saved.draft));val frozen=SavedCheckout(saved.revision,d)
         val command=partCommand(d,id);val fp=partFingerprint(d,id,payment)
         db.catalog().result(command)?.let {old->if(old.fingerprint!=fp) conflict();return old.resultId}
@@ -143,7 +160,9 @@ class SplitPaymentRepository(private val db: CatalogDatabase,private val afterWr
         val index=progress.partIds.indexOf(id)
         if(index<0 || d.parts[index]!=payment || index in progress.paid) conflict()
         require(revision<Long.MAX_VALUE)
-        val next=progress.copy(revision=revision+1,paid=progress.paid+index,format=if(progress.importedOrigin==null) 2 else 3)
+        if (progress.terminal != null && terminal == null) conflict()
+        val next=progress.copy(revision=revision+1,paid=progress.paid+index,format=if(progress.importedOrigin==null) 2 else 3,
+            terminalJson = terminal?.let { JSONObject().put(SmartXAttempt.FIELD, it.json()).toString() })
         SplitEditor.validate(next.editable())
         val now=validateContext(d,true)
         if(prior!=null) aliasLegacy(prior)
@@ -155,6 +174,7 @@ class SplitPaymentRepository(private val db: CatalogDatabase,private val afterWr
 
     /** Atomic candidate edit; only this path may replace checkout while confirmed progress exists. */
     suspend fun edit(command: String,saved: SavedCheckout,expectedRevision: Long,action: SplitEdit): String=InstallationGate.write {db.withTransaction {
+        SmartXCheckout(db).requireNone()
         require(command.isNotBlank() && command.length<=100)
         val d=CheckoutCodec.decode(CheckoutCodec.encode(saved.draft));val frozen=SavedCheckout(saved.revision,d)
         val fp=CatalogRules.fingerprint("split.edit.v1",saved.revision,CheckoutCodec.encode(d),expectedRevision,when(action) {
@@ -172,7 +192,7 @@ class SplitPaymentRepository(private val db: CatalogDatabase,private val afterWr
         val nextSaved=SavedCheckout(saved.revision+1,d.copy(parts=edited.parts.map {it.payment}))
         val now=validateContext(nextSaved.draft,true)
         val next=SplitProgress(prior.revision+1,nextSaved,edited.parts.indices.filter {edited.parts[it].paid}.toSet(),
-            edited.parts.map {it.id},edited.nextId,if(prior.importedOrigin==null) 2 else 3,prior.importedOrigin,prior.importedParts)
+            edited.parts.map {it.id},edited.nextId,if(prior.importedOrigin==null) 2 else 3,prior.importedOrigin,prior.importedParts,prior.terminalJson)
         aliasLegacy(prior)
         db.workspace().put(WorkspaceDocument("checkout",nextSaved.revision,CheckoutCodec.encode(nextSaved.draft)));afterWrite?.invoke()
         db.workspace().put(WorkspaceDocument(key,next.revision,payload(next)));afterWrite?.invoke()
@@ -183,6 +203,8 @@ class SplitPaymentRepository(private val db: CatalogDatabase,private val afterWr
 
     /** Cancel manual accounting only. No receipt/stock/cash or terminal refund is created. */
     suspend fun cancel(command: String,expected: SplitProgress): String=InstallationGate.write {db.withTransaction {
+        SmartXCheckout(db).requireNone()
+        if (expected.terminal != null) throw CatalogFailure("split","Завершите оплату на терминале. Подтверждённые платежи нельзя отменить в M‑POS")
         require(command.isNotBlank() && command.length<=100)
         val d=expected.checkout.draft
         val fp=CatalogRules.fingerprint("split.cancel.v1",expected.revision,expected.checkout.revision,payload(expected))

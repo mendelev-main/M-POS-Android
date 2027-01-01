@@ -73,7 +73,9 @@ internal fun orderSettingsTotal(cart: CurrentCart,discounts: Map<String,SaleDisc
                             }
                         }
                     }
-                    if(delivery!=null && rates.none {it.id==delivery.id}) Text("Тариф заказа: ${delivery.name} · ${ShiftRules.money(delivery.fee)}",Modifier.padding(top=8.dp),fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (delivery == DeliveryCharge.Waived) {
+                        Text(delivery.name, Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else if(delivery!=null && rates.none {it.id==delivery.id}) Text("Тариф заказа: ${delivery.name} · ${ShiftRules.money(delivery.fee)}",Modifier.padding(top=8.dp),fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     Column(Modifier.padding(top=26.dp,bottom=14.dp)) {
                         OrderSettingsLabel("Итого заказа")
                         Text((total?.let(ShiftRules::money) ?: "—"),fontSize=24.sp,lineHeight=30.sp,fontWeight=FontWeight.ExtraBold,modifier=Modifier.testTag("orderTotal"))

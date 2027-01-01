@@ -2834,3 +2834,9 @@ Harness preflight, 37 Python-тестов, JVM, Android lint и сборка deb
 Локальные проверки: git diff --check, :app:compileDebugKotlin, :app:compileDebugAndroidTestKotlin — успешно. Адресный WorkspaceRepositoryTest#parkedPinsPersistAndMoveToTopWithoutChangingCartOrStock прошёл на M_POS_API36, Android 16 (1 тест). Визуальная приёмка владельцем pending.
 
 2026-12-29 W04. Проверка git diff --check и два теста WorkspaceRepositoryTest на M_POS_API36 прошли успешно. Проверены сохранение закрепления после повторного открытия базы, переключение заказов, порядок и ручное открепление.
+
+2027-01-01 S01/S02. На M_POS_API36 прошли четыре адресных теста SaleRepositoryTest и SaleViewModelTest. Проверены повторная отправка после отмены и отказа, двойное нажатие, неопределённый ответ, восстановление оплаты и локальный расчёт наличными. Терминал имитировался в тестах.
+
+2027-01-01. На M_POS_API36 прошли пять тестов доставки, повторной оплаты, сохранения параметров заказа и формирования SALE. Проверены повторное открытие заказа без платы за доставку, расчёт наличными, печать счёта и исключение услуги из заказа на кухню. PrintingTest и git diff --check прошли.
+
+2027-01-01 S01/S02. На M_POS_API36 прошли 42 теста SplitPaymentRepositoryTest, SaleRepositoryTest и SaleViewModelTest. Проверены смешанная оплата, сдача, отказ и повтор, двойное нажатие, потеря ответа, ручная сверка, однократное списание остатков и отправка наличного чека. iKassa имитировалась в тестах.

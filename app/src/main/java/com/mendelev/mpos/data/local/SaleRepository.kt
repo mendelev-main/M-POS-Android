@@ -163,10 +163,10 @@ class SaleRepository(private val db: CatalogDatabase,private val clock: Clock=Cl
         val number=Math.addExact(prior.lastOrNull()?.number ?: 0L,1L)
         val id=UUID.randomUUID().toString()
         db.sales().insert(ReceiptEntity(id,d.commandId,cart.sessionId,shift.id,number,now,quote.total,payment.cash,payment.card,payment.deliveryCashOut,
-            ReceiptCodec.encode(cart,d,quote,payment,consumption,metadata,attempt?.takeIf { it.evidence != null }?.let { a -> JSONObject().put("operationId",a.operationId)
+            ReceiptCodec.encode(cart,d,quote,payment,consumption,metadata,(attempt ?: progress?.terminal)?.takeIf { it.evidence != null }?.let { a -> JSONObject().put("operationId",a.chequeId ?: a.operationId)
                 .put("register",a.target.register).put("uid",a.evidence!!.uid)
                 .put("receipt",a.evidence.receipt).put("rrn",a.evidence.rrn) })));wrote()
-        if (payment.parts.singleOrNull()?.method == "cash") {
+        if (payment.parts.all { it.method == "cash" }) {
             val count = Math.addExact(completedCashSales(), 1L)
             db.workspace().put(WorkspaceDocument(CASH_SEQUENCE_KEY, count, "{}"))
             wrote()

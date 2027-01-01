@@ -66,7 +66,7 @@ internal object SmartXProtocol {
     private const val MAX_MINOR = 9_999_999_999_999L
     private const val PRODUCT_CODE_BASE = 1_000_000_000_000L
     private const val DELIVERY_CODE = "1"
-    private val preflightRejections = setOf(400,401,402,403,404,405,407,409,412,413,414,415,416,421,422,423,424,430,431,432,433,434,435,440,494,495)
+    internal val preflightRejections = setOf(400,401,402,403,404,405,407,409,412,413,414,415,416,421,422,423,424,430,431,432,433,434,435,440,494,495)
     private fun money(minor: Long) = BigDecimal.valueOf(minor, 2).toPlainString()
 
     fun sale(operation: String, cart: CurrentCart, quote: SaleQuote, method: String = "card", given: Long? = null): JSONObject {
@@ -201,6 +201,9 @@ internal fun smartXDiagnosticResponse(response: JSONObject): String {
 }
 
 interface SmartXTerminal {
+    suspend fun cheque(target: SmartXTarget, command: String, payload: JSONObject): Pair<Int, JSONObject> =
+        throw CatalogFailure("smartx", "Терминал не поддерживает оплату по частям")
+
     suspend fun info(ip: String, port: Int): SmartXInfo
     suspend fun sale(target: SmartXTarget, payload: JSONObject, amount: Long, method: String, given: Long?,
         observe: ((SmartXExchange) -> Unit)? = null): SmartXResult
@@ -209,6 +212,9 @@ interface SmartXTerminal {
 }
 
 object SmartXHttp : SmartXTerminal {
+    override suspend fun cheque(target: SmartXTarget, command: String, payload: JSONObject) =
+        call(target.ip, target.port, command, payload, if (command == "CHEQUE_PAYMENT") 100L else 8L)
+
     private val client = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).protocols(listOf(Protocol.HTTP_1_1))
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .connectTimeout(4, TimeUnit.SECONDS).readTimeout(100, TimeUnit.SECONDS).build()

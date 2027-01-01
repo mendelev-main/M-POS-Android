@@ -11,6 +11,11 @@ data class ParkedOrder(val id: String, val revision: Long, val cart: CurrentCart
 }
 
 object OrderRules {
+    fun withoutDeliveryFee(details: OrderDetails): OrderDetails {
+        require(details.type == "delivery")
+        return details.copy(deliveryTariff = com.mendelev.mpos.domain.sale.DeliveryCharge.Waived, deliveryEdited = true)
+    }
+
     private fun text(raw: String, maximum: Int, field: String, multiline: Boolean = false): String = raw.trim().also {
         if(it.codePointCount(0,it.length)>maximum || it.any { c -> Character.isISOControl(c) && !(multiline && (c=='\n' || c=='\t')) })
             throw CatalogFailure("orderDetails","$field: до $maximum символов, без недопустимых управляющих символов")

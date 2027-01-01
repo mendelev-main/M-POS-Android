@@ -51,8 +51,9 @@ internal fun TerminalPaymentDialog(
     detail: String?,
     busy: Boolean,
     onCheck: () -> Unit,
+    onRetry: (() -> Unit)?,
     onClose: () -> Unit,
-    onUnpaid: () -> Unit,
+    onUnpaid: (() -> Unit)?,
     onJson: (() -> Unit)? = null,
     onManualCard: (() -> Unit)? = null
 ) {
@@ -74,9 +75,11 @@ internal fun TerminalPaymentDialog(
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             MposButton("Проверить результат", onCheck, Modifier.fillMaxWidth(), enabled = !busy)
         }
+        if (onRetry != null)
+            MposButton("Повторить попытку", onRetry, Modifier.fillMaxWidth(), enabled = !busy)
         if (onManualCard != null)
             MposButton("Оплата вручную", onManualCard, Modifier.fillMaxWidth(), enabled = !busy, style = ActionStyle.Outline)
-        if (status == TerminalPaymentStatus.Unknown)
+        if (status == TerminalPaymentStatus.Unknown && onUnpaid != null)
             MposButton("Оплата не прошла", onUnpaid, Modifier.fillMaxWidth(), enabled = !busy, style = ActionStyle.Outline)
         if (onJson != null)
             MposButton("Посмотреть JSON", onJson, Modifier.fillMaxWidth(), style = ActionStyle.Outline)

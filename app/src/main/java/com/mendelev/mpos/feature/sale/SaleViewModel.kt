@@ -11,6 +11,7 @@ import com.mendelev.mpos.domain.workspace.CartAction
 import com.mendelev.mpos.smartx.SmartXHttp
 import com.mendelev.mpos.smartx.SmartXIntegration
 import com.mendelev.mpos.smartx.SmartXTarget
+import com.mendelev.mpos.smartx.SmartXTerminal
 import com.mendelev.mpos.smartx.SmartXExchange
 import com.mendelev.mpos.core.access.AdminAuthorization
 import com.mendelev.mpos.core.access.Administration
@@ -31,13 +32,20 @@ data class SaleUi(val loading: Boolean=true,val autoCommitting: Boolean=false,va
     val paymentEditing: Pair<ReceiptEntity,ReceiptSnapshot>?=null,val paymentEditError: String?=null,val unresolved: SavedCheckout?=null,val split: SplitProgress?=null,val partPreview: SplitPart?=null,val splitUncertain: Boolean=false,val loyaltyBlocked: Boolean=false,val terminalOperation: String?=null,val terminalAmount: Long?=null,val terminalBusy: Boolean=false,val terminalSaleFailure: String?=null,
     val terminalPaidReceipts: Set<String> = emptySet(),
     val terminalMessage: String? = null, val terminalCancelled: Boolean = false,
-    val savingManual: Boolean = false, val manualFailed: Boolean = false)
+    val savingManual: Boolean = false, val manualFailed: Boolean = false, val retryPartId: Long? = null, val splitDialogClosed: Boolean = false) {
+    val canRetryCard: Boolean
+        get() = !loading && !pending && !fatal && completed == null && !manualFailed &&
+            terminalMessage != null && terminalOperation == null &&
+            (retryPartId != null || draft?.draft?.parts?.singleOrNull()?.method == "card")
+}
 class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: suspend (WorkspaceSnapshot,Map<String,SaleDiscount>)->WorkspaceSnapshot={work,_->
     if(work.cart.loyalty?.selected?.isNotEmpty()==true) throw CatalogFailure("loyalty","Проверка лояльности недоступна");work
 },private val historyPage: suspend (ReceiptHistoryCursor)->ReceiptHistoryPageResult={ReceiptHistoryPaging(db).page(it)},private val smartXTarget: (SmartXIntegration)->SmartXTarget?={null},
-    internal val cashTerminalDefault: suspend () -> Boolean = { false }): ViewModel() {
+    internal val cashTerminalDefault: suspend () -> Boolean = { false },
+    terminal: SmartXTerminal = SmartXHttp): ViewModel() {
     private val repo=SaleRepository(db);private val checkout=CheckoutRepository(db);private val splits=SplitPaymentRepository(db)
-    private val smartX = SmartXPayments(db,SmartXHttp,repo)
+    private val splitTerminal = SmartXSplitPayments(db, terminal)
+    private val smartX = SmartXPayments(db, terminal, repo)
     private val mutable=MutableStateFlow(SaleUi());val state=mutable.asStateFlow()
     internal data class TerminalPreview(val checkout: SavedCheckout, val target: SmartXTarget, val json: String, val permit: AdminAuthorization)
     internal data class TerminalDiagnostic(val generation: Long, val exchange: SmartXExchange)
@@ -168,23 +176,60 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
     }
     fun dismissPart() {if(!state.value.pending) mutable.update {it.copy(partPreview=null)}}
     /** Persist tender, then confirm the same durable part; a failed tender write never confirms. */
-    fun payCashPart(id: Long,raw: String) {
+    fun payCashPart(id: Long,raw: String, useTerminal: Boolean = false) {
         val p=state.value.split ?: return
         val given=try {ShiftRules.cash(raw)} catch(e:Exception) {error(e,"Проверьте внесённую сумму");return}
         val action=SplitEdit.Given(id,given)
         val candidate=try {action.apply(p.editable())} catch(e:Exception) {error(e,"Проверьте внесённую сумму");return}
-        splitOperation {
+        val mixed = p.checkout.draft.parts.any { it.method == "card" }
+        if (p.terminal != null && !useTerminal || mixed && terminalEnabled() && p.paid.isEmpty()) {
+            mutable.update { it.copy(message = "Сначала оплатите картой, затем внесите остаток наличными на терминале") }
+            return
+        }
+        if (useTerminal && candidate.parts.count { !it.paid } > 1) {
+            mutable.update { it.copy(message = "Сначала оплатите остальные части. Наличные отправляются на терминал последними") }
+            return
+        }
+        val save: suspend () -> SplitProgress = {
             if(p.paid.isEmpty()) checkout.saveSplit(p.checkout.revision,p.checkout.draft.copy(parts=candidate.parts.map {it.payment}))
             else splits.edit(UUID.randomUUID().toString(),p.checkout,p.revision,action)
             val saved=checkout.load() ?: throw CatalogFailure("split","Оплата не найдена")
             val current=splits.load()
-            val target=current?.editable()?.parts?.single {it.id==id}
-                ?: candidate.parts.single {it.id==id}
-            splits.confirmPart(saved,id,target.payment,current?.revision ?: splits.revision())
+            current ?: SplitProgress(splits.revision(),saved,emptySet(),format=2)
+        }
+        if (useTerminal) {
+            runTerminal(partId = id, partAmount = candidate.parts.single { it.id == id }.payment.amount) {
+                val target = smartXTarget(SmartXIntegration.CASH) ?: throw CatalogFailure("smartx","Включите оплату наличными на терминале")
+                val progress = save()
+                splitTerminal.pay(progress, id, target, observer(progress.checkout))
+            }
+        } else splitOperation {
+            val progress = save()
+            val payment = progress.editable().parts.single { it.id == id }.payment
+            splits.confirmPart(progress.checkout,id,payment,progress.revision)
         }
     }
+
+    fun integratedCard(): Boolean = state.value.split?.let { it.terminal != null || terminalEnabled() } == true
+
+    private fun payCardPart(p: SplitProgress, id: Long) {
+        val part = p.editable().parts.single { it.id == id }
+        lastExchange.value = null
+        runTerminal(partId = id, partAmount = part.payment.amount) {
+            val target = smartXTarget(SmartXIntegration.CARD) ?: throw CatalogFailure("smartx","Включите оплату картой на терминале")
+            if (p.checkout.draft.parts.any { it.method == "cash" } && smartXTarget(SmartXIntegration.CASH) != target)
+                throw CatalogFailure("smartx","Для смешанного чека включите оплату наличными на этом же терминале")
+            splitTerminal.pay(p, id, target, observer(p.checkout))
+        }
+    }
+
     fun confirmPart() {
         val ui=state.value;val p=ui.split ?: return;val target=ui.partPreview ?: return
+        if (integratedCard()) {
+            dismissPart()
+            payCardPart(p, target.id)
+            return
+        }
         splitOperation {splits.confirmPart(p.checkout,target.id,target.payment,p.revision)}
     }
     fun completeSplit() {
@@ -249,7 +294,7 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
     private fun observer(saved: SavedCheckout): ((SmartXExchange) -> Unit)? {
         val session = Administration.session
         val generation = session.state.value.generation
-        if (saved.draft.parts.singleOrNull()?.method != "card" || !session.current(generation)) return null
+        if (saved.draft.parts.none { it.method == "card" } || !session.current(generation)) return null
         return { exchange ->
             if (session.current(generation)) lastExchange.value = TerminalDiagnostic(generation, exchange)
         }
@@ -303,14 +348,15 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
                 preparedSuccessfully=true
             } catch(e:CancellationException) {throw e}
             catch(e:Exception) {error(e,"Не удалось сохранить подготовленную оплату. Повторите проверку")}
-            finally {mutable.update {it.copy(pending=false)}}
-            if(preparedSuccessfully) {
-                val terminal=target
-                if(terminal!=null) {
+            finally {
+                if (!preparedSuccessfully || target == null) mutable.update { it.copy(pending = false) }
+            }
+            if (preparedSuccessfully) {
+                val terminal = target
+                if (terminal != null) {
                     val saved = checkNotNull(state.value.draft)
-                    runTerminal { smartX.start(saved, terminal, observe = observer(saved)) }
-                }
-                else if(autoCommit) commit()
+                    runTerminal(prepared = true) { smartX.start(saved, terminal, observe = observer(saved)) }
+                } else if (autoCommit) commit()
             }
         }
     }
@@ -330,16 +376,38 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
             finally {mutable.update {it.copy(pending=false)}}
         }
     }
+    fun retryTerminalCard() {
+        val ui = state.value
+        if (!ui.canRetryCard) return
+        if (ui.retryPartId != null) {
+            payCardPart(ui.split ?: return, ui.retryPartId)
+            return
+        }
+        val saved = ui.draft ?: return
+        lastExchange.value = null
+        runTerminal {
+            val target = smartXTarget(SmartXIntegration.CARD)
+                ?: throw CatalogFailure("smartx", "Оплата картой через терминал отключена в сетевых настройках")
+            smartX.start(saved, target, observe = observer(saved))
+        }
+    }
+
     fun checkTerminal() {
         val ui = state.value
         val saved = ui.draft ?: return
-        if (ui.terminalOperation != null) runTerminal { smartX.resume(saved, observer(saved)) }
+        if (ui.terminalOperation != null) runTerminal {
+            if (ui.split != null) splitTerminal.check(saved, observer(saved)) else smartX.resume(saved, observer(saved))
+        }
     }
 
     fun closeTerminal() {
         val ui = state.value
         if (ui.pending) return
         val saved = ui.draft
+        if (ui.split != null) {
+            mutable.update { it.copy(terminalMessage = null, terminalCancelled = false, retryPartId = null, splitDialogClosed = true) }
+            return
+        }
         if (ui.terminalOperation != null && saved != null) {
             runTerminal { smartX.closePayment(saved) }
         } else {
@@ -355,12 +423,25 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
         runTerminal(manual = true) { repo.confirmManualCard(saved, ui.terminalOperation) }
     }
 
-    private fun runTerminal(manual: Boolean = false, block: suspend () -> Unit) {
+    fun reopenSplitPayment() { mutable.update { it.copy(splitDialogClosed = false) } }
+
+    fun reconcileSplit(paid: Boolean) {
         val ui = state.value
-        if (ui.pending) return
-        val amount = ui.terminalAmount ?: ui.quote?.total
+        val saved = ui.split?.checkout ?: return
+        val operation = ui.terminalOperation ?: return
+        runTerminal(manual = paid) {
+            if (paid) splitTerminal.confirmManually(saved, operation)
+            else splitTerminal.confirmUnpaid(saved, operation)
+        }
+    }
+
+    private fun runTerminal(manual: Boolean = false, prepared: Boolean = false, partId: Long? = null,
+        partAmount: Long? = null, block: suspend () -> Unit) {
+        val ui = state.value
+        if (ui.pending && !prepared) return
+        val amount = partAmount ?: ui.terminalAmount ?: ui.quote?.total
         mutable.update { it.copy(pending = true, message = null, terminalBusy = true, savingManual = manual,
-            terminalAmount = amount, terminalMessage = null, terminalCancelled = false) }
+            terminalAmount = amount, terminalMessage = null, terminalCancelled = false, splitDialogClosed = false, retryPartId = null) }
         viewModelScope.launch {
             try {
                 mutable.value = withContext(Dispatchers.IO) {
@@ -390,7 +471,8 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
                 } else {
                     "Проверьте результат оплаты на терминале"
                 }
-                mutable.value = next.copy(terminalAmount = next.terminalAmount ?: amount, terminalMessage = detail, manualFailed = manual,
+                val retry = partId?.takeIf { id -> next.split?.editable()?.parts?.any { it.id == id && it.payment.method == "card" && !it.paid } == true }
+                mutable.value = next.copy(terminalAmount = next.terminalAmount ?: amount, terminalMessage = detail, manualFailed = manual, retryPartId = retry,
                     terminalCancelled = e is CatalogFailure && e.kind == "smartx-cancelled")
             } finally {
                 mutable.update { it.copy(pending = false, terminalBusy = false, savingManual = false) }

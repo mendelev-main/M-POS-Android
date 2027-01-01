@@ -1,6 +1,11 @@
 package com.mendelev.mpos
 
 import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import com.mendelev.mpos.feature.sale.SaleViewModel
+import kotlinx.coroutines.flow.first
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
 import com.mendelev.mpos.data.local.*
@@ -73,6 +78,63 @@ class SaleRepositoryTest {
             assertEquals(200L,amount)
             statusFailure?.let { throw it }
             return statusResponse ?: SmartXResult.Confirmed(evidence)
+        }
+    }
+
+    @Test fun retryCardUsesSameCheckoutAndStopsOnUnknownResult(): Unit = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        val store = ViewModelStore()
+        val terminal = Terminal()
+        try {
+            seed(db, PaymentInput("card", 200))
+            val model = withContext(Dispatchers.Main) {
+                ViewModelProvider(store, object : ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                        SaleViewModel(db, smartXTarget = { terminal.target }, terminal = terminal) as T
+                })[SaleViewModel::class.java]
+            }
+            suspend fun settled() = withTimeout(20_000) { model.state.first { !it.loading && !it.pending } }
+            settled()
+            terminal.saleResponse = { SmartXResult.Rejected(440) }
+            withContext(Dispatchers.Main) { model.prepare() }
+            val cancelled = settled()
+            assertTrue(cancelled.terminalCancelled)
+            assertTrue(cancelled.canRetryCard)
+            val original = JSONObject(terminal.salePayload!!)
+            terminal.saleResponse = { SmartXResult.Rejected(494) }
+            withContext(Dispatchers.Main) {
+                model.retryTerminalCard()
+                model.retryTerminalCard()
+            }
+            val declined = settled()
+            assertTrue(declined.canRetryCard)
+            assertFalse(declined.terminalCancelled)
+            assertEquals(2, terminal.charges)
+            val retry = JSONObject(terminal.salePayload!!)
+            assertNotEquals(original.remove("operationId"), retry.remove("operationId"))
+            assertEquals(original.toString(), retry.toString())
+            assertEquals(cancelled.draft, declined.draft)
+
+            terminal.saleResponse = { SmartXResult.Unknown() }
+            withContext(Dispatchers.Main) { model.retryTerminalCard() }
+            val unknown = settled()
+            assertFalse(unknown.canRetryCard)
+            assertEquals(terminal.operation, unknown.terminalOperation)
+            withContext(Dispatchers.Main) {
+                model.retryTerminalCard()
+                model.checkTerminal()
+            }
+            val paid = settled()
+            assertEquals("3192", paid.completed?.second?.terminalReceipt)
+            assertFalse(paid.canRetryCard)
+            assertEquals(3, terminal.charges)
+            assertEquals(1, terminal.checks)
+            assertEquals(1, db.sales().history().size)
+            assertEquals("9", db.catalog().balance("p")!!.quantity)
+        } finally {
+            withContext(Dispatchers.Main) { store.clear() }
+            db.close()
         }
     }
 

@@ -21,7 +21,14 @@ import kotlinx.coroutines.*
     var document by remember(value.first.id,kind) {mutableStateOf<PrintDocument?>(null)}
     var error by remember {mutableStateOf<String?>(null)}
     LaunchedEffect(value.first.id,kind) {
-        try {document=withContext(Dispatchers.IO) {val db=com.mendelev.mpos.data.local.CatalogDatabase.get(context);val employee=db.shifts().shift(value.first.shiftId)?.actorName ?: "Сотрудник";PrintDocuments.receipt(value,employee,com.mendelev.mpos.data.local.LoyaltyOutbox(db).read(value.first.id)).copy(kind=kind)}}
+        try {
+            document = withContext(Dispatchers.IO) {
+                val db = com.mendelev.mpos.data.local.CatalogDatabase.get(context)
+                val employee = db.shifts().shift(value.first.shiftId)?.actorName ?: "Сотрудник"
+                val effect = com.mendelev.mpos.data.local.LoyaltyOutbox(db).read(value.first.id)
+                PrintDocuments.receipt(value, employee, effect, kind)
+            }
+        }
         catch(e:Exception) {error=e.message ?: "Не удалось открыть чек"}
     }
     document?.let {PrintWindow(it,onClose)}

@@ -12,10 +12,13 @@ internal data class SmartXAttempt(
     val evidence: SmartXEvidence? = null,
     val method: String = "card",
     val saleFailure: String? = null,
-    val hasPaymentEvidence: Boolean = false
+    val hasPaymentEvidence: Boolean = false,
+    val splitPartId: Long? = null,
+    val chequeId: String? = null
 ) {
     fun json(): JSONObject = target.json().put("operationId", operationId).put("amount", amount).put("method", method).put("saleFailure", saleFailure)
         .also { if (hasPaymentEvidence) it.put("hasPaymentEvidence", true) }
+        .put("splitPartId", splitPartId).put("chequeId", chequeId)
         .also { j -> evidence?.let {
             j.put("uid", it.uid).put("receipt", it.receipt).put("rrn", it.rrn)
         } }
@@ -26,7 +29,9 @@ internal data class SmartXAttempt(
             SmartXAttempt(j.getString("operationId"), SmartXTarget.fromJson(j),
                 j.getLong("amount"), if (!j.has("uid")) null else SmartXEvidence(j.getString("uid"), j.getString("receipt"),
                     j.optString("rrn").takeIf { it.isNotBlank() }), j.optString("method","card"),
-                j.optString("saleFailure").takeIf { it.isNotBlank() }, j.optBoolean("hasPaymentEvidence"))
+                j.optString("saleFailure").takeIf { it.isNotBlank() }, j.optBoolean("hasPaymentEvidence"),
+                if (j.has("splitPartId")) j.getLong("splitPartId") else null,
+                j.optString("chequeId").takeIf { it.isNotBlank() })
         }
     }
 }

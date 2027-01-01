@@ -42,18 +42,30 @@ object PrintDocuments {
         if(item.soldByWeight) "${item.quantity} кг" else quantity(item.quantity)
     fun money(minor: Long)=BigDecimal.valueOf(minor,2).toPlainString()+" BYN"
     private fun money(minor: BigInteger)=BigDecimal(minor,2).toPlainString()+" BYN"
-    fun receipt(value: Pair<ReceiptEntity,ReceiptSnapshot>,employee: String,effect: LoyaltyEffect?=null): PrintDocument {
+    fun receipt(value: Pair<ReceiptEntity,ReceiptSnapshot>,employee: String,effect: LoyaltyEffect?=null,
+        kind: PrintKind = PrintKind.RECEIPT): PrintDocument {
         val (record,s)=value
         val categories=s.products.map {JSONObject(it)}.associate {it.getString("id") to it.optString("categoryName")}
-        return cart(s.cart,s.quote,PrintKind.RECEIPT,employee,categories,s.checkout.discounts).let {doc->doc.copy(items=doc.items.mapIndexed {index,item->item.copy(discountName=s.checkout.discounts[s.cart.lines[index].id]?.name ?: item.discountName)})}.copy(key="receipt:${record.id}",at=record.createdAt,number="#${record.number}",payments=s.payment.parts.map {PrintPayment(it.method,it.amount,it.given,it.change)},loyaltyRows=LoyaltyReceiptRows.build(s,effect))
+        return cart(s.cart, s.quote, kind, employee, categories, s.checkout.discounts).copy(
+            key = "receipt:${record.id}", at = record.createdAt, number = "#${record.number}",
+            payments = s.payment.parts.map { PrintPayment(it.method, it.amount, it.given, it.change) },
+            loyaltyRows = LoyaltyReceiptRows.build(s, effect)
+        )
     }
     fun cart(cart: CurrentCart,quote: SaleQuote,kind: PrintKind,employee: String,categories: Map<String,String>,discounts: Map<String,SaleDiscount> = cart.lines.mapNotNull {l->l.discount?.let {l.id to it}}.toMap()): PrintDocument {
         val allocation=com.mendelev.mpos.domain.loyalty.LoyaltyRules.allocation(cart,discounts)
         val loyaltyTotal=allocation.gifts.fold(0L) {sum,g->Math.addExact(sum,g.discount)}
-        return PrintDocument("cart:${cart.sessionId}",kind,cart.createdAt,cart.details.label,"",employee,OrderRules.typeLabel(cart.details.type),cart.lines.map {l->
+        val items = cart.lines.map { l ->
             val amount=quote.lines.single {it.id==l.id}
-            PrintItem(l.name,l.quantity,l.unitPrice,Math.addExact(amount.net,allocation.byLine[l.id] ?: 0L),amount.discount-(allocation.byLine[l.id] ?: 0L),l.discount?.name ?: "Скидка",categories[l.productId].orEmpty(),l.comment,l.options,l.id,l.soldByWeight)
-        },quote.total,quote.gross,quote.discount-loyaltyTotal,quote.delivery?.fee ?: 0,customer=cart.details.customerName,phone=cart.details.phone,session=cart.sessionId,loyaltyDiscounts=allocation.gifts.groupBy {it.programName}.map {(name,gifts)->name to gifts.fold(0L) {sum,g->Math.addExact(sum,g.discount)}})
+            PrintItem(l.name,l.quantity,l.unitPrice,Math.addExact(amount.net,allocation.byLine[l.id] ?: 0L),amount.discount-(allocation.byLine[l.id] ?: 0L),discounts[l.id]?.name ?: "Скидка",categories[l.productId].orEmpty(),l.comment,l.options,l.id,l.soldByWeight)
+        }.toMutableList()
+        val delivery = quote.delivery?.takeUnless { it == DeliveryCharge.Waived || kind == PrintKind.KITCHEN }
+        if (delivery != null) {
+            items.add(PrintItem(delivery.lineName, "1", BigDecimal.valueOf(delivery.fee, 2).toPlainString(), delivery.fee))
+        }
+        return PrintDocument("cart:${cart.sessionId}",kind,cart.createdAt,cart.details.label,"",employee,
+            OrderRules.typeLabel(cart.details.type), items, quote.total, Math.addExact(quote.gross, delivery?.fee ?: 0L),
+            quote.discount-loyaltyTotal,customer=cart.details.customerName,phone=cart.details.phone,session=cart.sessionId,loyaltyDiscounts=allocation.gifts.groupBy {it.programName}.map {(name,gifts)->name to gifts.fold(0L) {sum,g->Math.addExact(sum,g.discount)}})
     }
     fun shift(s: ShiftSummary)=PrintDocument("shift:${s.shift.id}",PrintKind.SHIFT,s.shift.closedAt ?: s.shift.openedAt,employee=s.shift.actorName,shiftRows=listOf(
         "Открыта" to receiptDate(s.shift.openedAt),"Закрыта" to receiptDate(s.shift.closedAt ?: s.shift.openedAt),"Заказов" to s.count.toString(),
