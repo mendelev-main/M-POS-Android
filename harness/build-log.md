@@ -2842,3 +2842,5 @@ Harness preflight, 37 Python-тестов, JVM, Android lint и сборка deb
 2027-01-01 S01/S02. На M_POS_API36 прошли 42 теста SplitPaymentRepositoryTest, SaleRepositoryTest и SaleViewModelTest. Проверены смешанная оплата, сдача, отказ и повтор, двойное нажатие, потеря ответа, ручная сверка, однократное списание остатков и отправка наличного чека. iKassa имитировалась в тестах.
 
 2027-01-01 S01/S02. В GitHub Actions 53147741703 тест removingDeliveryKeepsAddressAndAllowsPaymentWithoutSelectingAnotherTariff прочитал состояние между подготовкой и сохранением чека. Воспроизведено на M_POS_API36. После исправления непрерывного pending прошли 42 теста SaleViewModelTest, SaleRepositoryTest и SplitPaymentRepositoryTest, в том числе проверка первого завершения и двойного нажатия.
+
+2027-01-01. В блоке сотрудников настроек применён cashierEligible, как при выборе кассира. В «Управлении» отображаются все действующие сотрудники. Сборка debug и ManagementEmployeeTest на M_POS_API36 прошли.

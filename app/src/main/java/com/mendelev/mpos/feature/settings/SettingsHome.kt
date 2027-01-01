@@ -122,8 +122,9 @@ internal data class SettingsDirectory(val employees: List<Employee> = emptyList(
                     val cards: List<@Composable ()->Unit> = listOf(
                         {
                             SettingsCard("Сотрудники","Кассиры выбираются при открытии смены. Администратор работает через отдельную сессию в настройках.",onAction={employeeTarget="";employeeOpened=false;employeeModel.refresh()},tag="settingsEmployees",icon="customer") {
-                                if((employeeUi.snapshot?.employees ?: employees).isEmpty()) SettingsEmpty("Сотрудников пока нет.")
-                                (employeeUi.snapshot?.employees ?: employees).forEach {employee->
+                                val cashiers = (employeeUi.snapshot?.employees ?: employees).filter(Employee::cashierEligible)
+                                if (cashiers.isEmpty()) SettingsEmpty("Нет сотрудников с допуском к открытию смены.")
+                                cashiers.forEach { employee ->
                                     SettingsDirectoryRow(employee.name,employee.phone,Modifier.testTag("employee:${employee.id}"),if(admin.active) { {employeeTarget=employee.id;employeeOpened=false;employeeModel.refresh()} } else null)
                                 }
                                 employeeUi.message?.takeIf {employeeTarget==null}?.let {MposNotice(it,true)}
