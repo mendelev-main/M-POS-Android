@@ -349,14 +349,15 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
             } catch(e:CancellationException) {throw e}
             catch(e:Exception) {error(e,"Не удалось сохранить подготовленную оплату. Повторите проверку")}
             finally {
-                if (!preparedSuccessfully || target == null) mutable.update { it.copy(pending = false) }
+                // Automatic payments stay busy until the terminal or local sale finishes.
+                if (!preparedSuccessfully || (target == null && !autoCommit)) mutable.update { it.copy(pending = false) }
             }
             if (preparedSuccessfully) {
                 val terminal = target
                 if (terminal != null) {
                     val saved = checkNotNull(state.value.draft)
                     runTerminal(prepared = true) { smartX.start(saved, terminal, observe = observer(saved)) }
-                } else if (autoCommit) commit()
+                } else if (autoCommit) commit(prepared = true)
             }
         }
     }
@@ -480,9 +481,11 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
         }
     }
 
-    fun commit() {
+    fun commit() = commit(prepared = false)
+
+    private fun commit(prepared: Boolean) {
         val ui=state.value;val saved=ui.preview ?: ui.unresolved ?: return
-        if(ui.pending) return
+        if (ui.pending && !prepared) return
         mutable.update {it.copy(pending=true,message=null)}
         viewModelScope.launch {
             try {

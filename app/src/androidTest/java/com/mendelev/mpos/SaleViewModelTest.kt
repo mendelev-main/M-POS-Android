@@ -15,6 +15,7 @@ import com.mendelev.mpos.print.PrintDocuments
 import com.mendelev.mpos.print.PrintKind
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.dropWhile
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -68,8 +69,19 @@ class SaleViewModelTest {
             suspend fun ready() = withTimeout(20_000) { model.state.first { !it.loading && !it.pending } }
             ready()
             assertEquals(2000L, model.estimate()?.total)
-            withContext(Dispatchers.Main) { model.payCash(useTerminal = false) }
-            val paid = checkNotNull(ready().completed)
+            val result = withTimeout(20_000) {
+                val firstIdle = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                    model.state.dropWhile { !it.pending }.first { !it.pending }
+                }
+                withContext(Dispatchers.Main) {
+                    model.payCash(useTerminal = false)
+                    model.payCash(useTerminal = false)
+                }
+                firstIdle.await()
+            }
+            assertNotNull("Первая готовность после оплаты должна содержать чек: ${result.message}", result.completed)
+            val paid = checkNotNull(result.completed)
+            assertEquals(1, db.sales().history().size)
             assertEquals(2000L, paid.first.total)
             assertEquals(listOf("Пицца"), PrintDocuments.receipt(paid, "Кассир").items.map { it.name })
             assertEquals("9", db.catalog().balance("p")!!.quantity)
