@@ -30,6 +30,7 @@ class SplitPaymentRepositoryTest {
         var lostResponse = false
         var lostFinal = false
         var rejectCard = false
+        private var mixedOperation: String? = null
         override suspend fun info(ip: String, port: Int) = SmartXInfo(target, true, true)
         override suspend fun sale(target: SmartXTarget, payload: JSONObject, amount: Long, method: String,
             given: Long?, observe: ((SmartXExchange) -> Unit)?): SmartXResult {
@@ -45,6 +46,26 @@ class SplitPaymentRepositoryTest {
             commands.add(command)
             val response = JSONObject().put("resultCode", 200).put("type", command).put("registerNumberSKO", target.register)
             when (command) {
+                "SALE", "OPERATION_ID" -> {
+                    if (command == "SALE") {
+                        assertEquals("Администратор", payload.getString("cashier"))
+                        assertEquals("50.00", payload.getString("cash"))
+                        assertEquals("60.00", payload.getString("cashless"))
+                        assertEquals("INTERNAL", payload.getString("payment_method"))
+                        assertEquals("Заказ", payload.getJSONArray("itemList").getJSONObject(0).getString("nameTitle"))
+                        mixedOperation = payload.getString("operationId")
+                        if (rejectCard) return 400 to JSONObject().put("type", command).put("resultCode", 440)
+                        if (lostResponse) throw java.io.IOException()
+                    } else {
+                        assertEquals(mixedOperation, payload.getString("operationId"))
+                        response.put("operationId", mixedOperation).put("operationType", "Sale").put("isSucceed", true)
+                        response.put("header", JSONObject().put("chequeNumber", "1234").put("currency", "BYN"))
+                    }
+                    response.put("total", "100").put("change", "10").put("uid", "uid").put("numberCheck", "1234")
+                    response.put("payments", JSONArray()
+                        .put(JSONObject().put("type", "Cash").put("sum", "50"))
+                        .put(JSONObject().put("type", "Cashless").put("sum", "60")))
+                }
                 "ADD_OR_EDIT_CHEQUES" -> {
                     cheque = payload.getJSONArray("cheques").getJSONObject(0)
                     assertEquals("Заказ", cheque.getJSONArray("items").getJSONObject(0).getString("name"))
@@ -116,6 +137,75 @@ class SplitPaymentRepositoryTest {
             assertEquals(1000L, receipt.payment.parts[0].change)
             assertEquals(4000L, ShiftRepository(db).snapshot().currentCash)
             assertEquals("9", db.catalog().balance("p")!!.quantity)
+        } finally { db.close() }
+    }
+
+    @Test fun cashFirstThenCardSendsOneMixedSaleAndRecoversAfterLostResponse(): Unit = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        val store = ViewModelStore()
+        try {
+            seed(db)
+            val terminal = Terminal().apply { lostResponse = true }
+            val model = withContext(Dispatchers.Main) {
+                val factory = object : ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                        SaleViewModel(db, smartXTarget = { terminal.target }, terminal = terminal) as T
+                }
+                ViewModelProvider(store, factory)[SaleViewModel::class.java]
+            }
+            suspend fun ready() = withTimeout(20_000) { model.state.first { !it.loading && !it.pending } }
+            ready()
+            withContext(Dispatchers.Main) { model.payCashPart(1, "50") }
+            assertEquals(setOf(0), ready().split!!.paid)
+            assertTrue(terminal.commands.isEmpty())
+            withContext(Dispatchers.Main) {
+                model.reviewPart(2)
+                model.confirmPart()
+            }
+            assertNotNull(ready().terminalOperation)
+            assertFalse(model.state.value.canRetryCard)
+            assertTrue(db.sales().history().isEmpty())
+            withContext(Dispatchers.Main) { model.checkTerminal() }
+            val sale = ready().completed!!.second
+            assertEquals(listOf("SALE", "OPERATION_ID"), terminal.commands)
+            assertEquals(4000L, sale.payment.cash)
+            assertEquals(6000L, sale.payment.card)
+            assertEquals(1000L, sale.payment.parts.first().change)
+            assertNotNull(sale.terminalReceipt)
+            assertEquals(1, db.sales().history().size)
+            assertEquals("9", db.catalog().balance("p")!!.quantity)
+        } finally {
+            withContext(Dispatchers.Main) { store.clear() }
+            db.close()
+        }
+    }
+
+    @Test fun mixedSaleRequiresBothAmountsAndCorrectChange(): Unit = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        try {
+            val saved = seed(db)
+            val terminal = Terminal().apply { rejectCard = true }
+            val splits = SplitPaymentRepository(db)
+            splits.confirmPart(saved, 1, saved.draft.parts[0], 0)
+            val service = SmartXSplitPayments(db, terminal)
+            reject { service.pay(splits.load()!!, 2, terminal.target) }
+            assertNull(SmartXCheckout(db).load())
+            assertEquals(setOf(0), splits.load()!!.paid)
+            terminal.rejectCard = false
+            service.pay(splits.load()!!, 2, terminal.target)
+            assertEquals(1, db.sales().history().size)
+            assertEquals(4000L, ShiftRepository(db).snapshot().currentCash)
+            val response = JSONObject().put("type", "SALE").put("resultCode", 200).put("registerNumberSKO", "123")
+                .put("uid", "uid").put("numberCheck", "1234").put("total", "100").put("change", "10")
+                .put("payments", JSONArray().put(JSONObject().put("type", "Cash").put("sum", "50"))
+                    .put(JSONObject().put("type", "Cashless").put("sum", "60")))
+            fun result() = SmartXProtocol.saleResult(200, response, "123", 10000, given = 5000, cardAmount = 6000)
+            assertTrue(result() is SmartXResult.Confirmed)
+            response.put("change", "0")
+            assertTrue(result() is SmartXResult.Unknown)
+            response.put("change", "10").getJSONArray("payments").getJSONObject(1).put("sum", "100")
+            assertTrue(result() is SmartXResult.Unknown)
         } finally { db.close() }
     }
 

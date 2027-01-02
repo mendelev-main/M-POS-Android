@@ -23,7 +23,9 @@ import java.math.BigDecimal
     val progress=ui.split!!;val state=progress.editable()
     val enabled=!ui.pending && !ui.splitUncertain && ui.unresolved==null && ui.terminalOperation==null
     val remaining = state.parts.filterNot { it.paid }
-    val cardFirst = model.integratedCard() && remaining.any { it.payment.method == "card" }
+    val hasCard = model.integratedCard() && remaining.any { it.payment.method == "card" }
+    val cashFirst = hasCard && model.canTakeCashFirst(progress)
+    val cardFirst = hasCard && !cashFirst
     var amountId by remember {mutableStateOf<Long?>(null)}
     var raw by remember {mutableStateOf("")}
     var cashId by remember {mutableStateOf<Long?>(null)}
@@ -44,8 +46,9 @@ import java.math.BigDecimal
                         MposPosControl("+",{model.changeSplit(SplitEdit.Count(state.parts.size+1))},Modifier.size(48.dp).testTag("splitIncrease"),enabled && state.parts.size<10,height=48.dp,retainingAppearance=true)
                     }
                     ui.message?.let {Text(it,color=MaterialTheme.colorScheme.error,fontSize=13.sp)}
-                    if (cardFirst && remaining.any { it.payment.method == "cash" }) {
-                        Text("На терминале сначала оплатите картой, затем одним платежом наличными.",
+                    if (hasCard && remaining.any { it.payment.method == "cash" }) {
+                        Text(if (cashFirst) "Можно принять наличные первыми. При оплате картой терминал получит обе суммы."
+                            else "На терминале сначала оплатите картой, затем одним платежом наличными.",
                             color=MaterialTheme.colorScheme.onSurfaceVariant,fontSize=13.sp)
                     }
                     LazyColumn(Modifier.weight(1f).testTag("splitParts"),verticalArrangement=Arrangement.spacedBy(10.dp)) {
@@ -101,7 +104,9 @@ import java.math.BigDecimal
             }
             Text("Сдача",color=MaterialTheme.colorScheme.onSurfaceVariant)
             Text(money(((tender ?: 0)-part.payment.amount).coerceAtLeast(0)),Modifier.testTag("splitCashChange"),fontSize=24.sp,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.primary)
-            if (required && !available) {
+            if (cashFirst) {
+                Text("Наличные войдут в чек терминала при оплате картой.")
+            } else if (required && !available) {
                 Text("Включите оплату наличными на исходном терминале, чтобы завершить чек")
             } else if (available && last) {
                 MposFlag("Терминал", useTerminal, { useTerminal = it }, enabled = !required && suggested != null && !ui.pending)

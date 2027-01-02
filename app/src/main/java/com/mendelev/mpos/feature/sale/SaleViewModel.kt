@@ -182,7 +182,8 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
         val action=SplitEdit.Given(id,given)
         val candidate=try {action.apply(p.editable())} catch(e:Exception) {error(e,"Проверьте внесённую сумму");return}
         val mixed = p.checkout.draft.parts.any { it.method == "card" }
-        if (p.terminal != null && !useTerminal || mixed && terminalEnabled() && p.paid.isEmpty()) {
+        val cashBlocked = if (p.terminal != null) !useTerminal else mixed && terminalEnabled() && !canTakeCashFirst(p)
+        if (cashBlocked) {
             mutable.update { it.copy(message = "Сначала оплатите картой, затем внесите остаток наличными на терминале") }
             return
         }
@@ -211,6 +212,10 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
     }
 
     fun integratedCard(): Boolean = state.value.split?.let { it.terminal != null || terminalEnabled() } == true
+
+    fun canTakeCashFirst(progress: SplitProgress): Boolean = progress.terminal == null && cashTerminalEnabled() &&
+        progress.checkout.draft.parts.count { it.method == "card" } == 1 &&
+        progress.paid.none { progress.checkout.draft.parts[it].method == "card" }
 
     private fun payCardPart(p: SplitProgress, id: Long) {
         val part = p.editable().parts.single { it.id == id }

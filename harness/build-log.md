@@ -2844,3 +2844,5 @@ Harness preflight, 37 Python-тестов, JVM, Android lint и сборка deb
 2027-01-01 S01/S02. В GitHub Actions 53147741703 тест removingDeliveryKeepsAddressAndAllowsPaymentWithoutSelectingAnotherTariff прочитал состояние между подготовкой и сохранением чека. Воспроизведено на M_POS_API36. После исправления непрерывного pending прошли 42 теста SaleViewModelTest, SaleRepositoryTest и SplitPaymentRepositoryTest, в том числе проверка первого завершения и двойного нажатия.
 
 2027-01-01. В блоке сотрудников настроек применён cashierEligible, как при выборе кассира. В «Управлении» отображаются все действующие сотрудники. Сборка debug и ManagementEmployeeTest на M_POS_API36 прошли.
+
+2027-01-02 S01/S02. На M_POS_API36 прошли 44 теста SaleViewModelTest, SaleRepositoryTest и SplitPaymentRepositoryTest. Проверены наличные перед картой, сдача, отказ и повтор, восстановление по OPERATION_ID без повторного списания, неверные суммы и обратный порядок. Терминал имитировался.

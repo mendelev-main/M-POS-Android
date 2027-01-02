@@ -44,11 +44,16 @@ internal class SmartXSplitPayments(private val db: CatalogDatabase, private val 
             if (part.method == "card" && remaining.count { it.payment.method == "cash" } > 1)
                 fail("Объедините наличные в один последний платёж или выберите карту")
             val cashOnly = progress.checkout.draft.parts.all { it.method == "cash" }
-            if (!cashOnly && progress.paid.isNotEmpty() && progress.terminal == null)
-                fail("Часть уже оплачена вручную. Завершите этот чек вручную")
+            val cashFirst = part.method == "card" && progress.terminal == null && remaining.size == 1 &&
+                progress.paid.isNotEmpty() && progress.paid.all { progress.checkout.draft.parts[it].method == "cash" }
+            if (!cashOnly && !cashFirst && progress.paid.isNotEmpty() && progress.terminal == null) {
+                if (progress.paid.any { progress.checkout.draft.parts[it].method == "card" })
+                    fail("Карта уже оплачена вручную. Завершите этот чек вручную")
+                fail("Для оплаты через терминал оставьте один платёж картой после принятых наличных")
+            }
             if (progress.terminal?.target?.let { it != target } == true) fail("Продолжите оплату на исходном терминале")
             val operation = UUID.randomUUID().toString()
-            val uuid = if (cashOnly) null else progress.terminal?.chequeId ?: operation
+            val uuid = if (cashOnly || cashFirst) null else progress.terminal?.chequeId ?: operation
             val attempt = SmartXAttempt(operation, target, part.amount, method = part.method, splitPartId = id, chequeId = uuid)
             val sale = InstallationGate.write { db.withTransaction {
                 attempts.requireNone()
@@ -58,12 +63,21 @@ internal class SmartXSplitPayments(private val db: CatalogDatabase, private val 
                 val cart = WorkspaceRepository(db).snapshot().cart
                 val quote = LoyaltyRules.quote(cart, draft.discounts, draft.delivery)
                 SmartXProtocol.sale(operation, cart, quote, if (cashOnly) "cash" else "card",
-                    if (cashOnly) draft.parts.sumOf { requireNotNull(it.given) } else null)
-                    .also { if (cashOnly) attempts.replace(null, attempt) }
+                    if (cashOnly) cashTender(progress) else null)
+                    .also { payload ->
+                        if (cashFirst) {
+                            payload.put("cash", money(cashTender(progress))).put("cashless", money(part.amount))
+                        }
+                        if (uuid == null) attempts.replace(null, attempt)
+                    }
             } }
             if (cashOnly) {
                 val result = terminal.sale(target, sale, progress.editable().total, "cash", sale.minor("cash"), observe)
-                return@withLock finishCash(progress, attempt, result)
+                return@withLock finishSale(progress, attempt, result)
+            }
+            if (cashFirst) {
+                val result = mixedSale(progress, attempt, sale, observe)
+                return@withLock finishSale(progress, attempt, result)
             }
             val chequeId = requireNotNull(uuid)
             if (progress.terminal == null) {
@@ -163,14 +177,44 @@ internal class SmartXSplitPayments(private val db: CatalogDatabase, private val 
         return actual.groupingBy { it }.eachCount() == amounts.groupingBy { it }.eachCount()
     }
 
+    private fun cashTender(progress: SplitProgress): Long =
+        progress.checkout.draft.parts.filter { it.method == "cash" }.fold(0L) { total, part ->
+            val given = requireNotNull(part.given)
+            if (given > SmartXProtocol.MAX_MINOR - total) fail("Проверьте сумму наличных для iKassa")
+            total + given
+        }
+
+    private suspend fun mixedSale(progress: SplitProgress, attempt: SmartXAttempt, sale: JSONObject?,
+        observe: ((SmartXExchange) -> Unit)?): SmartXResult {
+        val command = if (sale == null) "OPERATION_ID" else "SALE"
+        val payload = sale ?: JSONObject().put("operationId", attempt.operationId)
+        val target = attempt.target
+        if (sale == null && terminal.info(target.ip, target.port).target != target) uncertain()
+        val trace = SmartXExchange(payload.toString(2), command = command)
+        observe?.invoke(trace)
+        val (http, response) = terminal.cheque(target, command, payload)
+        observe?.invoke(trace.copy(http = http, response = smartXDiagnosticResponse(response)))
+        val total = progress.editable().total
+        val given = cashTender(progress)
+        return if (sale == null) {
+            SmartXProtocol.statusResult(http, response, attempt.operationId, total, given = given, cardAmount = attempt.amount)
+        } else {
+            SmartXProtocol.saleResult(http, response, target.register, total, given = given, cardAmount = attempt.amount)
+        }
+    }
+
+    private suspend fun saleStatus(progress: SplitProgress, attempt: SmartXAttempt, observe: ((SmartXExchange) -> Unit)? = null): SmartXResult {
+        if (attempt.method == "card") return mixedSale(progress, attempt, null, observe)
+        return terminal.status(attempt.target, attempt.operationId, progress.editable().total, "cash",
+            cashTender(progress), observe)
+    }
+
     suspend fun check(saved: SavedCheckout, observe: ((SmartXExchange) -> Unit)? = null) = operations.withLock {
         val (progress, attempt) = db.withTransaction { current(saved) to requireNotNull(attempts.load()) }
         val part = progress.editable().parts.single { it.id == attempt.splitPartId }.payment
         val uuid = attempt.chequeId
         if (uuid == null) {
-            val result = terminal.status(attempt.target, attempt.operationId, progress.editable().total, "cash",
-                saved.draft.parts.sumOf { requireNotNull(it.given) }, observe)
-            return@withLock finishCash(progress, attempt, result)
+            return@withLock finishSale(progress, attempt, saleStatus(progress, attempt, observe))
         }
         val cheque = readCheque(attempt.target, uuid)
         if (cheque.minor("total") != progress.editable().total || !matches(cheque, progress, part) ||
@@ -193,9 +237,8 @@ internal class SmartXSplitPayments(private val db: CatalogDatabase, private val 
         if (attempt.operationId != operation || attempt.splitPartId == null) uncertain()
         val uuid = attempt.chequeId
         if (uuid == null) {
-            val result = terminal.status(attempt.target, operation, progress.editable().total, "cash",
-                saved.draft.parts.sumOf { requireNotNull(it.given) })
-            if (result is SmartXResult.Confirmed) return@withLock finishCash(progress, attempt, result)
+            val result = saleStatus(progress, attempt)
+            if (result is SmartXResult.Confirmed) return@withLock finishSale(progress, attempt, result)
             if (result !is SmartXResult.Rejected) uncertain()
         } else {
             val cheque = readCheque(attempt.target, uuid)
@@ -205,7 +248,7 @@ internal class SmartXSplitPayments(private val db: CatalogDatabase, private val 
         InstallationGate.write { db.withTransaction { attempts.replace(attempt, null) } }
     }
 
-    private suspend fun finishCash(progress: SplitProgress, attempt: SmartXAttempt, result: SmartXResult) {
+    private suspend fun finishSale(progress: SplitProgress, attempt: SmartXAttempt, result: SmartXResult) {
         when (result) {
             is SmartXResult.Confirmed -> confirm(progress, attempt, result.evidence)
             is SmartXResult.Rejected -> reject(attempt, result.code)
@@ -215,7 +258,8 @@ internal class SmartXSplitPayments(private val db: CatalogDatabase, private val 
 
     private suspend fun reject(attempt: SmartXAttempt, code: Int): Nothing {
         InstallationGate.write { db.withTransaction { attempts.replace(attempt, null) } }
-        throw CatalogFailure(if (code == 440) "smartx-cancelled" else "smartx", SmartXProtocol.problem(code, "CHEQUE_PAYMENT"))
+        val command = if (attempt.chequeId == null) "SALE" else "CHEQUE_PAYMENT"
+        throw CatalogFailure(if (code == 440) "smartx-cancelled" else "smartx", SmartXProtocol.problem(code, command))
     }
 
     private suspend fun confirm(progress: SplitProgress, attempt: SmartXAttempt, evidence: SmartXEvidence?) {

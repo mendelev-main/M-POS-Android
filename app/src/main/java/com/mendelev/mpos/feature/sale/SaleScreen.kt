@@ -137,7 +137,7 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui
                     item {
                         Text("Оплата заказа",style=MaterialTheme.typography.headlineSmall)
                         Text(listOf(work.cart.details.label,OrderRules.typeLabel(work.cart.details.type)).filter {it.isNotBlank()}.joinToString(" · "))
-                        Text(if(model.terminalEnabled()) "Оплата картой через терминал. В смешанном чеке сначала оплатите картой, затем наличными." else "Карта учитывается вручную. Банковский терминал не подключён.",style=MaterialTheme.typography.bodySmall)
+                        Text(if(model.terminalEnabled()) "Оплата картой через терминал." else "Карта учитывается вручную. Банковский терминал не подключён.",style=MaterialTheme.typography.bodySmall)
                         if(work.cart.lines.isEmpty()) Text("Заказ пуст. Добавьте товары в рабочей зоне",Modifier.testTag("checkoutEmpty"))
                         if(ui.shift?.active==null) {MposNotice("Откройте смену перед оплатой",true);MposButton("Перейти к смене",onShift,enabled=enabled,style=ActionStyle.Secondary)}
                     }
@@ -344,6 +344,8 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui
         val integrated = model.integratedCard()
         val mixed = ui.split?.checkout?.draft?.parts?.any { it.method == "cash" } == true
         Text(when {
+            integrated && mixed && ui.split!!.pendingCash > 0 ->
+                "Наличные уже приняты. На терминале оплатите картой только остаток."
             integrated && mixed -> "Сначала карта. Остаток наличными также пройдёт через терминал."
             integrated -> "Отправить платёж на терминал"
             else -> "Оплатите картой на терминале"
