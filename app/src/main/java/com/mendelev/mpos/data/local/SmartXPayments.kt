@@ -43,7 +43,7 @@ internal class SmartXPayments(
     }
 
     suspend fun retryCard(saved: SavedCheckout, target: SmartXTarget, operation: String,
-        observe: ((SmartXExchange) -> Unit)? = null): String = operations.withLock {
+        confirmedUnpaid: Boolean = false, observe: ((SmartXExchange) -> Unit)? = null): String = operations.withLock {
         sales.outcome(saved.draft.commandId)?.let { return@withLock it.id }
         val attempt = db.withTransaction {
             check(CheckoutRepository(db).load() == saved)
@@ -53,9 +53,9 @@ internal class SmartXPayments(
             attempt.target != target) throw CatalogFailure("smartx", "Проверьте исходную операцию на том же терминале")
         if (attempt.evidence != null) return@withLock sales.commit(saved, operation)
         val result = request { terminal.status(target, operation, attempt.amount, "card", null, observe) }
-        if (result !is SmartXResult.Rejected) return@withLock resolve(saved, attempt, result)
-        if (attempt.hasPaymentEvidence) throw CatalogFailure("smartx", "Терминал ранее сообщил о платеже. Сверьте чек перед повтором")
-        update(saved, attempt, null)
+        if (result is SmartXResult.Confirmed || result is SmartXResult.Unknown && !confirmedUnpaid)
+            return@withLock resolve(saved, attempt, result)
+        releaseAfterCheck(saved, attempt, result, if (confirmedUnpaid) "smartx.payment.retry_unpaid" else "smartx.payment.retry_rejected")
         startLocked(saved, target, null, null, observe)
     }
 
@@ -94,6 +94,11 @@ internal class SmartXPayments(
             resolve(saved, attempt, result)
             return@withLock
         }
+        releaseAfterCheck(saved, attempt, result, "smartx.payment.closed_unresolved")
+    }
+
+    private suspend fun releaseAfterCheck(saved: SavedCheckout, attempt: SmartXAttempt, result: SmartXResult?, action: String) {
+        check(result !is SmartXResult.Confirmed)
         val checked = if (result is SmartXResult.Unknown) rememberUnknown(saved, attempt, result) else attempt
         if (checked.hasPaymentEvidence)
             throw CatalogFailure("smartx", "Терминал вернул признаки оплаты, но данные чека не удалось сверить. Проверьте платёжный документ на терминале")
@@ -101,7 +106,7 @@ internal class SmartXPayments(
             check(CheckoutRepository(db).load() == saved)
             attempts.replace(checked,null)
             db.catalog().audit(AuditEntity(java.util.UUID.randomUUID().toString(),saved.draft.commandId,
-                saved.draft.actorId,"smartx.payment.closed_unresolved",attempt.operationId,System.currentTimeMillis()))
+                saved.draft.actorId,action,attempt.operationId,System.currentTimeMillis()))
         } }
     }
 

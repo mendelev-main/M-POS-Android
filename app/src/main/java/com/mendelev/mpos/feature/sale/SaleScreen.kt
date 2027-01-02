@@ -254,8 +254,8 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui
             busy = ui.pending,
             onCheck = model::checkTerminal,
             onRetry = when {
-                ui.canRetryCard -> model::retryTerminalCard
-                status == TerminalPaymentStatus.Unknown && ui.pendingCardPartId != null -> ({ confirmUnpaid = true })
+                status == TerminalPaymentStatus.Unknown && (ui.canRetryCard || ui.pendingCardPartId != null) -> ({ confirmUnpaid = true })
+                ui.canRetryCard -> ({ model.retryTerminalCard() })
                 else -> null
             },
             onClose = {
@@ -276,13 +276,17 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui
         )
     }
     if (!history && confirmUnpaid && ui.terminalOperation != null) {
-        val retry = ui.pendingCardPartId != null
+        val retry = ui.canRetryCard || ui.pendingCardPartId != null
         MposDialog(if (retry) "Повторить попытку?" else "Оплата не прошла?", { confirmUnpaid = false }, maxWidth = 420.dp) {
-            Text("Убедитесь, что операция завершена без списания и терминал не ожидает карту.")
-            MposButton(if (retry) "Повторить попытку" else "Подтверждаю отсутствие оплаты", {
+            Text("Убедитесь, что терминал завершил операцию без списания и больше не ожидает карту.")
+            if (retry) Text("M‑POS проверит предыдущий платёж и при отсутствии признаков оплаты отправит новый запрос.")
+            MposButton(if (retry) "Списания не было · повторить" else "Подтверждаю отсутствие оплаты", {
                 confirmUnpaid = false
-                if (ui.split != null) model.reconcileSplit(false, retryCard = retry) else model.closeTerminal()
+                if (ui.split != null) model.reconcileSplit(false, retryCard = retry)
+                else if (retry) model.retryTerminalCard(confirmedUnpaid = true)
+                else model.closeTerminal()
             }, Modifier.fillMaxWidth(), enabled = !ui.pending)
+            MposButton("Отмена", { confirmUnpaid = false }, Modifier.fillMaxWidth(), style = ActionStyle.Outline)
         }
     }
     val card = ui.draft?.draft?.parts?.singleOrNull()?.takeIf { it.method == "card" }

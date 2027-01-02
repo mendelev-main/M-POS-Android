@@ -385,7 +385,7 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
             finally {mutable.update {it.copy(pending=false)}}
         }
     }
-    fun retryTerminalCard() {
+    fun retryTerminalCard(confirmedUnpaid: Boolean = false) {
         val ui = state.value
         if (!ui.canRetryCard) return
         if (ui.retryPartId != null) {
@@ -397,7 +397,7 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
         runTerminal {
             val target = smartXTarget(SmartXIntegration.CARD)
                 ?: throw CatalogFailure("smartx", "Оплата картой через терминал отключена в сетевых настройках")
-            if (ui.terminalOperation != null) smartX.retryCard(saved, target, ui.terminalOperation, observer(saved))
+            if (ui.terminalOperation != null) smartX.retryCard(saved, target, ui.terminalOperation, confirmedUnpaid, observer(saved))
             else smartX.start(saved, target, observe = observer(saved))
         }
     }

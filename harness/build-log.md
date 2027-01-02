@@ -2850,3 +2850,5 @@ Harness preflight, 37 Python-тестов, JVM, Android lint и сборка deb
 2027-01-02 S03. На M_POS_API36 прошли 73 теста RefundRepositoryTest, RefundViewModelTest, RefundUpgradeTest, SmartXRegisterTest, SplitPaymentRepositoryTest, SaleRepositoryTest и SaleViewModelTest. Проверены возвраты наличных и карт, отказ, потеря ответа, несовпадение суммы, повторная запись после сбоя, RRN старого чека, исходный СКО и локальный режим. Терминал имитировался.
 
 2027-01-02 S01/S02. На M_POS_API36 прошли 45 тестов SaleViewModelTest, SaleRepositoryTest и SplitPaymentRepositoryTest. Проверены повтор после отказа, сверка успешного платежа, отсутствие повторной отправки при неизвестном результате и восстановление частей. Терминал имитировался.
+
+2027-01-02 S01/S02. На M_POS_API36 прошли 46 тестов SaleViewModelTest, SaleRepositoryTest и SplitPaymentRepositoryTest. Проверен повтор после подтверждения кассира при ответе 427, двойное нажатие, блокировка при признаках списания и завершение по исходному подтверждению. Терминал имитировался.

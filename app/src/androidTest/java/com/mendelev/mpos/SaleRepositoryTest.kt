@@ -163,6 +163,56 @@ class SaleRepositoryTest {
         } finally { db.close() }
     }
 
+    @Test fun confirmedUnpaidRetriesUnknownStatusButNeverRepeatsEvidenceOfPayment(): Unit = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        val store = ViewModelStore()
+        val terminal = Terminal().apply {
+            saleResponse = { SmartXResult.Unknown(399) }
+            statusResponse = SmartXResult.Unknown(427)
+        }
+        try {
+            seed(db, PaymentInput("card", 200))
+            val model = withContext(Dispatchers.Main) {
+                ViewModelProvider(store, object : ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                        SaleViewModel(db, smartXTarget = { terminal.target }, terminal = terminal) as T
+                })[SaleViewModel::class.java]
+            }
+            suspend fun settled() = withTimeout(20_000) { model.state.first { !it.loading && !it.pending } }
+            settled()
+            withContext(Dispatchers.Main) { model.prepare() }
+            val initial = settled()
+            assertNotNull(initial.terminalOperation)
+            withContext(Dispatchers.Main) {
+                model.retryTerminalCard(confirmedUnpaid = true)
+                model.retryTerminalCard(confirmedUnpaid = true)
+            }
+            val retried = settled()
+            assertNotEquals(initial.terminalOperation, retried.terminalOperation)
+            assertEquals(initial.draft, retried.draft)
+            assertEquals(2, terminal.charges)
+            assertEquals(1, terminal.checks)
+            terminal.statusResponse = SmartXResult.Unknown(hasPaymentEvidence = true)
+            withContext(Dispatchers.Main) { model.retryTerminalCard(confirmedUnpaid = true) }
+            assertEquals(retried.terminalOperation, settled().terminalOperation)
+            assertTrue(SmartXCheckout(db).load()!!.hasPaymentEvidence)
+            terminal.statusResponse = SmartXResult.Unknown(427)
+            withContext(Dispatchers.Main) { model.retryTerminalCard(confirmedUnpaid = true) }
+            assertEquals(retried.terminalOperation, settled().terminalOperation)
+            assertEquals(2, terminal.charges)
+            terminal.statusResponse = SmartXResult.Confirmed(terminal.evidence)
+            withContext(Dispatchers.Main) { model.retryTerminalCard(confirmedUnpaid = true) }
+            assertEquals("3192", settled().completed?.second?.terminalReceipt)
+            assertEquals(2, terminal.charges)
+            assertEquals(1, db.sales().history().size)
+            assertEquals("9", db.catalog().balance("p")!!.quantity)
+        } finally {
+            withContext(Dispatchers.Main) { store.clear() }
+            db.close()
+        }
+    }
+
     @Test fun smartXTimeoutSurvivesReopenAndCannotChargeAgain(): Unit=runBlocking {
         val name = "smartx-${UUID.randomUUID()}.db"
         fun open() = Room.databaseBuilder(context,CatalogDatabase::class.java,name).build()
