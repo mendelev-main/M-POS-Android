@@ -2854,3 +2854,5 @@ Harness preflight, 37 Python-тестов, JVM, Android lint и сборка deb
 2027-01-02 S01/S02. На M_POS_API36 прошли 46 тестов SaleViewModelTest, SaleRepositoryTest и SplitPaymentRepositoryTest. Проверен повтор после подтверждения кассира при ответе 427, двойное нажатие, блокировка при признаках списания и завершение по исходному подтверждению. Терминал имитировался.
 
 2027-01-02 S01/S02. На M_POS_API36 прошли 47 тестов SaleViewModelTest, SaleRepositoryTest и SplitPaymentRepositoryTest. Проверены отмена при ожидании, повтор при ответе 427, сохранение подтверждённой оплаты, редактирование и откладывание заказа после отмены. Терминал имитировался.
+
+2027-01-02. Для уведомления кассового ящика прошли сборка Kotlin, PrintingTest и TransientMessagesTest. Физическое открытие ящика не проверялось.

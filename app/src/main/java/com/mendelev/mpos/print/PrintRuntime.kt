@@ -176,18 +176,32 @@ class PrintRuntime private constructor(private val context: Context) {
         }
     }
     fun drawer(event: String="manual:${UUID.randomUUID()}",automatic: Boolean=false) {
-        scope.launch {try {
-            if(!automatic) {
-                val active=ShiftRepository(CatalogDatabase.get(context)).snapshot().active!=null
-                check(Administration.session.state.value.active || active) {"Откройте смену или войдите в администрирование"}
+        scope.launch {
+            val result = try {
+                if (!automatic) {
+                    val active = ShiftRepository(CatalogDatabase.get(context)).snapshot().active != null
+                    check(Administration.session.state.value.active || active) { "Откройте смену или войдите в администрирование" }
+                }
+                val printer = configurations().singleOrNull { it.enabled && it.printReceipts && it.drawer }
+                if (printer == null) {
+                    if (!automatic) notifyUser("Принтер с кассовым ящиком не настроен")
+                    return@launch
+                }
+                locks.getOrPut(printer.ip) { Mutex() }.withLock {
+                    dispatcher.dispatch("drawer:$event", printer.ip) { EscPosCommands.drawer(printer.drawerCommand) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                PrintResult(false, e.message ?: "Не удалось открыть кассовый ящик")
             }
-            val p=configurations().singleOrNull {it.enabled && it.printReceipts && it.drawer}
-            if(p==null) {if(!automatic) mutable.value="Принтер с кассовым ящиком не настроен";return@launch}
-            locks.getOrPut(p.ip) {Mutex()}.withLock {
-                val result=dispatcher.dispatch("drawer:$event",p.ip) {EscPosCommands.drawer(p.drawerCommand)}
-                if(!result.duplicate) mutable.value=if(result.sent) "Команда ящика отправлена" else result.message
+            if (result.duplicate) return@launch
+            if (automatic) {
+                mutable.value = if (result.sent) "Команда ящика отправлена" else result.message
+            } else {
+                notifyUser(if (result.sent) "Кассовый ящик открыт" else result.message, isError = !result.sent)
             }
-        } catch(e:Exception) {mutable.value=e.message ?: "Ящик недоступен"}}
+        }
     }
     fun check(p: PrinterConfiguration) {
         pending.update {it+1}

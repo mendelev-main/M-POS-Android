@@ -26,7 +26,6 @@ import com.mendelev.mpos.smartx.SmartXSettings
     val terminalCashVersion by model.terminalCashVersion.collectAsStateWithLifecycle()
     val printerContext=androidx.compose.ui.platform.LocalContext.current
     val printer=remember {com.mendelev.mpos.print.PrintRuntime.get(printerContext)}
-    val printStatus by printer.status.collectAsStateWithLifecycle()
     val terminalConfiguration = remember(printerContext) { SmartXSettings(printerContext).read() }
     var printReport by rememberSaveable {mutableStateOf<String?>(null)}
     var showTerminal by rememberSaveable {mutableStateOf(false)}
@@ -38,7 +37,6 @@ import com.mendelev.mpos.smartx.SmartXSettings
     LaunchedEffect(model) {model.loadCashiers()}
     var dialog by rememberSaveable {mutableStateOf<String?>(null)}
     var report by rememberSaveable {mutableStateOf<String?>(null)}
-    var planned by rememberSaveable {mutableStateOf<String?>(null)}
     var revision by rememberSaveable {mutableStateOf(0L)};var previous by rememberSaveable {mutableStateOf<String?>(null)}
     var actor by rememberSaveable {mutableStateOf("")};var token by rememberSaveable {mutableStateOf("")}
     var expected by rememberSaveable {mutableStateOf(0L)}
@@ -52,7 +50,7 @@ import com.mendelev.mpos.smartx.SmartXSettings
         printer.shiftCommitted(id,closed)
         com.mendelev.mpos.telegram.TelegramRuntime.get(printerContext).shiftCommitted(id,closed)
     }
-    val navigationEnabled=!ui.pending && !(showTerminal && terminalConfiguration != null) && dialog==null && report==null && planned==null && ui.cashForm==null && ui.cashUnresolved==null && ui.terminalPending==null
+    val navigationEnabled=!ui.pending && !(showTerminal && terminalConfiguration != null) && dialog==null && report==null && ui.cashForm==null && ui.cashUnresolved==null && ui.terminalPending==null
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         MposAppBar("M-POS · Смена",navigationEnabled=navigationEnabled && !(showOpenJson && openDiagnostic != null)) {
@@ -71,7 +69,7 @@ import com.mendelev.mpos.smartx.SmartXSettings
                 val data=ui.dashboard
                 if(data!=null) ShiftOverview(data,!ui.pending && ui.cashForm==null && ui.cashUnresolved==null && ui.terminalPending==null,
                     !ui.staffLoading && ui.staffMessage==null && ui.cashiers.isNotEmpty(),terminalConfiguration != null,::open,::close,
-                    {model.cashOpen("deposit")},{model.cashOpen("withdrawal")},{printer.clearStatus();printer.drawer();planned="Кассовый ящик"},{report=it},
+                    {model.cashOpen("deposit")},{model.cashOpen("withdrawal")},{printer.drawer()},{report=it},
                     onTerminal={model.dismiss();showTerminal=true},historyLoading=ui.historyLoading,historyMessage=ui.historyMessage,onMore=model::loadMoreHistory)
                 else if(ui.dashboardMessage==null) Text("Загрузка итогов смены…")
                 if(s.active==null) {
@@ -190,10 +188,6 @@ import com.mendelev.mpos.smartx.SmartXSettings
     val reportRow=ui.dashboard?.summaries?.find {it.shift.id==report && !it.shift.isOpen}
     if(reportRow!=null) ShiftReportWindow(reportRow,{report=null},{printReport=reportRow.shift.id})
     ui.dashboard?.summaries?.find {it.shift.id==printReport}?.let {com.mendelev.mpos.print.PrintWindow(com.mendelev.mpos.print.PrintDocuments.shift(it)) {printReport=null}}
-    if(planned!=null) MposWebModal(planned!!,{planned=null}) {
-        Text(printStatus ?: "Отправка команды ящика…")
-        Spacer(Modifier.height(18.dp));MposPosControl("Понятно",{planned=null},Modifier.fillMaxWidth(),kind=PosControl.Cash)
-    }
 }
 
 
