@@ -121,10 +121,7 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui
                 {model.equal(2);model.startSplit()},
                 { method ->
                     if (method == "cash") confirmCash = true
-                    else {
-                        model.edit { it.copy(mode = method) }
-                        model.prepare()
-                    }
+                    else model.payCard()
                 },
                 {options=true},notice={
                     if(admin.active && exchange != null)

@@ -10,7 +10,6 @@ import com.mendelev.mpos.smartx.SmartXTerminal
 import com.mendelev.mpos.smartx.SmartXExchange
 import com.mendelev.mpos.core.access.AdminAuthorization
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -28,11 +27,6 @@ internal class SmartXPayments(
         saved: SavedCheckout, target: SmartXTarget, expectedRequest: String? = null,
         permit: AdminAuthorization? = null, observe: ((SmartXExchange) -> Unit)? = null
     ): String = operations.withLock {
-        startLocked(saved, target, expectedRequest, permit, observe)
-    }
-
-    private suspend fun startLocked(saved: SavedCheckout, target: SmartXTarget, expectedRequest: String?,
-        permit: AdminAuthorization?, observe: ((SmartXExchange) -> Unit)?): String {
         val info = terminal.info(target.ip, target.port)
         if (info.target != target) throw CatalogFailure("smartx", "По этому адресу отвечает другое СКО")
         if (!info.open) throw CatalogFailure("smartx", "Откройте смену в iKassa")
@@ -41,35 +35,15 @@ internal class SmartXPayments(
         else checkNotNull(permit).write { sales.prepareSmartX(saved, target, expectedRequest = expectedRequest) }
         val given = saved.draft.parts.single().given
         val result = request { terminal.sale(target, payload, attempt.amount, attempt.method, given, observe) }
-        sales.outcome(saved.draft.commandId)?.let { return it.id }
+        sales.outcome(saved.draft.commandId)?.let { return@withLock it.id }
         if (attempt.method == "cash" && result is SmartXResult.Unknown) {
             // A fiscal receipt may have been printed even if the SALE response is incomplete.
             val recorded = rememberUnknown(saved, attempt, result)
             val status = request { terminal.status(target, attempt.operationId, attempt.amount, "cash", given, observe) }
-            if (status !is SmartXResult.Unknown || status.hasPaymentEvidence) return resolve(saved, recorded, status)
-            return resolve(saved, recorded, result)
+            if (status !is SmartXResult.Unknown || status.hasPaymentEvidence) return@withLock resolve(saved, recorded, status)
+            return@withLock resolve(saved, recorded, result)
         }
-        return resolve(saved, attempt, result)
-    }
-
-    suspend fun retryCard(saved: SavedCheckout, target: SmartXTarget, operation: String,
-        observe: ((SmartXExchange) -> Unit)? = null): String = operations.withLock {
-        sales.outcome(saved.draft.commandId)?.let { return@withLock it.id }
-        val attempt = db.withTransaction {
-            check(CheckoutRepository(db).load() == saved)
-            checkNotNull(attempts.load())
-        }
-        if (attempt.operationId != operation || attempt.method != "card" || attempt.splitPartId != null ||
-            attempt.target != target) throw CatalogFailure("smartx", "Проверьте исходную операцию на том же терминале")
-        if (attempt.evidence != null) return@withLock sales.commit(saved, operation)
-        val result = request { terminal.status(target, operation, attempt.amount, "card", null, observe) }
-        // A missing cheque can be retried by the cashier. A timeout or an active operation cannot.
-        if (result is SmartXResult.Confirmed || result is SmartXResult.Unknown && result.code != 427)
-            return@withLock resolve(saved, attempt, result)
-        releaseAfterCheck(saved, attempt, result, "smartx.payment.retry_unpaid")
-        // Let iKassa return to its sale screen after the bank app closes.
-        delay(1_000)
-        startLocked(saved, target, null, null, observe)
+        resolve(saved, attempt, result)
     }
 
     suspend fun resume(saved: SavedCheckout, observe: ((SmartXExchange) -> Unit)? = null): String = operations.withLock {
@@ -83,7 +57,8 @@ internal class SmartXPayments(
     }
 
     /** Closing an unresolved payment checks for a receipt before releasing the checkout. */
-    suspend fun closePayment(saved: SavedCheckout) = operations.withLock {
+    suspend fun closePayment(saved: SavedCheckout, retryTarget: SmartXTarget? = null,
+        observe: ((SmartXExchange) -> Unit)? = null) = operations.withLock {
         if (sales.outcome(saved.draft.commandId) != null) return@withLock
         val attempt = db.withTransaction {
             check(CheckoutRepository(db).load() == saved)
@@ -93,10 +68,12 @@ internal class SmartXPayments(
             sales.commit(saved,attempt.operationId)
             return@withLock
         }
+        if (retryTarget != null && (attempt.method != "card" || attempt.splitPartId != null || attempt.target != retryTarget))
+            throw CatalogFailure("smartx", "Проверьте исходную операцию на том же терминале")
         // A short status check can recover an existing payment. An unavailable terminal does not prevent closing an attempt without payment evidence.
         val result = try {
             withTimeoutOrNull(5_000) {
-                terminal.status(attempt.target, attempt.operationId, attempt.amount, attempt.method, saved.draft.parts.single().given)
+                terminal.status(attempt.target, attempt.operationId, attempt.amount, attempt.method, saved.draft.parts.single().given, observe)
             }
         } catch (e: CancellationException) {
             throw e
@@ -107,7 +84,19 @@ internal class SmartXPayments(
             resolve(saved, attempt, result)
             return@withLock
         }
-        releaseAfterCheck(saved, attempt, result, "smartx.payment.closed_unresolved")
+        if (retryTarget != null) {
+            if (result == null) throw CatalogFailure("smartx", "Нет ответа терминала. Проверьте исходную оплату перед повтором")
+            if (result is SmartXResult.Unknown && result.code != 427) {
+                rememberUnknown(saved, attempt, result)
+                val reason = when (result.code) {
+                    410, 499 -> SmartXProtocol.problem(result.code, "SALE")
+                    else -> "Терминал не подтвердил отмену. Проверьте оплату перед повтором."
+                }
+                throw CatalogFailure("smartx", reason)
+            }
+        }
+        val action = if (retryTarget == null) "smartx.payment.closed_unresolved" else "smartx.payment.retry_unpaid"
+        releaseAfterCheck(saved, attempt, result, action)
     }
 
     private suspend fun releaseAfterCheck(saved: SavedCheckout, attempt: SmartXAttempt, result: SmartXResult?, action: String) {

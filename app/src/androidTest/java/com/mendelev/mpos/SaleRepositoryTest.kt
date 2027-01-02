@@ -97,7 +97,7 @@ class SaleRepositoryTest {
             suspend fun settled() = withTimeout(20_000) { model.state.first { !it.loading && !it.pending } }
             settled()
             terminal.saleResponse = { SmartXResult.Rejected(440) }
-            withContext(Dispatchers.Main) { model.prepare() }
+            withContext(Dispatchers.Main) { model.payCard() }
             val cancelled = settled()
             assertTrue(cancelled.terminalCancelled)
             assertTrue(cancelled.canRetryCard)
@@ -114,14 +114,21 @@ class SaleRepositoryTest {
             val retry = JSONObject(terminal.salePayload!!)
             assertNotEquals(original.remove("operationId"), retry.remove("operationId"))
             assertEquals(original.toString(), retry.toString())
-            assertEquals(cancelled.draft!!.draft, declined.draft!!.draft)
-            assertTrue(declined.draft!!.revision > cancelled.draft!!.revision)
+            assertNotEquals(cancelled.draft!!.draft.commandId, declined.draft!!.draft.commandId)
+            assertEquals(cancelled.draft!!.draft.copy(commandId = declined.draft!!.draft.commandId), declined.draft!!.draft)
+            assertEquals(cancelled.draft!!.revision + 2, declined.draft!!.revision)
 
             terminal.saleResponse = { SmartXResult.Unknown() }
             withContext(Dispatchers.Main) { model.retryTerminalCard() }
             val unknown = settled()
             assertTrue(unknown.canRetryCard)
             assertEquals(terminal.operation, unknown.terminalOperation)
+            terminal.statusResponse = SmartXResult.Unknown(499)
+            withContext(Dispatchers.Main) { model.retryTerminalCard() }
+            val busy = settled()
+            assertEquals(unknown.terminalOperation, busy.terminalOperation)
+            assertTrue(busy.terminalMessage.orEmpty().contains("уже выполняется"))
+            assertEquals(3, terminal.charges)
             terminal.statusResponse = SmartXResult.Unknown()
             withContext(Dispatchers.Main) { model.retryTerminalCard() }
             assertEquals(unknown.terminalOperation, settled().terminalOperation)
@@ -135,7 +142,7 @@ class SaleRepositoryTest {
             assertEquals("3192", paid.completed?.second?.terminalReceipt)
             assertFalse(paid.canRetryCard)
             assertEquals(3, terminal.charges)
-            assertEquals(2, terminal.checks)
+            assertEquals(3, terminal.checks)
             assertEquals(1, db.sales().history().size)
             assertEquals("9", db.catalog().balance("p")!!.quantity)
         } finally {
@@ -157,9 +164,14 @@ class SaleRepositoryTest {
                 .put("header", JSONObject().put("currency", "BYN").put("chequeNumber", 0))
             terminal.statusResponse = SmartXProtocol.statusResult(200, cancelled, first, 200)
             terminal.saleResponse = { SmartXResult.Confirmed(terminal.evidence) }
-            val receipt = payments.retryCard(saved, terminal.target, first)
+            payments.closePayment(saved, terminal.target)
+            assertNull(SmartXCheckout(db).load())
+            val checkout = CheckoutRepository(db)
+            checkout.discard(saved.revision)
+            val fresh = checkout.save(checkout.revision(), saved.draft.copy(commandId = UUID.randomUUID().toString()))
+            val receipt = payments.start(fresh, terminal.target)
             assertNotEquals(first, terminal.operation)
-            assertEquals(receipt, payments.retryCard(saved, terminal.target, first))
+            assertEquals(receipt, payments.resume(fresh))
             assertEquals(2, terminal.charges)
             assertEquals(1, terminal.checks)
             assertEquals(1, db.sales().history().size)
@@ -274,7 +286,8 @@ class SaleRepositoryTest {
             }
             val retried = settled()
             assertNotEquals(initial.terminalOperation, retried.terminalOperation)
-            assertEquals(initial.draft, retried.draft)
+            assertNotEquals(initial.draft!!.draft.commandId, retried.draft!!.draft.commandId)
+            assertEquals(initial.draft!!.revision + 2, retried.draft!!.revision)
             assertEquals(2, terminal.charges)
             assertEquals(1, terminal.checks)
             terminal.statusResponse = SmartXResult.Unknown(hasPaymentEvidence = true)

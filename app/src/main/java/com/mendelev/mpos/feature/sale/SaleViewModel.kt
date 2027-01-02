@@ -317,13 +317,19 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
         }
     }
 
+    fun payCard() = payCard(state.value)
+
+    private fun payCard(ui: SaleUi, retry: SavedCheckout? = null) {
+        prepare(autoCommit = false, inspection = null, retry = retry, ui = ui.copy(form = ui.form.copy(mode = "card")))
+    }
+
     fun prepare()=prepare(false)
     fun prepare(autoCommit: Boolean) = prepare(autoCommit, null)
     private fun prepare(autoCommit: Boolean, inspection: AdminAuthorization?, cashTerminal: Boolean? = null,
-        retry: SavedCheckout? = null) {
-        val ui=state.value;if(ui.loading || ui.pending || ui.fatal || ui.unresolved!=null || ui.completed!=null || ui.split!=null || ui.terminalOperation!=null) return
-        lastExchange.value = null
-        mutable.update {it.copy(pending=true,message=null,terminalMessage=null,terminalCancelled=false)}
+        retry: SavedCheckout? = null, ui: SaleUi = state.value) {
+        if(ui.loading || ui.pending || ui.fatal || ui.unresolved!=null || ui.completed!=null || ui.split!=null || ui.terminalOperation!=null) return
+        if (retry == null) lastExchange.value = null
+        mutable.value = ui.copy(pending = true, message = null, terminalMessage = null, terminalCancelled = false)
         viewModelScope.launch {
             var preparedSuccessfully=false
             var target: SmartXTarget?=null
@@ -354,7 +360,7 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
                     val command=old?.takeIf {it.sessionId==w.cart.sessionId && it.cartRevision==w.cartRevision && it.shiftId==active.id && it.shiftRevision==s.revision}?.commandId ?: UUID.randomUUID().toString()
                     val d=CheckoutDraft(command,w.cart.sessionId,w.cartRevision,active.id,s.revision,active.actorId,
                         f.discounts.filterKeys {id->w.cart.lines.any {it.id==id}}.filterValues {it.type!="none"}.mapValues {SaleDiscount(it.value.type,it.value.value,it.value.name)},q.delivery,parts)
-                    if (retry != null && (retry.draft != d || checkout.load() != retry))
+                    if (retry != null && retry.draft.copy(commandId = command) != d)
                         throw CatalogFailure("smartx", "Заказ изменился. Откройте оплату заново")
                     val saved = checkout.save(ui.draftRevision, d)
                     Triple(saved,q,p)
@@ -379,10 +385,7 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
                 val terminal = target
                 if (terminal != null) {
                     val saved = checkNotNull(state.value.draft)
-                    runTerminal(prepared = true) {
-                        if (retry != null) delay(1_000)
-                        smartX.start(saved, terminal, observe = observer())
-                    }
+                    runTerminal(prepared = true) { smartX.start(saved, terminal, observe = observer()) }
                 } else if (autoCommit) commit(prepared = true)
             }
         }
@@ -411,14 +414,10 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
             return
         }
         val saved = ui.draft ?: return
-        if (ui.terminalOperation == null) {
-            prepare(autoCommit = false, inspection = null, retry = saved)
-            return
-        }
-        runTerminal {
-            val target = smartXTarget(SmartXIntegration.CARD)
-                ?: throw CatalogFailure("smartx", "Оплата картой через терминал отключена в сетевых настройках")
-            smartX.retryCard(saved, target, ui.terminalOperation, observer())
+        closeCardPayment(retry = true) { reopened ->
+            // Rebuild the payment from the reopened order, retaining the cashier's discounts and delivery.
+            val work = checkNotNull(reopened.work)
+            payCard(reopened.copy(form = form(saved.draft, work)), saved)
         }
     }
 
@@ -430,18 +429,26 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
         }
     }
 
-    fun cancelCardPayment(onBack: () -> Unit) {
+    fun cancelCardPayment(onBack: () -> Unit) = closeCardPayment(retry = false) { reopened ->
+        mutable.value = reopened
+        onBack()
+    }
+
+    private fun closeCardPayment(retry: Boolean, onReleased: (SaleUi) -> Unit) {
         val ui = state.value
         if (cancellingCard || ui.savingManual || ui.completed != null || ui.pending && !ui.terminalBusy) return
         val activeJob = terminalJob?.takeIf { it.isActive }
         cancellingCard = true
-        runTerminal(prepared = true, onReleased = onBack) {
+        runTerminal(prepared = true, onReleased = onReleased) {
             activeJob?.cancelAndJoin()
             val saved = checkout.load() ?: return@runTerminal
             if (saved != ui.draft) throw CatalogFailure("smartx", "Заказ изменился. Откройте оплату заново")
             val attempt = SmartXCheckout(db).load()
+            val target = if (retry) smartXTarget(SmartXIntegration.CARD)
+                ?: throw CatalogFailure("smartx", "Оплата картой через терминал отключена в сетевых настройках")
+            else null
             if (attempt != null) {
-                if (attempt.splitPartId == null) smartX.closePayment(saved)
+                if (attempt.splitPartId == null) smartX.closePayment(saved, target, observer())
                 else splitTerminal.confirmUnpaid(saved, attempt.operationId)
             }
             if (checkout.load() == saved && splits.load() == null) checkout.discard(saved.revision)
@@ -487,7 +494,7 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
     }
 
     private fun runTerminal(manual: Boolean = false, prepared: Boolean = false, partId: Long? = null,
-        partAmount: Long? = null, onReleased: (() -> Unit)? = null, block: suspend () -> Unit) {
+        partAmount: Long? = null, onReleased: ((SaleUi) -> Unit)? = null, block: suspend () -> Unit) {
         val ui = state.value
         if (ui.pending && !prepared) return
         val amount = partAmount ?: ui.terminalAmount ?: ui.quote?.total
@@ -496,6 +503,7 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
         mutable.update { it.copy(pending = true, message = null, terminalBusy = true, savingManual = manual, terminalCardBusy = card,
             terminalAmount = amount, terminalMessage = null, terminalCancelled = false, splitDialogClosed = false, retryPartId = null) }
         terminalJob = viewModelScope.launch {
+            var released: SaleUi? = null
             try {
                 val diagnostic = observer()
                 val trace = SmartXOpenTrace(active = { diagnostic != null }) { entry, _ ->
@@ -505,8 +513,9 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
                     block()
                     readState(false)
                 }
-                mutable.value = next
-                if (onReleased != null && next.completed == null && next.terminalOperation == null && next.split == null) onReleased()
+                if (onReleased != null && next.completed == null && next.terminalOperation == null && next.split == null) {
+                    released = next
+                } else mutable.value = next
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -536,8 +545,10 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
                     terminalCancelled = e is CatalogFailure && e.kind == "smartx-cancelled")
             } finally {
                 if (onReleased != null) cancellingCard = false
-                if (!cancellingCard) mutable.update { it.copy(pending = false, terminalBusy = false, savingManual = false, terminalCardBusy = false) }
+                if (!cancellingCard && released == null) mutable.update { it.copy(pending = false, terminalBusy = false, savingManual = false, terminalCardBusy = false) }
             }
+            // Hand the reopened order directly to the next action without publishing an idle state on retry.
+            released?.let { onReleased?.invoke(it) }
         }
     }
 
