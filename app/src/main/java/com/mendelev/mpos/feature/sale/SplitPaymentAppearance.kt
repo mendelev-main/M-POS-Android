@@ -76,7 +76,7 @@ import java.math.BigDecimal
                     HorizontalDivider()
                     Row {Text("Оплачено",Modifier.weight(1f));Text(money(progress.paidAmount),fontWeight=FontWeight.Bold)}
                     Row {Text("Осталось",Modifier.weight(1f));Text(money(state.total-progress.paidAmount),Modifier.testTag("splitRemaining"),fontWeight=FontWeight.Bold)}
-                    if(ui.terminalOperation!=null) MposButton("Проверить результат",model::reopenSplitPayment,busy=ui.pending)
+                    if(ui.terminalOperation!=null) MposButton(if (ui.pendingCardPartId != null) "Оплата картой" else "Проверить результат",model::reopenSplitPayment,busy=ui.pending)
                     else if(ui.splitUncertain) MposButton("Прочитать сохранённую оплату",model::refresh,busy=ui.pending)
                     else if(ui.unresolved!=null) MposButton("Проверить результат оплаты",model::commit,busy=ui.pending)
                     else if(progress.complete) MposButton("Завершить оплату",model::completeSplit,Modifier.fillMaxWidth().testTag("splitFinish"),busy=ui.pending)

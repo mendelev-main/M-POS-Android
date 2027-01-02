@@ -43,7 +43,7 @@ internal class SmartXPayments(
     }
 
     suspend fun retryCard(saved: SavedCheckout, target: SmartXTarget, operation: String,
-        confirmedUnpaid: Boolean = false, observe: ((SmartXExchange) -> Unit)? = null): String = operations.withLock {
+        observe: ((SmartXExchange) -> Unit)? = null): String = operations.withLock {
         sales.outcome(saved.draft.commandId)?.let { return@withLock it.id }
         val attempt = db.withTransaction {
             check(CheckoutRepository(db).load() == saved)
@@ -53,9 +53,10 @@ internal class SmartXPayments(
             attempt.target != target) throw CatalogFailure("smartx", "Проверьте исходную операцию на том же терминале")
         if (attempt.evidence != null) return@withLock sales.commit(saved, operation)
         val result = request { terminal.status(target, operation, attempt.amount, "card", null, observe) }
-        if (result is SmartXResult.Confirmed || result is SmartXResult.Unknown && !confirmedUnpaid)
+        // A missing cheque can be retried by the cashier. A timeout or an active operation cannot.
+        if (result is SmartXResult.Confirmed || result is SmartXResult.Unknown && result.code != 427)
             return@withLock resolve(saved, attempt, result)
-        releaseAfterCheck(saved, attempt, result, if (confirmedUnpaid) "smartx.payment.retry_unpaid" else "smartx.payment.retry_rejected")
+        releaseAfterCheck(saved, attempt, result, "smartx.payment.retry_unpaid")
         startLocked(saved, target, null, null, observe)
     }
 

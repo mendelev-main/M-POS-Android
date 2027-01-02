@@ -236,6 +236,8 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui
     var confirmManualCard by remember(ui.terminalOperation) { mutableStateOf(false) }
     var confirmUnpaid by remember(ui.terminalOperation) { mutableStateOf(false) }
     val lastSplitPayment = ui.terminalOperation != null && ui.split?.editable()?.parts?.count { !it.paid } == 1
+    val cardTerminal = ui.draft?.draft?.parts?.singleOrNull()?.method == "card" ||
+        ui.pendingCardPartId != null || ui.retryPartId != null || ui.terminalCardBusy
     if (!history && !ui.splitDialogClosed && (ui.terminalBusy || ui.terminalOperation != null || ui.terminalMessage != null || terminalReceipt != null)) {
         val status = when {
             ui.terminalBusy -> TerminalPaymentStatus.Waiting
@@ -252,21 +254,20 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui
                 else if (ui.terminalBusy && ui.terminalOperation != null) "Проверяем результат оплаты"
                 else ui.terminalMessage ?: ui.message ?: ui.terminalSaleFailure,
             busy = ui.pending,
-            onCheck = model::checkTerminal,
+            onCheck = if (cardTerminal) null else model::checkTerminal,
             onRetry = when {
-                status == TerminalPaymentStatus.Unknown && (ui.canRetryCard || ui.pendingCardPartId != null) -> ({ confirmUnpaid = true })
-                ui.canRetryCard -> ({ model.retryTerminalCard() })
+                ui.canRetryCard -> model::retryTerminalCard
+                status == TerminalPaymentStatus.Unknown && ui.pendingCardPartId != null -> ({ model.reconcileSplit(false, retryCard = true) })
                 else -> null
             },
             onClose = {
-                if (ui.split != null) model.closeTerminal() else {
-                    if (terminalReceipt != null) model.finish {}
-                    onBack()
-                }
+                if (terminalReceipt != null) model.finish(onBack)
+                else if (cardTerminal) model.cancelCardPayment(onBack)
+                else if (ui.split != null) model.closeTerminal()
+                else onBack()
             },
             onJson = if (exchange != null) ({ showJson = true }) else null,
-            onUnpaid = if (ui.pendingCardPartId == null && ui.draft?.draft?.parts?.singleOrNull()?.method != "card")
-                ({ confirmUnpaid = true }) else null,
+            onUnpaid = if (cardTerminal) null else ({ confirmUnpaid = true }),
             onManualCard = if (lastSplitPayment && status == TerminalPaymentStatus.Unknown) {
                 { confirmManualCard = true }
             } else if (status in setOf(TerminalPaymentStatus.Unknown, TerminalPaymentStatus.SaveFailed, TerminalPaymentStatus.Rejected,
@@ -276,15 +277,11 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui
         )
     }
     if (!history && confirmUnpaid && ui.terminalOperation != null) {
-        val retry = ui.canRetryCard || ui.pendingCardPartId != null
-        MposDialog(if (retry) "Повторить попытку?" else "Оплата не прошла?", { confirmUnpaid = false }, maxWidth = 420.dp) {
+        MposDialog("Оплата не прошла?", { confirmUnpaid = false }, maxWidth = 420.dp) {
             Text("Убедитесь, что терминал завершил операцию без списания и больше не ожидает карту.")
-            if (retry) Text("M‑POS проверит предыдущий платёж и при отсутствии признаков оплаты отправит новый запрос.")
-            MposButton(if (retry) "Списания не было · повторить" else "Подтверждаю отсутствие оплаты", {
+            MposButton("Подтверждаю отсутствие оплаты", {
                 confirmUnpaid = false
-                if (ui.split != null) model.reconcileSplit(false, retryCard = retry)
-                else if (retry) model.retryTerminalCard(confirmedUnpaid = true)
-                else model.closeTerminal()
+                if (ui.split != null) model.reconcileSplit(false) else model.closeTerminal()
             }, Modifier.fillMaxWidth(), enabled = !ui.pending)
             MposButton("Отмена", { confirmUnpaid = false }, Modifier.fillMaxWidth(), style = ActionStyle.Outline)
         }

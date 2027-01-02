@@ -163,7 +163,7 @@ class SaleRepositoryTest {
         } finally { db.close() }
     }
 
-    @Test fun confirmedUnpaidRetriesUnknownStatusButNeverRepeatsEvidenceOfPayment(): Unit = runBlocking {
+    @Test fun retryMissingChequeButNeverRepeatEvidenceOfPayment(): Unit = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
         val store = ViewModelStore()
         val terminal = Terminal().apply {
@@ -185,8 +185,8 @@ class SaleRepositoryTest {
             val initial = settled()
             assertNotNull(initial.terminalOperation)
             withContext(Dispatchers.Main) {
-                model.retryTerminalCard(confirmedUnpaid = true)
-                model.retryTerminalCard(confirmedUnpaid = true)
+                model.retryTerminalCard()
+                model.retryTerminalCard()
             }
             val retried = settled()
             assertNotEquals(initial.terminalOperation, retried.terminalOperation)
@@ -194,15 +194,15 @@ class SaleRepositoryTest {
             assertEquals(2, terminal.charges)
             assertEquals(1, terminal.checks)
             terminal.statusResponse = SmartXResult.Unknown(hasPaymentEvidence = true)
-            withContext(Dispatchers.Main) { model.retryTerminalCard(confirmedUnpaid = true) }
+            withContext(Dispatchers.Main) { model.retryTerminalCard() }
             assertEquals(retried.terminalOperation, settled().terminalOperation)
             assertTrue(SmartXCheckout(db).load()!!.hasPaymentEvidence)
             terminal.statusResponse = SmartXResult.Unknown(427)
-            withContext(Dispatchers.Main) { model.retryTerminalCard(confirmedUnpaid = true) }
+            withContext(Dispatchers.Main) { model.retryTerminalCard() }
             assertEquals(retried.terminalOperation, settled().terminalOperation)
             assertEquals(2, terminal.charges)
             terminal.statusResponse = SmartXResult.Confirmed(terminal.evidence)
-            withContext(Dispatchers.Main) { model.retryTerminalCard(confirmedUnpaid = true) }
+            withContext(Dispatchers.Main) { model.retryTerminalCard() }
             assertEquals("3192", settled().completed?.second?.terminalReceipt)
             assertEquals(2, terminal.charges)
             assertEquals(1, db.sales().history().size)
@@ -210,6 +210,67 @@ class SaleRepositoryTest {
         } finally {
             withContext(Dispatchers.Main) { store.clear() }
             db.close()
+        }
+    }
+
+    @Test fun cancelCardReturnsEditableOrderOnlyAfterReconciliation(): Unit = runBlocking {
+        for (scenario in listOf("unpaid", "paid", "waiting")) {
+            val paid = scenario == "paid"
+            val waiting = scenario == "waiting"
+            val sent = CompletableDeferred<Unit>()
+            val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+            val store = ViewModelStore()
+            val terminal = Terminal().apply {
+                saleResponse = {
+                    sent.complete(Unit)
+                    if (waiting) awaitCancellation()
+                    SmartXResult.Unknown(399)
+                }
+                statusResponse = if (paid) SmartXResult.Confirmed(evidence) else SmartXResult.Unknown(427)
+            }
+            try {
+                seed(db, PaymentInput("card", 200))
+                val model = withContext(Dispatchers.Main) {
+                    ViewModelProvider(store, object : ViewModelProvider.Factory {
+                        @Suppress("UNCHECKED_CAST")
+                        override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                            SaleViewModel(db, smartXTarget = { terminal.target }, terminal = terminal) as T
+                    })[SaleViewModel::class.java]
+                }
+                suspend fun settled() = withTimeout(20_000) { model.state.first { !it.loading && !it.pending } }
+                settled()
+                withContext(Dispatchers.Main) { model.prepare() }
+                withTimeout(20_000) { sent.await() }
+                if (waiting) assertTrue(model.state.value.terminalBusy) else assertNotNull(settled().terminalOperation)
+                val returned = CompletableDeferred<Unit>()
+                withContext(Dispatchers.Main) {
+                    model.cancelCardPayment { returned.complete(Unit) }
+                    model.cancelCardPayment { fail("Unexpected second cancellation") }
+                }
+                val result = settled()
+                assertEquals(1, terminal.charges)
+                assertEquals(1, terminal.checks)
+                assertNull(SmartXCheckout(db).load())
+                if (paid) {
+                    assertFalse(returned.isCompleted)
+                    assertNotNull(result.completed)
+                    assertEquals(1, db.sales().history().size)
+                } else {
+                    withTimeout(20_000) { returned.await() }
+                    assertNull(result.draft)
+                    assertTrue(db.sales().history().isEmpty())
+                    val work = WorkspaceRepository(db)
+                    val cart = work.snapshot().cart
+                    work.cart(CartAction.Step(cart.lines.single().id, 1), "increase", cart.sessionId)
+                    val updated = work.snapshot()
+                    work.park(updated.cartRevision, cart.sessionId, "Отложенный заказ", "park")
+                    assertEquals("2", work.snapshot().parked.single().cart.lines.single().quantity)
+                    assertEquals("10", db.catalog().balance("p")!!.quantity)
+                }
+            } finally {
+                withContext(Dispatchers.Main) { store.clear() }
+                db.close()
+            }
         }
     }
 

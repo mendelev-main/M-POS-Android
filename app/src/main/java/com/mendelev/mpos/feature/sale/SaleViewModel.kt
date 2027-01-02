@@ -33,7 +33,7 @@ data class SaleUi(val loading: Boolean=true,val autoCommitting: Boolean=false,va
     val terminalPaidReceipts: Set<String> = emptySet(),
     val terminalMessage: String? = null, val terminalCancelled: Boolean = false,
     val savingManual: Boolean = false, val manualFailed: Boolean = false, val retryPartId: Long? = null, val splitDialogClosed: Boolean = false,
-    val pendingCardPartId: Long? = null) {
+    val pendingCardPartId: Long? = null, val terminalCardBusy: Boolean = false) {
     val canRetryCard: Boolean
         get() = !loading && !pending && !fatal && completed == null && !manualFailed &&
             (terminalMessage != null || terminalOperation != null) &&
@@ -47,6 +47,8 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
     private val repo=SaleRepository(db);private val checkout=CheckoutRepository(db);private val splits=SplitPaymentRepository(db)
     private val splitTerminal = SmartXSplitPayments(db, terminal)
     private val smartX = SmartXPayments(db, terminal, repo)
+    private var terminalJob: Job? = null
+    private var cancellingCard = false
     private val mutable=MutableStateFlow(SaleUi());val state=mutable.asStateFlow()
     internal data class TerminalPreview(val checkout: SavedCheckout, val target: SmartXTarget, val json: String, val permit: AdminAuthorization)
     internal data class TerminalDiagnostic(val generation: Long, val exchange: SmartXExchange)
@@ -385,7 +387,7 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
             finally {mutable.update {it.copy(pending=false)}}
         }
     }
-    fun retryTerminalCard(confirmedUnpaid: Boolean = false) {
+    fun retryTerminalCard() {
         val ui = state.value
         if (!ui.canRetryCard) return
         if (ui.retryPartId != null) {
@@ -397,7 +399,7 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
         runTerminal {
             val target = smartXTarget(SmartXIntegration.CARD)
                 ?: throw CatalogFailure("smartx", "Оплата картой через терминал отключена в сетевых настройках")
-            if (ui.terminalOperation != null) smartX.retryCard(saved, target, ui.terminalOperation, confirmedUnpaid, observer(saved))
+            if (ui.terminalOperation != null) smartX.retryCard(saved, target, ui.terminalOperation, observer(saved))
             else smartX.start(saved, target, observe = observer(saved))
         }
     }
@@ -407,6 +409,24 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
         val saved = ui.draft ?: return
         if (ui.terminalOperation != null) runTerminal {
             if (ui.split != null) splitTerminal.check(saved, observer(saved)) else smartX.resume(saved, observer(saved))
+        }
+    }
+
+    fun cancelCardPayment(onBack: () -> Unit) {
+        val ui = state.value
+        if (cancellingCard || ui.savingManual || ui.completed != null || ui.pending && !ui.terminalBusy) return
+        val activeJob = terminalJob?.takeIf { it.isActive }
+        cancellingCard = true
+        runTerminal(prepared = true, onReleased = onBack) {
+            activeJob?.cancelAndJoin()
+            val saved = checkout.load() ?: return@runTerminal
+            if (saved != ui.draft) throw CatalogFailure("smartx", "Заказ изменился. Откройте оплату заново")
+            val attempt = SmartXCheckout(db).load()
+            if (attempt != null) {
+                if (attempt.splitPartId == null) smartX.closePayment(saved)
+                else splitTerminal.confirmUnpaid(saved, attempt.operationId)
+            }
+            if (checkout.load() == saved && splits.load() == null) checkout.discard(saved.revision)
         }
     }
 
@@ -449,18 +469,22 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
     }
 
     private fun runTerminal(manual: Boolean = false, prepared: Boolean = false, partId: Long? = null,
-        partAmount: Long? = null, block: suspend () -> Unit) {
+        partAmount: Long? = null, onReleased: (() -> Unit)? = null, block: suspend () -> Unit) {
         val ui = state.value
         if (ui.pending && !prepared) return
         val amount = partAmount ?: ui.terminalAmount ?: ui.quote?.total
-        mutable.update { it.copy(pending = true, message = null, terminalBusy = true, savingManual = manual,
+        val card = ui.draft?.draft?.parts?.singleOrNull()?.method == "card" ||
+            ui.split?.editable()?.parts?.any { it.id == partId && it.payment.method == "card" } == true || ui.terminalCardBusy
+        mutable.update { it.copy(pending = true, message = null, terminalBusy = true, savingManual = manual, terminalCardBusy = card,
             terminalAmount = amount, terminalMessage = null, terminalCancelled = false, splitDialogClosed = false, retryPartId = null) }
-        viewModelScope.launch {
+        terminalJob = viewModelScope.launch {
             try {
-                mutable.value = withContext(Dispatchers.IO) {
+                val next = withContext(Dispatchers.IO) {
                     block()
                     readState(false)
                 }
+                mutable.value = next
+                if (onReleased != null && next.completed == null && next.terminalOperation == null && next.split == null) onReleased()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -489,7 +513,8 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
                 mutable.value = next.copy(terminalAmount = next.terminalAmount ?: amount, terminalMessage = detail, manualFailed = manual, retryPartId = retry,
                     terminalCancelled = e is CatalogFailure && e.kind == "smartx-cancelled")
             } finally {
-                mutable.update { it.copy(pending = false, terminalBusy = false, savingManual = false) }
+                if (onReleased != null) cancellingCard = false
+                if (!cancellingCard) mutable.update { it.copy(pending = false, terminalBusy = false, savingManual = false, terminalCardBusy = false) }
             }
         }
     }

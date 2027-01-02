@@ -53,7 +53,7 @@ internal fun TerminalPaymentDialog(
     amount: String?,
     detail: String?,
     busy: Boolean,
-    onCheck: () -> Unit,
+    onCheck: (() -> Unit)?,
     onRetry: (() -> Unit)?,
     onClose: () -> Unit,
     onUnpaid: (() -> Unit)?,
@@ -80,10 +80,10 @@ internal fun TerminalPaymentDialog(
             Text(it, Modifier.fillMaxWidth(), style = MaterialTheme.typography.displaySmall, textAlign = TextAlign.Center)
         }
         if (status == TerminalPaymentStatus.Unknown) {
-            Text(if (onRetry != null) "Перед повтором M‑POS проверит предыдущий платёж." else "Закрытие окна не отменяет платёж.",
+            Text(if (onRetry != null) "Повторяйте оплату, только если списания не было." else "Закрытие окна не отменяет платёж.",
                 Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            MposButton("Проверить результат", onCheck, Modifier.fillMaxWidth(), enabled = !busy)
+            if (onCheck != null) MposButton("Проверить результат", onCheck, Modifier.fillMaxWidth(), enabled = !busy)
         }
         if (onRetry != null)
             MposButton("Повторить попытку", onRetry, Modifier.fillMaxWidth(), enabled = !busy)
@@ -91,7 +91,8 @@ internal fun TerminalPaymentDialog(
             MposButton("Оплата вручную", onManualCard, Modifier.fillMaxWidth(), enabled = !busy, style = ActionStyle.Outline)
         if (status == TerminalPaymentStatus.Unknown && onUnpaid != null)
             MposButton("Оплата не прошла", onUnpaid, Modifier.fillMaxWidth(), enabled = !busy, style = ActionStyle.Outline)
-        MposButton("Закрыть", onClose, Modifier.fillMaxWidth(), style = ActionStyle.Outline)
+        val cancel = onCheck == null && status != TerminalPaymentStatus.Paid
+        MposButton(if (cancel) "Отмена" else "Закрыть", onClose, Modifier.fillMaxWidth(), enabled = !busy || cancel, style = ActionStyle.Outline)
     }
 }
 
