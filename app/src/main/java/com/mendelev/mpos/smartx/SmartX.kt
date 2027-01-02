@@ -230,15 +230,28 @@ internal object SmartXProtocol {
         cardAmount: Long? = null): SmartXResult {
         val code = json.optInt("resultCode").takeIf { it > 0 }
         val header = json.optJSONObject("header")
+        val failed = json.opt("isSucceed") == false
+        val matchingSale = json.optString("operationId") == operation && json.optString("operationType") == "Sale"
+        val number = header?.nonblank("chequeNumber")
         val unknown = SmartXResult.Unknown(
             code,
-            hasPaymentEvidence = json.hasPaymentEvidence() || header?.nonblank("chequeNumber") != null || json.opt("isSucceed") == true
+            hasPaymentEvidence = json.hasPaymentEvidence() || number != null && number != "0" ||
+                json.opt("isSucceed") == true
         )
-        if (http != 200 || json.optString("operationId") != operation || json.optString("operationType") != "Sale" ||
+        // A cancelled bank operation may have no fiscal header or a zero total.
+        val cancelledByTerminal = code == 440 && json.optString("type") == "OPERATION_ID" && http in listOf(200, 400)
+        val failedSale = http == 200 && matchingSale && failed && (code == null || code == 200 || code == 440)
+        if ((cancelledByTerminal || failedSale) && !unknown.hasPaymentEvidence) {
+            if (json.has("operationId") && json.optString("operationId") != operation) return unknown
+            if (json.has("operationType") && json.optString("operationType") != "Sale") return unknown
+            if (header != null && header.optString("currency", "BYN") != "BYN") return unknown
+            val total = json.optString("total").minor()
+            if (!json.isNull("total") && total != 0L && total != amount) return unknown
+            return SmartXResult.Rejected(440)
+        }
+        if (http != 200 || !matchingSale ||
             header?.optString("currency") != "BYN" || (json.has("resultCode") && code != 200)
         ) return unknown
-        if (json.opt("isSucceed") == false && !unknown.hasPaymentEvidence && json.optString("total").minor() == amount)
-            return SmartXResult.Rejected(440)
         if (json.opt("isSucceed") != true || !json.hasExactPayment(amount, method, given, status = true, cardAmount = cardAmount))
             return unknown
         val uid = json.nonblank("uid") ?: return unknown

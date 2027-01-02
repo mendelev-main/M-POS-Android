@@ -312,10 +312,11 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
 
     fun prepare()=prepare(false)
     fun prepare(autoCommit: Boolean) = prepare(autoCommit, null)
-    private fun prepare(autoCommit: Boolean, inspection: AdminAuthorization?, cashTerminal: Boolean? = null) {
+    private fun prepare(autoCommit: Boolean, inspection: AdminAuthorization?, cashTerminal: Boolean? = null,
+        retry: SavedCheckout? = null) {
         val ui=state.value;if(ui.loading || ui.pending || ui.fatal || ui.unresolved!=null || ui.completed!=null || ui.split!=null || ui.terminalOperation!=null) return
         lastExchange.value = null
-        mutable.update {it.copy(pending=true,message=null)}
+        mutable.update {it.copy(pending=true,message=null,terminalMessage=null,terminalCancelled=false)}
         viewModelScope.launch {
             var preparedSuccessfully=false
             var target: SmartXTarget?=null
@@ -329,6 +330,8 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
                     }
                     else -> null
                 }
+                if (retry != null && target == null)
+                    throw CatalogFailure("smartx", "Оплата картой через терминал отключена в сетевых настройках")
                 val prepared=withContext(Dispatchers.IO) {
                     val discounts=ui.form.discounts.filterValues {it.type!="none"}.mapValues {SaleDiscount(it.value.type,it.value.value,it.value.name)}
                     val w=verifyLoyalty(ui.work!!,discounts);mutable.update {it.copy(work=w)}
@@ -344,7 +347,12 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
                     val command=old?.takeIf {it.sessionId==w.cart.sessionId && it.cartRevision==w.cartRevision && it.shiftId==active.id && it.shiftRevision==s.revision}?.commandId ?: UUID.randomUUID().toString()
                     val d=CheckoutDraft(command,w.cart.sessionId,w.cartRevision,active.id,s.revision,active.actorId,
                         f.discounts.filterKeys {id->w.cart.lines.any {it.id==id}}.filterValues {it.type!="none"}.mapValues {SaleDiscount(it.value.type,it.value.value,it.value.name)},q.delivery,parts)
-                    Triple(checkout.save(ui.draftRevision,d),q,p)
+                    val saved = if (retry == null) checkout.save(ui.draftRevision,d) else {
+                        if (retry.draft != d || checkout.load() != retry)
+                            throw CatalogFailure("smartx", "Заказ изменился. Откройте оплату заново")
+                        retry
+                    }
+                    Triple(saved,q,p)
                 }
                 mutable.update {it.copy(draft=prepared.first,draftRevision=prepared.first.revision,preview=prepared.first.takeIf {target==null},loyaltyBlocked=false,autoCommitting=autoCommit,quote=prepared.second,payment=prepared.third)}
                 if (inspection != null) {
@@ -395,12 +403,15 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
             return
         }
         val saved = ui.draft ?: return
+        if (ui.terminalOperation == null) {
+            prepare(autoCommit = false, inspection = null, retry = saved)
+            return
+        }
         lastExchange.value = null
         runTerminal {
             val target = smartXTarget(SmartXIntegration.CARD)
                 ?: throw CatalogFailure("smartx", "Оплата картой через терминал отключена в сетевых настройках")
-            if (ui.terminalOperation != null) smartX.retryCard(saved, target, ui.terminalOperation, observer(saved))
-            else smartX.start(saved, target, observe = observer(saved))
+            smartX.retryCard(saved, target, ui.terminalOperation, observer(saved))
         }
     }
 

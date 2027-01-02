@@ -151,7 +151,10 @@ class SaleRepositoryTest {
             val payments = SmartXPayments(db, terminal)
             reject { payments.start(saved, terminal.target) }
             val first = terminal.operation!!
-            terminal.statusResponse = SmartXResult.Rejected(440)
+            val cancelled = JSONObject().put("operationId", first).put("operationType", "Sale")
+                .put("isSucceed", false).put("total", "0").put("payments", org.json.JSONArray())
+                .put("header", JSONObject().put("currency", "BYN").put("chequeNumber", 0))
+            terminal.statusResponse = SmartXProtocol.statusResult(200, cancelled, first, 200)
             terminal.saleResponse = { SmartXResult.Confirmed(terminal.evidence) }
             val receipt = payments.retryCard(saved, terminal.target, first)
             assertNotEquals(first, terminal.operation)
@@ -161,6 +164,18 @@ class SaleRepositoryTest {
             assertEquals(1, db.sales().history().size)
             assertEquals("9", db.catalog().balance("p")!!.quantity)
         } finally { db.close() }
+    }
+
+    @Test fun cancelledStatusNeedsNoFiscalNumberButCannotOverridePaymentEvidence(): Unit {
+        val status = JSONObject().put("type", "OPERATION_ID").put("resultCode", 440)
+        assertEquals(SmartXResult.Rejected(440), SmartXProtocol.statusResult(400, status, "first", 200))
+        status.put("operationId", "other")
+        assertTrue(SmartXProtocol.statusResult(400, status, "first", 200) is SmartXResult.Unknown)
+        status.put("operationId", "first").put("uid", "paid")
+        assertTrue(SmartXProtocol.statusResult(400, status, "first", 200) is SmartXResult.Unknown)
+        status.remove("uid")
+        status.put("payments", org.json.JSONArray().put(JSONObject().put("type", "Cashless").put("sum", "2.00")))
+        assertTrue(SmartXProtocol.statusResult(400, status, "first", 200) is SmartXResult.Unknown)
     }
 
     @Test fun retryMissingChequeButNeverRepeatEvidenceOfPayment(): Unit = runBlocking {
