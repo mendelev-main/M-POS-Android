@@ -22,11 +22,16 @@ internal class SmartXPayments(
     companion object { private val operations = Mutex() }
     private val attempts = SmartXCheckout(db)
 
-    /** Only this entry point can send SALE. It never sends an already-persisted attempt again. */
+    /** A persisted attempt is checked by its original ID and is never submitted twice. */
     suspend fun start(
         saved: SavedCheckout, target: SmartXTarget, expectedRequest: String? = null,
         permit: AdminAuthorization? = null, observe: ((SmartXExchange) -> Unit)? = null
     ): String = operations.withLock {
+        startLocked(saved, target, expectedRequest, permit, observe)
+    }
+
+    private suspend fun startLocked(saved: SavedCheckout, target: SmartXTarget, expectedRequest: String?,
+        permit: AdminAuthorization?, observe: ((SmartXExchange) -> Unit)?): String {
         val info = terminal.info(target.ip, target.port)
         if (info.target != target) throw CatalogFailure("smartx", "По этому адресу отвечает другое СКО")
         if (!info.open) throw CatalogFailure("smartx", "Откройте смену в iKassa")
@@ -34,7 +39,24 @@ internal class SmartXPayments(
         val (attempt, payload) = if (expectedRequest == null) sales.prepareSmartX(saved, target)
         else checkNotNull(permit).write { sales.prepareSmartX(saved, target, expectedRequest = expectedRequest) }
         val result = request { terminal.sale(target, payload, attempt.amount, attempt.method, saved.draft.parts.single().given, observe) }
-        sales.outcome(saved.draft.commandId)?.id ?: resolve(saved, attempt, result)
+        return sales.outcome(saved.draft.commandId)?.id ?: resolve(saved, attempt, result)
+    }
+
+    suspend fun retryCard(saved: SavedCheckout, target: SmartXTarget, operation: String,
+        observe: ((SmartXExchange) -> Unit)? = null): String = operations.withLock {
+        sales.outcome(saved.draft.commandId)?.let { return@withLock it.id }
+        val attempt = db.withTransaction {
+            check(CheckoutRepository(db).load() == saved)
+            checkNotNull(attempts.load())
+        }
+        if (attempt.operationId != operation || attempt.method != "card" || attempt.splitPartId != null ||
+            attempt.target != target) throw CatalogFailure("smartx", "Проверьте исходную операцию на том же терминале")
+        if (attempt.evidence != null) return@withLock sales.commit(saved, operation)
+        val result = request { terminal.status(target, operation, attempt.amount, "card", null, observe) }
+        if (result !is SmartXResult.Rejected) return@withLock resolve(saved, attempt, result)
+        if (attempt.hasPaymentEvidence) throw CatalogFailure("smartx", "Терминал ранее сообщил о платеже. Сверьте чек перед повтором")
+        update(saved, attempt, null)
+        startLocked(saved, target, null, null, observe)
     }
 
     suspend fun resume(saved: SavedCheckout, observe: ((SmartXExchange) -> Unit)? = null): String = operations.withLock {
@@ -99,6 +121,8 @@ internal class SmartXPayments(
             sales.commit(saved, attempt.operationId)
         }
         is SmartXResult.Rejected -> {
+            if (attempt.hasPaymentEvidence)
+                throw CatalogFailure("smartx", "Терминал ранее сообщил о платеже. Сверьте чек перед повтором")
             update(saved, attempt, null)
             throw CatalogFailure(if (result.code == 440) "smartx-cancelled" else "smartx", SmartXProtocol.problem(result.code, "SALE"))
         }

@@ -2846,3 +2846,7 @@ Harness preflight, 37 Python-тестов, JVM, Android lint и сборка deb
 2027-01-01. В блоке сотрудников настроек применён cashierEligible, как при выборе кассира. В «Управлении» отображаются все действующие сотрудники. Сборка debug и ManagementEmployeeTest на M_POS_API36 прошли.
 
 2027-01-02 S01/S02. На M_POS_API36 прошли 44 теста SaleViewModelTest, SaleRepositoryTest и SplitPaymentRepositoryTest. Проверены наличные перед картой, сдача, отказ и повтор, восстановление по OPERATION_ID без повторного списания, неверные суммы и обратный порядок. Терминал имитировался.
+
+2027-01-02 S03. На M_POS_API36 прошли 73 теста RefundRepositoryTest, RefundViewModelTest, RefundUpgradeTest, SmartXRegisterTest, SplitPaymentRepositoryTest, SaleRepositoryTest и SaleViewModelTest. Проверены возвраты наличных и карт, отказ, потеря ответа, несовпадение суммы, повторная запись после сбоя, RRN старого чека, исходный СКО и локальный режим. Терминал имитировался.
+
+2027-01-02 S01/S02. На M_POS_API36 прошли 45 тестов SaleViewModelTest, SaleRepositoryTest и SplitPaymentRepositoryTest. Проверены повтор после отказа, сверка успешного платежа, отсутствие повторной отправки при неизвестном результате и восстановление частей. Терминал имитировался.

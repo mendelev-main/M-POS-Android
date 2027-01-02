@@ -47,14 +47,15 @@ class SplitPaymentRepository(private val db: CatalogDatabase,private val afterWr
     }
     suspend fun revision(): Long=db.withTransaction {db.workspace().document(key)?.revision ?: 0L}
     /** Must be invoked by each durable writer inside its own transaction. */
-    suspend fun requireNone() {
+    suspend fun requireNone(pendingRefund: String? = null) {
         check(db.inTransaction())
         SmartXCheckout(db).requireNone()
-        SmartXRegisterStore(db).requireNone()
+        SmartXRegisterStore(db).requireNone(pendingRefund)
         if(load()!=null) throw CatalogFailure("split","Сначала завершите сохранённую раздельную оплату")
     }
     suspend fun requireProductUnlocked(id: String) {
         check(db.inTransaction())
+        SmartXRefundStore(db).requireNone()
         val locked = load()?.checkout ?: SmartXCheckout(db).load()?.let { checkNotNull(CheckoutRepository(db).load()) } ?: return
         val doc=db.workspace().document("current") ?: conflict()
         val cart=WorkspaceCodec.cart(doc.payload)
@@ -65,6 +66,7 @@ class SplitPaymentRepository(private val db: CatalogDatabase,private val afterWr
     }
     suspend fun requireCategoryUnlocked(id: String) {
         check(db.inTransaction())
+        SmartXRefundStore(db).requireNone()
         if(load()==null && SmartXCheckout(db).load()==null) return
         for(p in db.catalog().allProducts().filter {it.categoryId==id}) requireProductUnlocked(p.id)
     }

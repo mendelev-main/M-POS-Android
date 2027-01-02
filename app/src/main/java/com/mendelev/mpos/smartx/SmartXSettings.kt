@@ -12,7 +12,7 @@ import com.mendelev.mpos.domain.catalog.CatalogFailure
 import org.json.JSONObject
 
 enum class SmartXIntegration(val label: String) {
-    CARD("Оплата картой"), CASH("Оплата наличными"), OPEN("Открытие смены"),
+    CARD("Оплата картой"), CASH("Оплата наличными"), REFUND("Возврат средств"), OPEN("Открытие смены"),
     CLOSE("Закрытие смены"), MOVEMENTS("Изъятие и внесение наличных")
 }
 
@@ -65,6 +65,7 @@ internal class SmartXSettings(context: Context) {
             Administration.session.requireCapability(AdminCapability.NETWORK)
             if (!Administration.session.current(generation)) throw CatalogFailure("access", "Сессия администрирования закрыта")
             val previous = read()
+            com.mendelev.mpos.data.local.SmartXRefundStore(db).requireNone()
             if (config != null) {
                 val onlyDisabling = previous?.target == config.target &&
                     previous?.integrations?.containsAll(config.integrations) == true

@@ -11,7 +11,8 @@ import java.util.UUID
 
 /** Retain this preview and command unchanged until commit/outcome resolves a lost response. */
 data class RefundPreview(val receiptId: String,val shiftId: String,val revision: Long,val actorId: String,
-    val token: String,val amounts: RefundAmounts,val stock: List<RestockChange>)
+    val token: String,val amounts: RefundAmounts,val stock: List<RestockChange>,
+    val terminalReceipt: String? = null, val needsRrn: Boolean = false, val rrnInput: String = "")
 
 class RefundRepository(private val db: CatalogDatabase,private val clock: Clock=Clock.systemDefaultZone(),
     private val afterWrite: (() -> Unit)?=null) {
@@ -25,12 +26,16 @@ class RefundRepository(private val db: CatalogDatabase,private val clock: Clock=
             .put("after",it.after).put("expectedRevision",it.expectedRevision).put("nextRevision",it.nextRevision))
     }}.toString()
     suspend fun preview(receiptId: String,actorId: String): RefundPreview=db.withTransaction {
+        previewInTransaction(receiptId, actorId)
+    }
+
+    internal suspend fun previewInTransaction(receiptId: String, actorId: String, pendingCommand: String? = null): RefundPreview {
         val receipt=db.sales().receipt(receiptId) ?: throw CatalogFailure("refund","Чек не найден")
         if(db.refunds().forReceipt(receiptId)!=null) throw CatalogFailure("refund","Чек уже возвращён")
         val state=ShiftRepository(db).snapshot()
         val shift=state.active ?: throw CatalogFailure("shift","Для возврата откройте смену")
         if(actorId!=shift.actorId) throw CatalogFailure("owner","Недопустимый оператор возврата")
-        SplitPaymentRepository(db).requireNone()
+        SplitPaymentRepository(db).requireNone(pendingCommand)
         if(state.revision==Long.MAX_VALUE) conflict()
         val saved=ReceiptCodec.decode(receipt.payload)
         if(receipt.total!=saved.quote.total || receipt.cash!=saved.payment.cash || receipt.card!=saved.payment.card ||
@@ -43,18 +48,23 @@ class RefundRepository(private val db: CatalogDatabase,private val clock: Clock=
         val stock=HistoricalRestock.plan(saved.consumption,saved.cart.graph,work.graph,balances)
         val token=CatalogRules.fingerprint("refund.preview.v1",receiptId,receipt.payload,shift.id,state.revision,
             actorId,state.currentCash,stockPayload(stock))
-        RefundPreview(receiptId,shift.id,state.revision,actorId,token,amounts,stock)
+        return RefundPreview(receiptId,shift.id,state.revision,actorId,token,amounts,stock)
     }
     suspend fun commit(command: String,submitted: RefundPreview): String=InstallationGate.write {db.withTransaction {
+        commitInTransaction(command, submitted)
+    }}
+
+    internal suspend fun commitInTransaction(command: String, submitted: RefundPreview, terminal: JSONObject? = null): String {
+        check(db.inTransaction())
         require(command.isNotBlank() && command.length<=100)
         // Caller-owned collections never become authoritative write data.
         val fp=CatalogRules.fingerprint("refund.commit.v1",submitted.receiptId,submitted.shiftId,submitted.revision,submitted.actorId,submitted.token)
         db.catalog().result(command)?.let {old->
             if(old.fingerprint!=fp) conflict()
             check(db.refunds().refund(old.resultId)?.commandId==command) {"Не найден сохранённый возврат"}
-            return@withTransaction old.resultId
+            return old.resultId
         }
-        val actual=preview(submitted.receiptId,submitted.actorId)
+        val actual=previewInTransaction(submitted.receiptId,submitted.actorId)
         if(actual!=submitted) conflict()
         val receipt=db.sales().receipt(actual.receiptId) ?: conflict()
         val shift=ShiftRepository(db).requireActive(actual.shiftId,actual.revision)
@@ -64,7 +74,8 @@ class RefundRepository(private val db: CatalogDatabase,private val clock: Clock=
         val hash=CatalogRules.fingerprint("refund.receipt.v1",receipt.payload)
         val payload=JSONObject().put("version",1).put("currency","BYN").put("receipt",JSONObject(receipt.payload))
             .put("stock",JSONArray(stockPayload(actual.stock))).put("cashDelta",actual.amounts.cashDelta)
-            .put("expectedCashAfter",actual.amounts.expectedCashAfter).put("previewToken",actual.token).toString()
+            .put("expectedCashAfter",actual.amounts.expectedCashAfter).put("previewToken",actual.token)
+            .put("smartx", terminal).toString()
         db.refunds().insert(RefundEntity(id,receipt.id,command,shift.id,actual.actorId,now,actual.amounts.total,
             actual.amounts.cash,actual.amounts.card,actual.amounts.deliveryCashCredit,hash,payload));wrote()
         if(LoyaltyOutbox(db).reverse(receipt.id)) wrote()
@@ -76,6 +87,6 @@ class RefundRepository(private val db: CatalogDatabase,private val clock: Clock=
         db.shifts().register(ShiftRegisterEntity(revision=actual.revision+1,lastShiftId=shift.id));wrote()
         db.catalog().result(ResultEntity(command,fp,id));wrote()
         db.catalog().audit(AuditEntity(UUID.randomUUID().toString(),command,actual.actorId,"sale.refund",id,now));wrote()
-        id
-    }}
+        return id
+    }
 }

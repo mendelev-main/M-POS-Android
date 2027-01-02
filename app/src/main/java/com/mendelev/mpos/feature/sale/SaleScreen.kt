@@ -66,6 +66,7 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui
     }
     LaunchedEffect(ui.completed?.first?.id) {ui.completed?.let {printer.autoSale(it)}}
     val refund by refundModel.state.collectAsStateWithLifecycle()
+    var hidePendingRefund by remember(refund.unresolved?.command) { mutableStateOf(false) }
     LaunchedEffect(refund.result?.id) {refund.result?.let {if(it.cash>0) printer.drawer("refund:${it.id}",automatic=true);model.refresh()}}
     val locked=saleNavigationLocked(ui,refund)
     BackHandler {if(!ui.pending) {if(refund.review!=null || refund.result!=null) refundModel.dismiss() else if(!history && ui.selected!=null && refund.unresolved==null && !refund.pending) model.closeDetails() else if(ui.partPreview!=null) model.dismissPart() else if(!history && ui.split!=null && !ui.splitUncertain && ui.unresolved==null) model.leaveSplit() else if(ui.preview!=null) model.dismissPreview() else if(!history && ui.completed!=null) model.finish(onBack) else if(!locked) onBack()}}
@@ -93,6 +94,9 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui
             }
             if(ui.message!=null) MposNotice(ui.message!!,true)
             if(refund.message!=null) MposNotice(refund.message!!,true)
+            if (refund.unresolved != null && hidePendingRefund) {
+                MposButton("Открыть незавершённый возврат", { hidePendingRefund = false }, style = ActionStyle.Outline)
+            }
             if(refund.blocked && refund.unresolved==null) MposButton("Прочитать возвраты",refundModel::refresh,busy=refund.pending,style=ActionStyle.Secondary)
             var picked by androidx.compose.runtime.saveable.rememberSaveable {mutableStateOf(ui.selected?.first?.id.orEmpty())}
             var printNotice by remember {mutableStateOf(false)}
@@ -249,7 +253,11 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui
                 else ui.terminalMessage ?: ui.message ?: ui.terminalSaleFailure,
             busy = ui.pending,
             onCheck = model::checkTerminal,
-            onRetry = if (ui.canRetryCard) model::retryTerminalCard else null,
+            onRetry = when {
+                ui.canRetryCard -> model::retryTerminalCard
+                status == TerminalPaymentStatus.Unknown && ui.pendingCardPartId != null -> ({ confirmUnpaid = true })
+                else -> null
+            },
             onClose = {
                 if (ui.split != null) model.closeTerminal() else {
                     if (terminalReceipt != null) model.finish {}
@@ -257,7 +265,8 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui
                 }
             },
             onJson = if (exchange != null) ({ showJson = true }) else null,
-            onUnpaid = { confirmUnpaid = true },
+            onUnpaid = if (ui.pendingCardPartId == null && ui.draft?.draft?.parts?.singleOrNull()?.method != "card")
+                ({ confirmUnpaid = true }) else null,
             onManualCard = if (lastSplitPayment && status == TerminalPaymentStatus.Unknown) {
                 { confirmManualCard = true }
             } else if (status in setOf(TerminalPaymentStatus.Unknown, TerminalPaymentStatus.SaveFailed, TerminalPaymentStatus.Rejected,
@@ -267,11 +276,12 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui
         )
     }
     if (!history && confirmUnpaid && ui.terminalOperation != null) {
-        MposDialog("Оплата не прошла?", { confirmUnpaid = false }, maxWidth = 420.dp) {
+        val retry = ui.pendingCardPartId != null
+        MposDialog(if (retry) "Повторить попытку?" else "Оплата не прошла?", { confirmUnpaid = false }, maxWidth = 420.dp) {
             Text("Убедитесь, что операция завершена без списания и терминал не ожидает карту.")
-            MposButton("Подтверждаю отсутствие оплаты", {
+            MposButton(if (retry) "Повторить попытку" else "Подтверждаю отсутствие оплаты", {
                 confirmUnpaid = false
-                if (ui.split != null) model.reconcileSplit(false) else model.closeTerminal()
+                if (ui.split != null) model.reconcileSplit(false, retryCard = retry) else model.closeTerminal()
             }, Modifier.fillMaxWidth(), enabled = !ui.pending)
         }
     }
@@ -373,6 +383,8 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui
     }
     refund.review?.let {submission->MposDialog("Возврат товара",refundModel::dismiss,!refund.pending,maxWidth=560.dp) {
         val p=submission.preview.amounts
+        val terminal = submission.preview.terminalReceipt
+        var rrn by remember(submission.command) { mutableStateOf("") }
         Text(ui.selected?.let {"Чек №"+it.first.number+" · "+receiptDate(it.first.createdAt)} ?: "Чек",color=MaterialTheme.colorScheme.onSurfaceVariant)
         Surface(Modifier.fillMaxWidth(),shape=androidx.compose.foundation.shape.RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.background) {
             Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -387,19 +399,45 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui
         Column(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Text("Полный возврат. Товары вернутся на остатки.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
             if(p.deliveryCashCredit>0) Text("Отменяется оплата курьеру: "+money(p.deliveryCashCredit)+". Верните эти наличные в кассу.",style=MaterialTheme.typography.bodySmall)
-            if(p.card>0) Text("Возврат на карту выполните через банковский терминал.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            if (terminal != null) {
+                Text("Чек iKassa №$terminal. Подтвердите возврат и дождитесь ответа терминала.")
+                if (p.card > 0) Text("Следуйте подсказкам терминала. Если он запросит карту, используйте карту покупателя, которой оплатили чек.")
+                if (p.cash > 0) Text("Выдайте наличные покупателю после подтверждения возврата.")
+                if (submission.preview.needsRrn) {
+                    MposField(rrn, { rrn = it.filter { char -> char in '0'..'9' }.take(32) },
+                        "RRN с банковского чека продажи", enabled = !refund.pending, numeric = true)
+                }
+            } else if(p.card>0) Text("Возврат на карту выполните через банковский терминал.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         }
         refund.message?.let {Text(it,color=MaterialTheme.colorScheme.error)}
         Row(Modifier.fillMaxWidth().padding(top=8.dp),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
             MposPosControl("Отмена",refundModel::dismiss,Modifier.weight(1f),!refund.pending,PosControl.Secondary,48.dp,16.dp)
-            MposPosControl("Вернуть "+money(p.total),refundModel::confirm,Modifier.weight(1f).testTag("refundConfirm"),!refund.pending,PosControl.Delete,48.dp,16.dp)
+            MposPosControl("Вернуть "+money(p.total),{refundModel.confirm(rrn)},Modifier.weight(1f).testTag("refundConfirm"),
+                !refund.pending && (!submission.preview.needsRrn || rrn.length >= 6),PosControl.Delete,48.dp,16.dp)
         }
     }}
+    refund.unresolved?.takeUnless { hidePendingRefund }?.let { submission ->
+        MposDialog("Возврат средств", { hidePendingRefund = true }, closable = !refund.pending && history, maxWidth = 460.dp) {
+            Text(money(submission.preview.amounts.total), style = MaterialTheme.typography.headlineMedium)
+            if (refund.pending) {
+                CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally))
+                Text(if (submission.preview.terminalReceipt != null) "Следуйте подсказкам терминала. Ожидаем подтверждение возврата." else "Сохраняем возврат")
+            } else {
+                Text(refund.message ?: submission.preview.terminalReceipt?.let { "Проверьте возврат по чеку iKassa №$it" }
+                    ?: "Проверьте результат возврата")
+                MposButton("Проверить результат", refundModel::confirm, Modifier.fillMaxWidth())
+            }
+        }
+    }
     refund.result?.let {result->MposDialog("Возврат выполнен",refundModel::dismiss,!refund.pending,maxWidth=560.dp) {
         Text("Товары возвращены на остатки.",style=MaterialTheme.typography.bodyMedium)
         Text(money(result.total),Modifier.testTag("refundSavedTotal"),style=MaterialTheme.typography.headlineLarge)
         ReceiptMoneyRow("Наличными",result.cash)
-        if(result.card>0) {ReceiptMoneyRow("Через терминал",result.card);Text("Карточная часть возвращается через банковский терминал.",style=MaterialTheme.typography.bodySmall)}
+        if(result.card>0) ReceiptMoneyRow("На карту",result.card)
+        if (result.terminalReceipt != null) {
+            Text("Возврат подтверждён iKassa · чек №${result.terminalReceipt}")
+            if (result.cash > 0) Text("Выдайте покупателю ${money(result.cash)} наличными.")
+        } else if (result.card > 0) Text("Карточная часть возвращается через банковский терминал.",style=MaterialTheme.typography.bodySmall)
         if(result.deliveryCashCredit>0) ReceiptMoneyRow("Расход на доставку возвращён в кассу",result.deliveryCashCredit)
         refund.message?.let {Text(it,color=MaterialTheme.colorScheme.error)}
         MposPosControl("Готово",refundModel::dismiss,Modifier.fillMaxWidth().testTag("refundDone"),!refund.pending,PosControl.Cash,48.dp,16.dp)
@@ -447,7 +485,8 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui
     Text("Полный возврат · ${date(refund.createdAt)}",style=MaterialTheme.typography.titleMedium)
     Text("Возвращено: ${money(refund.total)}",Modifier.testTag("refundSavedTotal"))
     Text("Наличные покупателю: ${money(refund.cash)}")
-    Text("Карта — вручную через терминал: ${money(refund.card)}")
+    if (refund.card > 0) Text("На карту: ${money(refund.card)}")
+    refund.terminalReceipt?.let { Text("Чек возврата iKassa №$it") }
     if(refund.deliveryCashCredit>0) Text("Отменён расход курьеру: ${money(refund.deliveryCashCredit)}. Наличные должны быть возвращены в кассу.")
     Text("Товары восстановлены по историческому расходу. Повторный возврат этого чека недоступен.")
 }

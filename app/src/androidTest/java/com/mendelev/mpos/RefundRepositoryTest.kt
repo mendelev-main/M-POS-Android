@@ -9,6 +9,8 @@ import com.mendelev.mpos.domain.catalog.*
 import com.mendelev.mpos.domain.sale.*
 import com.mendelev.mpos.domain.shift.*
 import com.mendelev.mpos.domain.workspace.*
+import com.mendelev.mpos.smartx.*
+import org.json.JSONArray
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -22,7 +24,8 @@ class RefundRepositoryTest {
     private val context=InstrumentationRegistry.getInstrumentation().targetContext
     private fun memory()=Room.inMemoryDatabaseBuilder(context,CatalogDatabase::class.java).build()
     private suspend fun reject(block: suspend ()->Unit) {try {block();fail("Expected refusal")} catch(_:CatalogFailure) {}}
-    private suspend fun sale(db: CatalogDatabase,delivery: Boolean=false,card: Boolean=false,untracked: Boolean=false): ReceiptEntity {
+    private suspend fun sale(db: CatalogDatabase,delivery: Boolean=false,card: Boolean=false,untracked: Boolean=false,
+        terminal: Terminal? = null): ReceiptEntity {
         val catalog=CatalogRepository(db);catalog.initialize()
         catalog.saveProduct(ProductInput("p",null,"Товар",null,"20","1","10",null,true,"create",unit="kg",noStockTracking=untracked))
         val work=WorkspaceRepository(db);work.initialize()
@@ -32,11 +35,145 @@ class RefundRepositoryTest {
         work.cart(CartAction.Add("p",1,emptySet(),null,"line"),"add",work.snapshot().cart.sessionId)
         if(delivery) {val w=work.snapshot();work.cart(CartAction.SetDetails(OrderDetails(type="delivery"),w.cartRevision),"delivery",w.cart.sessionId)}
         val w=work.snapshot();val s=shifts.snapshot();val total=if(delivery) 2500L else 2000L
-        val parts=if(card) listOf(PaymentInput("cash",1000,1500),PaymentInput("card",total-1000)) else listOf(PaymentInput("cash",total,total+500))
+        val parts=when {
+            card && terminal != null -> listOf(PaymentInput("card",total))
+            card -> listOf(PaymentInput("cash",1000,1500),PaymentInput("card",total-1000))
+            else -> listOf(PaymentInput("cash",total,total+500))
+        }
         val saved=CheckoutRepository(db).save(0,CheckoutDraft("sale",w.cart.sessionId,w.cartRevision,s.active!!.id,s.revision,s.ownerId,
             delivery=if(delivery) DeliveryCharge("courier","Курьер",500,1) else null,parts=parts))
-        return db.sales().receipt(SaleRepository(db).commit(saved))!!
+        val id = if (terminal == null) SaleRepository(db).commit(saved) else SmartXPayments(db,terminal).start(saved,terminal.target)
+        return db.sales().receipt(id)!!
     }
+
+    private class Terminal : SmartXTerminal {
+        val target = SmartXTarget("192.168.10.8", "123", "serial")
+        val commands = mutableListOf<String>()
+        var rrn: String? = "123456789012"
+        var lost = false
+        var refused = false
+        var wrongAmount = false
+        lateinit var request: JSONObject
+        override suspend fun info(ip: String, port: Int) = SmartXInfo(target, true, true)
+        override suspend fun sale(target: SmartXTarget, payload: JSONObject, amount: Long, method: String,
+            given: Long?, observe: ((SmartXExchange) -> Unit)?) =
+            SmartXResult.Confirmed(SmartXEvidence("sale-uid", "1234", if (method == "card") rrn else null))
+        override suspend fun status(target: SmartXTarget, operation: String, amount: Long, method: String,
+            given: Long?, observe: ((SmartXExchange) -> Unit)?): SmartXResult = error("Unexpected sale status")
+        override suspend fun cheque(target: SmartXTarget, command: String, payload: JSONObject): Pair<Int, JSONObject> {
+            commands.add(command)
+            val response = JSONObject().put("uid", "refund-uid").put("total", "20")
+            if (command == "MONEY_BACK") {
+                request = payload
+                if (refused) return 400 to JSONObject().put("resultCode", 425).put("type", command)
+                if (lost) throw java.io.IOException()
+                response.put("resultCode", 200).put("type", command).put("numberCheck", "1235")
+                    .put("registerNumberSKO", target.register)
+            } else {
+                assertEquals("OPERATION_ID", command)
+                assertEquals(request.getString("operationId"), payload.getString("operationId"))
+                response.put("operationId", payload.getString("operationId")).put("operationType", "Refund")
+                    .put("isSucceed", true).put("header", JSONObject().put("currency", "BYN").put("chequeNumber", "1235"))
+            }
+            val type = if (request.getString("cashless") == "0.00") "Cash" else "Cashless"
+            val paid = JSONObject().put("type", type).put("sum", if (wrongAmount) "19" else "20")
+            return 200 to response.put("payments", JSONArray().put(paid))
+        }
+    }
+
+    @Test fun terminalCashRefundUsesNetAmountAndPostsOnlyAfterConfirmation(): Unit = runBlocking {
+        val db = memory()
+        try {
+            val terminal = Terminal().apply { refused = true }
+            val receipt = sale(db, terminal = terminal)
+            val refunds = SmartXRefunds(db, { terminal.target }, terminal)
+            val preview = refunds.preview(receipt.id, receipt.actor(db))
+            assertEquals("1234", preview.terminalReceipt)
+            reject { refunds.commit("refused", preview) }
+            assertNull(refunds.pending())
+            assertEquals("9", db.catalog().balance("p")!!.quantity)
+            assertEquals(2000L, ShiftRepository(db).snapshot().currentCash)
+            terminal.refused = false
+            val id = refunds.commit("refund", preview)
+            assertEquals(id, refunds.commit("refund", preview))
+            assertEquals(listOf("MONEY_BACK", "MONEY_BACK"), terminal.commands)
+            assertEquals("20.00", terminal.request.getString("cash"))
+            assertEquals("0.00", terminal.request.getString("cashless"))
+            assertEquals("Администратор", terminal.request.getString("cashier"))
+            assertFalse(terminal.request.has("rrn"))
+            assertEquals("1235", db.refunds().refund(id)!!.terminalReceipt)
+            assertEquals("10", db.catalog().balance("p")!!.quantity)
+            assertEquals(0L, ShiftRepository(db).snapshot().currentCash)
+        } finally { db.close() }
+    }
+
+    @Test fun terminalCardRefundChecksOriginalOperationAfterTimeoutAndLocalWriteFailure(): Unit = runBlocking {
+        val db = memory()
+        try {
+            val terminal = Terminal().apply { lost = true }
+            val receipt = sale(db, card = true, terminal = terminal)
+            val refunds = SmartXRefunds(db, { terminal.target }, terminal)
+            val preview = refunds.preview(receipt.id, receipt.actor(db))
+            try { refunds.commit("refund", preview); fail() } catch (_: java.io.IOException) {}
+            assertEquals("123456789012", terminal.request.getString("rrn"))
+            assertEquals("INTERNAL", terminal.request.getString("payment_method"))
+            assertEquals("20.00", terminal.request.getString("cashless"))
+            assertEquals("0.00", terminal.request.getString("cash"))
+            assertEquals("Товар", terminal.request.getJSONArray("itemList").getJSONObject(0).getString("nameTitle"))
+            reject { RefundRepository(db).commit("manual", preview) }
+            val restored = SmartXRefunds(db, { null }, terminal)
+            val (command, saved) = restored.pending()!!
+            assertEquals("refund", command)
+            terminal.wrongAmount = true
+            reject { restored.commit(command, saved) }
+            assertTrue(db.refunds().history().isEmpty())
+            terminal.wrongAmount = false
+            val failing = SmartXRefunds(db, { null }, terminal, RefundRepository(db, afterWrite = { error("write failed") }))
+            try { failing.commit(command, saved); fail() } catch (_: IllegalStateException) {}
+            assertTrue(db.refunds().history().isEmpty())
+            assertEquals("9", db.catalog().balance("p")!!.quantity)
+            restored.commit(command, saved)
+            assertEquals(listOf("MONEY_BACK", "OPERATION_ID", "OPERATION_ID"), terminal.commands)
+            assertNull(restored.pending())
+            assertEquals(1, db.refunds().history().size)
+            assertEquals("10", db.catalog().balance("p")!!.quantity)
+        } finally { db.close() }
+    }
+
+    @Test fun oldCardReceiptRequiresOriginalBankReferenceAndMatchingRegister(): Unit = runBlocking {
+        val db = memory()
+        try {
+            val terminal = Terminal().apply { rrn = null }
+            val receipt = sale(db, card = true, terminal = terminal)
+            val wrong = SmartXRefunds(db, { terminal.target.copy(register = "999") }, terminal)
+            reject { wrong.preview(receipt.id, receipt.actor(db)) }
+            val refunds = SmartXRefunds(db, { terminal.target }, terminal)
+            val preview = refunds.preview(receipt.id, receipt.actor(db))
+            assertTrue(preview.needsRrn)
+            reject { refunds.commit("missing", preview) }
+            assertTrue(terminal.commands.isEmpty())
+            assertNull(refunds.pending())
+            refunds.commit("manual-rrn", preview.copy(rrnInput = "000123456789"))
+            assertEquals("000123456789", terminal.request.getString("rrn"))
+        } finally { db.close() }
+    }
+
+    @Test fun onlyMarkedReceiptsWithEnabledRefundsUseTerminal(): Unit = runBlocking {
+        for (marked in listOf(false, true)) {
+            val db = memory()
+            try {
+                val terminal = Terminal()
+                val receipt = sale(db, terminal = terminal.takeIf { marked })
+                val refunds = SmartXRefunds(db, { terminal.target.takeUnless { marked } }, terminal)
+                val preview = refunds.preview(receipt.id, receipt.actor(db))
+                assertNull(preview.terminalReceipt)
+                refunds.commit("local", preview)
+                assertTrue(terminal.commands.isEmpty())
+            } finally { db.close() }
+        }
+    }
+
+    private suspend fun ReceiptEntity.actor(db: CatalogDatabase) = ShiftRepository(db).snapshot().ownerId
     @Test fun weighedItemsKeepSeparateLinesAndRefundExactGrams(): Unit=runBlocking {
         val db=memory()
         try {

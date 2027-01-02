@@ -114,6 +114,10 @@ internal fun SmartXSettingsCard(modifier: Modifier, generation: Long, onSaved: (
                 }, enabled = enabled && !busy)
             }
         }
+        if (enabled && SmartXIntegration.REFUND in integrations) {
+            Text("В «Чеках» выберите чек с зелёной галочкой и нажмите «Вернуть». Подтвердите сумму и следуйте указаниям терминала. Наличные выдайте после подтверждения.",
+                style = MaterialTheme.typography.bodySmall)
+        }
         if (enabled && SmartXIntegration.CASH in integrations) {
             MposField(cashSendInput, { value -> cashSendInput = value.filter { it in '0'..'9' }.take(9) },
                 "Отправка", enabled = !busy, numeric = true)

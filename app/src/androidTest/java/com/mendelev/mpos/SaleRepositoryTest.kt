@@ -119,8 +119,13 @@ class SaleRepositoryTest {
             terminal.saleResponse = { SmartXResult.Unknown() }
             withContext(Dispatchers.Main) { model.retryTerminalCard() }
             val unknown = settled()
-            assertFalse(unknown.canRetryCard)
+            assertTrue(unknown.canRetryCard)
             assertEquals(terminal.operation, unknown.terminalOperation)
+            terminal.statusResponse = SmartXResult.Unknown()
+            withContext(Dispatchers.Main) { model.retryTerminalCard() }
+            assertEquals(unknown.terminalOperation, settled().terminalOperation)
+            assertEquals(3, terminal.charges)
+            terminal.statusResponse = SmartXResult.Confirmed(terminal.evidence)
             withContext(Dispatchers.Main) {
                 model.retryTerminalCard()
                 model.checkTerminal()
@@ -129,13 +134,33 @@ class SaleRepositoryTest {
             assertEquals("3192", paid.completed?.second?.terminalReceipt)
             assertFalse(paid.canRetryCard)
             assertEquals(3, terminal.charges)
-            assertEquals(1, terminal.checks)
+            assertEquals(2, terminal.checks)
             assertEquals(1, db.sales().history().size)
             assertEquals("9", db.catalog().balance("p")!!.quantity)
         } finally {
             withContext(Dispatchers.Main) { store.clear() }
             db.close()
         }
+    }
+
+    @Test fun retryAfterUnknownRequiresConfirmedRefusalAndUsesANewOperation(): Unit = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        try {
+            val saved = seed(db, PaymentInput("card", 200))
+            val terminal = Terminal().apply { saleResponse = { SmartXResult.Unknown() } }
+            val payments = SmartXPayments(db, terminal)
+            reject { payments.start(saved, terminal.target) }
+            val first = terminal.operation!!
+            terminal.statusResponse = SmartXResult.Rejected(440)
+            terminal.saleResponse = { SmartXResult.Confirmed(terminal.evidence) }
+            val receipt = payments.retryCard(saved, terminal.target, first)
+            assertNotEquals(first, terminal.operation)
+            assertEquals(receipt, payments.retryCard(saved, terminal.target, first))
+            assertEquals(2, terminal.charges)
+            assertEquals(1, terminal.checks)
+            assertEquals(1, db.sales().history().size)
+            assertEquals("9", db.catalog().balance("p")!!.quantity)
+        } finally { db.close() }
     }
 
     @Test fun smartXTimeoutSurvivesReopenAndCannotChargeAgain(): Unit=runBlocking {
@@ -542,6 +567,13 @@ class SaleRepositoryTest {
         assertTrue(SmartXProtocol.statusResult(200,status,"same",201) is SmartXResult.Unknown)
         assertTrue(SmartXProtocol.statusResult(200,status,"wrong",200) is SmartXResult.Unknown)
         status.put("resultCode", 399)
+        assertTrue(SmartXProtocol.statusResult(200,status,"same",200) is SmartXResult.Unknown)
+        status.put("resultCode",200).put("isSucceed",false).remove("uid")
+        status.getJSONObject("header").remove("chequeNumber")
+        status.put("payments", org.json.JSONArray())
+        assertTrue(SmartXProtocol.statusResult(200,status,"same",200) is SmartXResult.Rejected)
+        assertTrue(SmartXProtocol.statusResult(200,status,"other",200) is SmartXResult.Unknown)
+        status.put("uid", "evidence")
         assertTrue(SmartXProtocol.statusResult(200,status,"same",200) is SmartXResult.Unknown)
     }
 

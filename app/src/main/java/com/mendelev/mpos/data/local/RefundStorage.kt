@@ -9,7 +9,9 @@ import kotlinx.coroutines.flow.Flow
 ], indices=[Index(value=["receiptId"],unique=true),Index(value=["commandId"],unique=true),Index("shiftId"),Index(value=["createdAt","id"])])
 data class RefundEntity(@PrimaryKey val id: String,val receiptId: String,val commandId: String,val shiftId: String,
     val actorId: String,val createdAt: Long,val total: Long,val cash: Long,val card: Long,val deliveryCashCredit: Long,
-    val receiptHash: String,val payload: String)
+    val receiptHash: String,val payload: String) {
+    val terminalReceipt: String? get() = org.json.JSONObject(payload).optJSONObject("smartx")?.optString("receipt")?.takeIf { it.isNotBlank() }
+}
 
 @Dao interface RefundDao {
     @Insert suspend fun insert(value: RefundEntity)

@@ -69,7 +69,7 @@ internal object SmartXProtocol {
     internal val preflightRejections = setOf(400,401,402,403,404,405,407,409,412,413,414,415,416,421,422,423,424,430,431,432,433,434,435,440,494,495)
     private fun money(minor: Long) = BigDecimal.valueOf(minor, 2).toPlainString()
 
-    fun sale(operation: String, cart: CurrentCart, quote: SaleQuote, method: String = "card", given: Long? = null): JSONObject {
+    private fun items(cart: CurrentCart, quote: SaleQuote): JSONArray {
         fun invalid(message: String): Nothing = throw CatalogFailure("smartx", message)
         if (quote.total !in 1..MAX_MINOR) invalid("Сумма чека вне допустимого диапазона iKassa")
         val itemList = JSONArray()
@@ -95,18 +95,71 @@ internal object SmartXProtocol {
                 .put("price", money(it.fee)).put("amount", "1"))
         }
         if (itemList.length() > 150) invalid("В чеке iKassa может быть до 150 позиций")
+        return itemList
+    }
+
+    fun sale(operation: String, cart: CurrentCart, quote: SaleQuote, method: String = "card", given: Long? = null): JSONObject {
+        val itemList = items(cart, quote)
         require(method in setOf("cash", "card"))
         if (method == "cash" && (given == null || given !in quote.total..MAX_MINOR))
-            invalid("Проверьте сумму наличных для iKassa")
+            throw CatalogFailure("smartx", "Проверьте сумму наличных для iKassa")
         return JSONObject().put("operationId", operation).put("cashier", TERMINAL_CASHIER).put("itemList", itemList)
             .put("currency", "BYN").put("cash", if (method == "cash") money(checkNotNull(given)) else "0")
             .put("cashless", if (method == "card") money(quote.total) else "0").put("certificate", "0")
             .put("payment_method", if (method == "card") "INTERNAL" else null).put("printCheque", true)
     }
 
+    fun refund(operation: String, cart: CurrentCart, quote: SaleQuote, cash: Long, card: Long, rrn: String?): JSONObject {
+        require(cash >= 0 && card >= 0 && cash + card == quote.total)
+        val payload = JSONObject().put("operationId", operation).put("cashier", TERMINAL_CASHIER)
+            .put("itemList", items(cart, quote)).put("cash", money(cash)).put("cashless", money(card))
+            .put("other", "0").put("oplati", "0").put("printCheque", true)
+        if (card > 0) {
+            if (rrn.isNullOrBlank()) throw CatalogFailure("smartx", "Введите RRN с банковского чека продажи")
+            payload.put("rrn", rrn).put("payment_method", "INTERNAL")
+        }
+        return payload
+    }
+
+    fun refundResult(http: Int, json: JSONObject, register: String, operation: String, cash: Long, card: Long,
+        status: Boolean): SmartXResult {
+        val code = json.optInt("resultCode")
+        val header = json.optJSONObject("header")
+        val unknown = SmartXResult.Unknown(code.takeIf { it > 0 }, json.hasPaymentEvidence(), json.failureDetail())
+        if (json.has("registerNumberSKO") && json.optString("registerNumberSKO") != register) return unknown
+        if (status) {
+            if (http != 200 || json.optString("operationId") != operation || json.optString("operationType") != "Refund" ||
+                header?.optString("currency") != "BYN" || json.has("resultCode") && code != 200) return unknown
+            if (json.opt("isSucceed") == false && !json.hasPaymentEvidence() && header.nonblank("chequeNumber") == null)
+                return SmartXResult.Rejected(440)
+            if (json.opt("isSucceed") != true) return unknown
+        } else {
+            if (http !in listOf(200, 400) || json.optString("type") != "MONEY_BACK") return unknown
+            if ((code in preflightRejections || code in setOf(418, 420, 425)) && !json.hasPaymentEvidence())
+                return SmartXResult.Rejected(code)
+            if (http != 200 || code != 200 || json.optString("registerNumberSKO") != register) return unknown
+        }
+        val uid = json.nonblank("uid") ?: return unknown
+        val number = (if (status) header?.nonblank("chequeNumber") else json.nonblank("numberCheck")) ?: return unknown
+        val payments = json.optJSONArray("payments") ?: return unknown
+        val expected = buildMap {
+            if (cash > 0) put("Cash", cash)
+            if (card > 0) put("Cashless", card)
+        }
+        if (payments.length() != expected.size || json.optString("total").minor() != cash + card) return unknown
+        val seen = mutableSetOf<String>()
+        for (index in 0 until payments.length()) {
+            val part = payments.optJSONObject(index) ?: return unknown
+            val type = part.optString("type")
+            if (!seen.add(type) || type !in expected || part.optString("sum").minor() != expected[type]) return unknown
+        }
+        return SmartXResult.Confirmed(SmartXEvidence(uid, number, json.nonblank("rrn")))
+    }
+
+    private fun String.minor() = toBigDecimalOrNull()?.let { runCatching { it.movePointRight(2).longValueExact() }.getOrNull() }
+
     private fun JSONObject.hasExactPayment(amount: Long, method: String, given: Long?, status: Boolean = false,
         cardAmount: Long? = null): Boolean {
-        fun String.minor() = toBigDecimalOrNull()?.let { runCatching { it.movePointRight(2).longValueExact() }.getOrNull() }
         val payments = optJSONArray("payments") ?: return false
         if (optString("total").minor() != amount) return false
         if (cardAmount != null) {
@@ -161,7 +214,12 @@ internal object SmartXProtocol {
             return unknown
         val uid = json.nonblank("uid") ?: return unknown
         val receipt = json.nonblank("numberCheck") ?: return unknown
-        return SmartXResult.Confirmed(SmartXEvidence(uid, receipt, json.nonblank("rrn")))
+        val rrn = json.nonblank("rrn") ?: json.optJSONArray("payments")?.let { payments ->
+            (0 until payments.length()).firstNotNullOfOrNull { index ->
+                payments.optJSONObject(index)?.takeIf { it.optString("type") == "Cashless" }?.nonblank("ref")
+            }
+        }
+        return SmartXResult.Confirmed(SmartXEvidence(uid, receipt, rrn))
     }
 
     private fun JSONObject.hasPaymentEvidence(): Boolean =
@@ -177,9 +235,12 @@ internal object SmartXProtocol {
             hasPaymentEvidence = json.hasPaymentEvidence() || header?.nonblank("chequeNumber") != null || json.opt("isSucceed") == true
         )
         if (http != 200 || json.optString("operationId") != operation || json.optString("operationType") != "Sale" ||
-            json.opt("isSucceed") != true || header?.optString("currency") != "BYN" ||
-            (json.has("resultCode") && code != 200) || !json.hasExactPayment(amount, method, given, status = true, cardAmount = cardAmount)
+            header?.optString("currency") != "BYN" || (json.has("resultCode") && code != 200)
         ) return unknown
+        if (json.opt("isSucceed") == false && !unknown.hasPaymentEvidence && json.optString("total").minor() == amount)
+            return SmartXResult.Rejected(440)
+        if (json.opt("isSucceed") != true || !json.hasExactPayment(amount, method, given, status = true, cardAmount = cardAmount))
+            return unknown
         val uid = json.nonblank("uid") ?: return unknown
         val receipt = header.nonblank("chequeNumber") ?: return unknown
         val payments = json.getJSONArray("payments")
@@ -229,7 +290,7 @@ interface SmartXTerminal {
 
 object SmartXHttp : SmartXTerminal {
     override suspend fun cheque(target: SmartXTarget, command: String, payload: JSONObject) =
-        call(target.ip, target.port, command, payload, if (command == "CHEQUE_PAYMENT" || command == "SALE") 100L else 8L)
+        call(target.ip, target.port, command, payload, if (command in setOf("CHEQUE_PAYMENT", "SALE", "MONEY_BACK")) 100L else 8L)
 
     private val client = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).protocols(listOf(Protocol.HTTP_1_1))
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)

@@ -74,8 +74,9 @@ internal class SmartXRegisterStore(private val db: CatalogDatabase) {
     companion object { const val KEY = "smartx-register-pending" }
     suspend fun load(): RegisterAttempt? = db.workspace().document(KEY)?.let { RegisterAttempt.fromJson(JSONObject(it.payload)) }
 
-    suspend fun requireNone() {
+    suspend fun requireNone(pendingRefund: String? = null) {
         check(db.inTransaction())
+        SmartXRefundStore(db).requireNone(pendingRefund)
         if (load() != null) throw CatalogFailure("smartx", "Проверьте незавершённую операцию iKassa в кассовой смене")
     }
 

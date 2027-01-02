@@ -121,7 +121,7 @@ class SplitPaymentRepositoryTest {
             reject { service.pay(initial, 2, terminal.target) }
             reject { splits.confirmPart(saved, 2, saved.draft.parts[1], 0) }
             val restored = SmartXSplitPayments(db, terminal)
-            restored.check(saved)
+            restored.retryCard(saved, SmartXCheckout(db).load()!!.operationId, terminal.target, null)
             val paid = splits.load()!!
             assertEquals(setOf(1), paid.paid)
             assertTrue(db.sales().history().isEmpty())
@@ -166,7 +166,7 @@ class SplitPaymentRepositoryTest {
             assertNotNull(ready().terminalOperation)
             assertFalse(model.state.value.canRetryCard)
             assertTrue(db.sales().history().isEmpty())
-            withContext(Dispatchers.Main) { model.checkTerminal() }
+            withContext(Dispatchers.Main) { model.reconcileSplit(false, retryCard = true) }
             val sale = ready().completed!!.second
             assertEquals(listOf("SALE", "OPERATION_ID"), terminal.commands)
             assertEquals(4000L, sale.payment.cash)

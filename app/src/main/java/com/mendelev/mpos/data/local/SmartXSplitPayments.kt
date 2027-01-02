@@ -232,20 +232,38 @@ internal class SmartXSplitPayments(private val db: CatalogDatabase, private val 
         sales.commit(saved)
     }
 
-    suspend fun confirmUnpaid(saved: SavedCheckout, operation: String) = operations.withLock {
+    suspend fun retryCard(saved: SavedCheckout, operation: String, target: SmartXTarget, observe: ((SmartXExchange) -> Unit)?) {
+        val attempt = confirmUnpaid(saved, operation, target, observe) ?: return
+        val progress = db.withTransaction { current(saved) }
+        pay(progress, requireNotNull(attempt.splitPartId), target, observe)
+    }
+
+    suspend fun confirmUnpaid(saved: SavedCheckout, operation: String, retryTarget: SmartXTarget? = null,
+        observe: ((SmartXExchange) -> Unit)? = null): SmartXAttempt? = operations.withLock {
         val (progress, attempt) = db.withTransaction { current(saved) to requireNotNull(attempts.load()) }
         if (attempt.operationId != operation || attempt.splitPartId == null) uncertain()
+        if (retryTarget != null && (attempt.method != "card" || attempt.target != retryTarget)) uncertain()
         val uuid = attempt.chequeId
         if (uuid == null) {
-            val result = saleStatus(progress, attempt)
-            if (result is SmartXResult.Confirmed) return@withLock finishSale(progress, attempt, result)
+            val result = saleStatus(progress, attempt, observe)
+            if (result is SmartXResult.Confirmed) {
+                finishSale(progress, attempt, result)
+                return@withLock null
+            }
             if (result !is SmartXResult.Rejected) uncertain()
         } else {
             val cheque = readCheque(attempt.target, uuid)
+            val part = progress.editable().parts.single { it.id == attempt.splitPartId }.payment
+            if (cheque.minor("total") == progress.editable().total && matches(cheque, progress, part) &&
+                progress.paidAmount + part.amount < progress.editable().total) {
+                confirm(progress, attempt, null)
+                return@withLock null
+            }
             if (cheque.minor("total") != progress.editable().total || !matches(cheque, progress, null)) uncertain()
             if (progress.paid.isEmpty()) remove(attempt.target, uuid)
         }
         InstallationGate.write { db.withTransaction { attempts.replace(attempt, null) } }
+        attempt
     }
 
     private suspend fun finishSale(progress: SplitProgress, attempt: SmartXAttempt, result: SmartXResult) {

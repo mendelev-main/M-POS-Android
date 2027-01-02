@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,6 +27,7 @@ import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -33,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import com.mendelev.mpos.core.ui.ActionStyle
 import com.mendelev.mpos.core.ui.MposButton
 import com.mendelev.mpos.core.ui.MposDialog
+import com.mendelev.mpos.core.ui.MposPosIcon
 import com.mendelev.mpos.core.ui.isMposDarkTheme
 
 internal enum class TerminalPaymentStatus(val title: String, val hint: String) {
@@ -58,7 +61,14 @@ internal fun TerminalPaymentDialog(
     onManualCard: (() -> Unit)? = null
 ) {
     MposDialog("Оплата через терминал", onClose, closable = true, maxWidth = 420.dp,
-        header = { Text("Оплата через терминал", style = MaterialTheme.typography.titleMedium) }) {
+        header = {
+            Text("Оплата через терминал", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            if (onJson != null) {
+                IconButton(onClick = onJson, modifier = Modifier.semantics { contentDescription = "Посмотреть JSON" }) {
+                    MposPosIcon("settings", Modifier.size(24.dp))
+                }
+            }
+        }) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             TerminalPaymentSignal(status)
         }
@@ -70,7 +80,7 @@ internal fun TerminalPaymentDialog(
             Text(it, Modifier.fillMaxWidth(), style = MaterialTheme.typography.displaySmall, textAlign = TextAlign.Center)
         }
         if (status == TerminalPaymentStatus.Unknown) {
-            Text("Закрытие окна не отменяет платёж. Сверьте списание перед повторной оплатой.",
+            Text(if (onRetry != null) "Перед повтором M‑POS проверит предыдущий платёж." else "Закрытие окна не отменяет платёж.",
                 Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             MposButton("Проверить результат", onCheck, Modifier.fillMaxWidth(), enabled = !busy)
@@ -81,8 +91,6 @@ internal fun TerminalPaymentDialog(
             MposButton("Оплата вручную", onManualCard, Modifier.fillMaxWidth(), enabled = !busy, style = ActionStyle.Outline)
         if (status == TerminalPaymentStatus.Unknown && onUnpaid != null)
             MposButton("Оплата не прошла", onUnpaid, Modifier.fillMaxWidth(), enabled = !busy, style = ActionStyle.Outline)
-        if (onJson != null)
-            MposButton("Посмотреть JSON", onJson, Modifier.fillMaxWidth(), style = ActionStyle.Outline)
         MposButton("Закрыть", onClose, Modifier.fillMaxWidth(), style = ActionStyle.Outline)
     }
 }

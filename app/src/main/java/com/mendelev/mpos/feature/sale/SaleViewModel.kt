@@ -32,10 +32,11 @@ data class SaleUi(val loading: Boolean=true,val autoCommitting: Boolean=false,va
     val paymentEditing: Pair<ReceiptEntity,ReceiptSnapshot>?=null,val paymentEditError: String?=null,val unresolved: SavedCheckout?=null,val split: SplitProgress?=null,val partPreview: SplitPart?=null,val splitUncertain: Boolean=false,val loyaltyBlocked: Boolean=false,val terminalOperation: String?=null,val terminalAmount: Long?=null,val terminalBusy: Boolean=false,val terminalSaleFailure: String?=null,
     val terminalPaidReceipts: Set<String> = emptySet(),
     val terminalMessage: String? = null, val terminalCancelled: Boolean = false,
-    val savingManual: Boolean = false, val manualFailed: Boolean = false, val retryPartId: Long? = null, val splitDialogClosed: Boolean = false) {
+    val savingManual: Boolean = false, val manualFailed: Boolean = false, val retryPartId: Long? = null, val splitDialogClosed: Boolean = false,
+    val pendingCardPartId: Long? = null) {
     val canRetryCard: Boolean
         get() = !loading && !pending && !fatal && completed == null && !manualFailed &&
-            terminalMessage != null && terminalOperation == null &&
+            (terminalMessage != null || terminalOperation != null) &&
             (retryPartId != null || draft?.draft?.parts?.singleOrNull()?.method == "card")
 }
 class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: suspend (WorkspaceSnapshot,Map<String,SaleDiscount>)->WorkspaceSnapshot={work,_->
@@ -105,7 +106,8 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
         if(progress!=null && progress.checkout!=d) error("Сохранённые части не совпадают с оплатой")
         val split=progress ?: d?.takeIf {it.draft.parts.size>1}?.let {SplitProgress(splits.revision(),it,emptySet(),format=2)}
         if(!includeHistory) return@withTransaction SaleUi(loading=false,work=w,shift=s,draft=d,draftRevision=checkout.revision(),form=form(d?.draft,w),split=split,
-            completed=repo.unacknowledged()?.let {repo.receipt(it)},terminalOperation=terminal?.operationId,terminalAmount=terminal?.amount,terminalSaleFailure=terminal?.saleFailure)
+            completed=repo.unacknowledged()?.let {repo.receipt(it)},terminalOperation=terminal?.operationId,terminalAmount=terminal?.amount,terminalSaleFailure=terminal?.saleFailure,
+            pendingCardPartId=terminal?.takeIf { it.method == "card" }?.splitPartId)
         val page=historyPage(ReceiptHistoryCursor())
         val history=(page.native+page.web.map {it.summary()}).sortedWith(compareByDescending<ReceiptEntity> {it.createdAt}.thenBy {it.id})
         val snapshots=page.native.mapNotNull {r->runCatching {r.id to ReceiptCodec.decode(r.payload)}.getOrNull()}.toMap()
@@ -113,7 +115,8 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
         val methods=snapshots.mapValues {receiptPaymentLabel(it.value)}+page.web.associate {it.id to it.paymentLabel()}
         SaleUi(loading=false,work=w,shift=s,draft=d,receiptTypes=types,receiptMethods=methods,receiptDiscounts=snapshots.filterValues {it.quote.discount>0}.keys,draftRevision=checkout.revision(),form=form(d?.draft,w),history=history,historyRefunds=db.refunds().forReceipts(page.native.map {it.id}),webHistory=page.web.associateBy {it.id},historyMore=page.more,historyCursor=page.cursor,
             completed=repo.unacknowledged()?.let {repo.receipt(it)},split=split,terminalOperation=terminal?.operationId,terminalAmount=terminal?.amount,terminalSaleFailure=terminal?.saleFailure,
-            terminalPaidReceipts=snapshots.filterValues {it.terminalReceipt!=null}.keys)
+            terminalPaidReceipts=snapshots.filterValues {it.terminalReceipt!=null}.keys,
+            pendingCardPartId=terminal?.takeIf { it.method == "card" }?.splitPartId)
     }
     private fun splitOperation(block: suspend ()->Unit) {
         if(state.value.pending || state.value.splitUncertain || state.value.unresolved!=null) return
@@ -394,7 +397,8 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
         runTerminal {
             val target = smartXTarget(SmartXIntegration.CARD)
                 ?: throw CatalogFailure("smartx", "Оплата картой через терминал отключена в сетевых настройках")
-            smartX.start(saved, target, observe = observer(saved))
+            if (ui.terminalOperation != null) smartX.retryCard(saved, target, ui.terminalOperation, observer(saved))
+            else smartX.start(saved, target, observe = observer(saved))
         }
     }
 
@@ -431,13 +435,16 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
 
     fun reopenSplitPayment() { mutable.update { it.copy(splitDialogClosed = false) } }
 
-    fun reconcileSplit(paid: Boolean) {
+    fun reconcileSplit(paid: Boolean, retryCard: Boolean = false) {
         val ui = state.value
         val saved = ui.split?.checkout ?: return
         val operation = ui.terminalOperation ?: return
-        runTerminal(manual = paid) {
+        runTerminal(manual = paid, partId = ui.pendingCardPartId) {
             if (paid) splitTerminal.confirmManually(saved, operation)
-            else splitTerminal.confirmUnpaid(saved, operation)
+            else if (retryCard) {
+                val target = smartXTarget(SmartXIntegration.CARD) ?: throw CatalogFailure("smartx","Включите оплату картой на терминале")
+                splitTerminal.retryCard(saved, operation, target, observer(saved))
+            } else splitTerminal.confirmUnpaid(saved, operation)
         }
     }
 
@@ -477,7 +484,8 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
                 } else {
                     "Проверьте результат оплаты на терминале"
                 }
-                val retry = partId?.takeIf { id -> next.split?.editable()?.parts?.any { it.id == id && it.payment.method == "card" && !it.paid } == true }
+                val retry = partId?.takeIf { id -> next.terminalOperation == null &&
+                    next.split?.editable()?.parts?.any { it.id == id && it.payment.method == "card" && !it.paid } == true }
                 mutable.value = next.copy(terminalAmount = next.terminalAmount ?: amount, terminalMessage = detail, manualFailed = manual, retryPartId = retry,
                     terminalCancelled = e is CatalogFailure && e.kind == "smartx-cancelled")
             } finally {
