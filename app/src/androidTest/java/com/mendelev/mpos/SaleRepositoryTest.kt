@@ -81,7 +81,7 @@ class SaleRepositoryTest {
         }
     }
 
-    @Test fun retryCardUsesSameCheckoutAndStopsOnUnknownResult(): Unit = runBlocking {
+    @Test fun retryCardPreparesFreshCheckoutAndStopsOnUnknownResult(): Unit = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
         val store = ViewModelStore()
         val terminal = Terminal()
@@ -114,7 +114,8 @@ class SaleRepositoryTest {
             val retry = JSONObject(terminal.salePayload!!)
             assertNotEquals(original.remove("operationId"), retry.remove("operationId"))
             assertEquals(original.toString(), retry.toString())
-            assertEquals(cancelled.draft, declined.draft)
+            assertEquals(cancelled.draft!!.draft, declined.draft!!.draft)
+            assertTrue(declined.draft!!.revision > cancelled.draft!!.revision)
 
             terminal.saleResponse = { SmartXResult.Unknown() }
             withContext(Dispatchers.Main) { model.retryTerminalCard() }
@@ -176,6 +177,74 @@ class SaleRepositoryTest {
         status.remove("uid")
         status.put("payments", org.json.JSONArray().put(JSONObject().put("type", "Cashless").put("sum", "2.00")))
         assertTrue(SmartXProtocol.statusResult(400, status, "first", 200) is SmartXResult.Unknown)
+    }
+
+    @Test fun cancelledCardCanHaveZeroPaymentRowButNeverABankReference() {
+        val row = JSONObject().put("type", "Cashless").put("sum", "0.00")
+        val cancelled = JSONObject().put("type", "SALE").put("resultCode", 440)
+            .put("numberCheck", 0).put("payments", org.json.JSONArray().put(row))
+        assertEquals(SmartXResult.Rejected(440), SmartXProtocol.saleResult(400, cancelled, "123", 200))
+        val status = JSONObject().put("operationId", "original").put("operationType", "Sale")
+            .put("resultCode", 399).put("isSucceed", false).put("payments", org.json.JSONArray().put(row))
+        assertEquals(SmartXResult.Rejected(440), SmartXProtocol.statusResult(200, status, "original", 200))
+        row.put("ref", "bank-ref")
+        assertTrue((SmartXProtocol.saleResult(400, cancelled, "123", 200) as SmartXResult.Unknown).hasPaymentEvidence)
+        assertTrue((SmartXProtocol.statusResult(200, status, "original", 200) as SmartXResult.Unknown).hasPaymentEvidence)
+        row.remove("ref")
+        row.put("sum", "2.00")
+        assertTrue(SmartXProtocol.statusResult(200, status, "original", 200) is SmartXResult.Unknown)
+    }
+
+    @Test fun everyThirdCashReceiptUsesOneSaleAndRecoversMissingResponse(): Unit = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        val store = ViewModelStore()
+        val terminal = Terminal()
+        val config = SmartXConfiguration(terminal.target, setOf(SmartXIntegration.CASH), cashSendEvery = 3)
+        val sales = SaleRepository(db)
+        try {
+            seed(db)
+            val model = withContext(Dispatchers.Main) {
+                ViewModelProvider(store, object : ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                        SaleViewModel(db, smartXTarget = { config.target.takeIf { _ -> it in config.integrations } },
+                            cashTerminalDefault = { config.sendNextCashSale(sales.completedCashSales()) },
+                            terminal = terminal) as T
+                })[SaleViewModel::class.java]
+            }
+            suspend fun settled() = withTimeout(20_000) { model.state.first { !it.loading && !it.pending } }
+            settled()
+            val work = WorkspaceRepository(db)
+            for (index in 1..4) {
+                if (index > 1) {
+                    work.cart(CartAction.Add("p", 1, emptySet(), null, "line-$index"), "add-$index", work.snapshot().cart.sessionId)
+                    withContext(Dispatchers.Main) { model.open() }
+                    settled()
+                }
+                val send = model.cashTerminalDefault()
+                assertEquals(index == 3, send)
+                terminal.saleResponse = { SmartXResult.Unknown() }
+                withContext(Dispatchers.Main) {
+                    model.edit { it.copy(given = "5") }
+                    model.payCash(send)
+                }
+                val result = settled()
+                assertNotNull(result.terminalMessage ?: result.message, result.completed)
+                val receipt = result.completed!!.second
+                assertEquals(if (send) "3192" else null, receipt.terminalReceipt)
+                assertEquals(300L, receipt.payment.parts.single().change)
+                assertEquals(index.toLong(), sales.completedCashSales())
+                withContext(Dispatchers.Main) { model.finish {} }
+                settled()
+            }
+            assertEquals(1, terminal.charges)
+            assertEquals(1, terminal.checks)
+            assertEquals(800L, ShiftRepository(db).snapshot().currentCash)
+            assertEquals("6", db.catalog().balance("p")!!.quantity)
+        } finally {
+            withContext(Dispatchers.Main) { store.clear() }
+            db.close()
+        }
     }
 
     @Test fun retryMissingChequeButNeverRepeatEvidenceOfPayment(): Unit = runBlocking {

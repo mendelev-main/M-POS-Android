@@ -49,7 +49,8 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui
     val admin by com.mendelev.mpos.core.access.Administration.session.state.collectAsStateWithLifecycle()
     val terminalPreview by model.terminalPreview.collectAsStateWithLifecycle()
     val diagnostic by model.terminalDiagnostic.collectAsStateWithLifecycle()
-    val exchange = diagnostic?.takeIf { admin.active && it.generation == admin.generation }?.exchange
+    val exchanges = diagnostic?.takeIf { admin.active && it.generation == admin.generation }?.exchanges.orEmpty()
+    val exchange = exchanges.lastOrNull()
     var showJson by remember(admin.generation, history) { mutableStateOf(false) }
     val printerContext=androidx.compose.ui.platform.LocalContext.current
     val printer=remember {com.mendelev.mpos.print.PrintRuntime.get(printerContext)}
@@ -331,9 +332,11 @@ private fun saleNavigationLocked(ui: SaleUi,refund: RefundUi)=(ui.pending && !ui
         MposButton("Отправить на терминал",model::sendTerminalPreview,Modifier.fillMaxWidth(),enabled=!ui.pending)
     }
     if(showJson && exchange!=null) MposDialog("JSON оплаты через терминал",{showJson=false},maxWidth=760.dp) {
-        TerminalJsonBody(listOf("Отправленный запрос ${exchange.command}" to exchange.request,
-            ("Ответ терминала"+(exchange.http?.let {" · HTTP $it"} ?: "")) to
-                (exchange.response ?: if(ui.terminalBusy) "Ожидаем ответ…" else "JSON-ответ не получен")))
+        TerminalJsonBody(exchanges.flatMap { step ->
+            listOf("Отправленный запрос ${step.command}" to step.request,
+                ("Ответ терминала" + (step.http?.let { " · HTTP $it" } ?: "")) to
+                    (step.response ?: if (ui.terminalBusy && step == exchange) "Ожидаем ответ…" else "JSON-ответ не получен"))
+        })
     }
     if(printing && paid!=null) com.mendelev.mpos.print.ReceiptPrintWindow(paid) {printing=false}
     if(ui.preview!=null && !history && ui.form.mode!="card" && !ui.autoCommitting) MposDialog("Подтверждение оплаты",model::dismissPreview,!ui.pending,wide=true) {

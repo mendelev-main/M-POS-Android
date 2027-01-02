@@ -2858,3 +2858,5 @@ Harness preflight, 37 Python-тестов, JVM, Android lint и сборка deb
 2027-01-02. Для уведомления кассового ящика прошли сборка Kotlin, PrintingTest и TransientMessagesTest. Физическое открытие ящика не проверялось.
 
 2027-01-02 S01/S02. На M_POS_API36 прошли 48 тестов SaleViewModelTest, SaleRepositoryTest и SplitPaymentRepositoryTest. Проверены повтор оплаты после отмены, результат OPERATION_ID с нулевой суммой, код 440, несовпадение операции и признаки оплаты. Терминал имитировался.
+
+2027-01-02. Повтор оплаты картой и сверка наличного SALE. На M_POS_API36 прошли 50 тестов SaleRepositoryTest, SaleViewModelTest и SplitPaymentRepositoryTest. Сценарий с интервалом 3 проверил единственный запрос SALE на третьем чеке, восстановление ответа, сдачу, остатки и кассу. F20 в тестах заменён имитацией терминала.

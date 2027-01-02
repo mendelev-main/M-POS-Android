@@ -13,6 +13,7 @@ import com.mendelev.mpos.smartx.SmartXIntegration
 import com.mendelev.mpos.smartx.SmartXTarget
 import com.mendelev.mpos.smartx.SmartXTerminal
 import com.mendelev.mpos.smartx.SmartXExchange
+import com.mendelev.mpos.smartx.SmartXOpenTrace
 import com.mendelev.mpos.core.access.AdminAuthorization
 import com.mendelev.mpos.core.access.Administration
 import kotlinx.coroutines.*
@@ -51,7 +52,7 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
     private var cancellingCard = false
     private val mutable=MutableStateFlow(SaleUi());val state=mutable.asStateFlow()
     internal data class TerminalPreview(val checkout: SavedCheckout, val target: SmartXTarget, val json: String, val permit: AdminAuthorization)
-    internal data class TerminalDiagnostic(val generation: Long, val exchange: SmartXExchange)
+    internal data class TerminalDiagnostic(val generation: Long, val exchanges: List<SmartXExchange>)
     private val pendingInspection = MutableStateFlow<TerminalPreview?>(null)
     internal val terminalPreview = pendingInspection.asStateFlow()
     private val lastExchange = MutableStateFlow<TerminalDiagnostic?>(null)
@@ -207,7 +208,7 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
             runTerminal(partId = id, partAmount = candidate.parts.single { it.id == id }.payment.amount) {
                 val target = smartXTarget(SmartXIntegration.CASH) ?: throw CatalogFailure("smartx","Включите оплату наличными на терминале")
                 val progress = save()
-                splitTerminal.pay(progress, id, target, observer(progress.checkout))
+                splitTerminal.pay(progress, id, target, observer())
             }
         } else splitOperation {
             val progress = save()
@@ -229,7 +230,7 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
             val target = smartXTarget(SmartXIntegration.CARD) ?: throw CatalogFailure("smartx","Включите оплату картой на терминале")
             if (p.checkout.draft.parts.any { it.method == "cash" } && smartXTarget(SmartXIntegration.CASH) != target)
                 throw CatalogFailure("smartx","Для смешанного чека включите оплату наличными на этом же терминале")
-            splitTerminal.pay(p, id, target, observer(p.checkout))
+            splitTerminal.pay(p, id, target, observer())
         }
     }
 
@@ -297,16 +298,22 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
         pendingInspection.value = null
         if (!review.permit.current() || state.value.pending || state.value.draft != review.checkout) return
         runTerminal {
-            smartX.start(review.checkout, review.target, review.json, review.permit, observer(review.checkout))
+            smartX.start(review.checkout, review.target, review.json, review.permit, observer())
         }
     }
 
-    private fun observer(saved: SavedCheckout): ((SmartXExchange) -> Unit)? {
+    private fun observer(): ((SmartXExchange) -> Unit)? {
         val session = Administration.session
         val generation = session.state.value.generation
-        if (saved.draft.parts.none { it.method == "card" } || !session.current(generation)) return null
+        if (!session.current(generation)) return null
         return { exchange ->
-            if (session.current(generation)) lastExchange.value = TerminalDiagnostic(generation, exchange)
+            lastExchange.update { previous ->
+                if (!session.current(generation)) return@update previous
+                val steps = previous?.takeIf { it.generation == generation }?.exchanges.orEmpty()
+                val last = steps.lastOrNull()
+                val completed = last?.http == null && last?.command == exchange.command && last.request == exchange.request
+                TerminalDiagnostic(generation, ((if (completed) steps.dropLast(1) else steps) + exchange).takeLast(8))
+            }
         }
     }
 
@@ -347,11 +354,9 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
                     val command=old?.takeIf {it.sessionId==w.cart.sessionId && it.cartRevision==w.cartRevision && it.shiftId==active.id && it.shiftRevision==s.revision}?.commandId ?: UUID.randomUUID().toString()
                     val d=CheckoutDraft(command,w.cart.sessionId,w.cartRevision,active.id,s.revision,active.actorId,
                         f.discounts.filterKeys {id->w.cart.lines.any {it.id==id}}.filterValues {it.type!="none"}.mapValues {SaleDiscount(it.value.type,it.value.value,it.value.name)},q.delivery,parts)
-                    val saved = if (retry == null) checkout.save(ui.draftRevision,d) else {
-                        if (retry.draft != d || checkout.load() != retry)
-                            throw CatalogFailure("smartx", "Заказ изменился. Откройте оплату заново")
-                        retry
-                    }
+                    if (retry != null && (retry.draft != d || checkout.load() != retry))
+                        throw CatalogFailure("smartx", "Заказ изменился. Откройте оплату заново")
+                    val saved = checkout.save(ui.draftRevision, d)
                     Triple(saved,q,p)
                 }
                 mutable.update {it.copy(draft=prepared.first,draftRevision=prepared.first.revision,preview=prepared.first.takeIf {target==null},loyaltyBlocked=false,autoCommitting=autoCommit,quote=prepared.second,payment=prepared.third)}
@@ -374,7 +379,10 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
                 val terminal = target
                 if (terminal != null) {
                     val saved = checkNotNull(state.value.draft)
-                    runTerminal(prepared = true) { smartX.start(saved, terminal, observe = observer(saved)) }
+                    runTerminal(prepared = true) {
+                        if (retry != null) delay(1_000)
+                        smartX.start(saved, terminal, observe = observer())
+                    }
                 } else if (autoCommit) commit(prepared = true)
             }
         }
@@ -407,11 +415,10 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
             prepare(autoCommit = false, inspection = null, retry = saved)
             return
         }
-        lastExchange.value = null
         runTerminal {
             val target = smartXTarget(SmartXIntegration.CARD)
                 ?: throw CatalogFailure("smartx", "Оплата картой через терминал отключена в сетевых настройках")
-            smartX.retryCard(saved, target, ui.terminalOperation, observer(saved))
+            smartX.retryCard(saved, target, ui.terminalOperation, observer())
         }
     }
 
@@ -419,7 +426,7 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
         val ui = state.value
         val saved = ui.draft ?: return
         if (ui.terminalOperation != null) runTerminal {
-            if (ui.split != null) splitTerminal.check(saved, observer(saved)) else smartX.resume(saved, observer(saved))
+            if (ui.split != null) splitTerminal.check(saved, observer()) else smartX.resume(saved, observer())
         }
     }
 
@@ -474,7 +481,7 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
             if (paid) splitTerminal.confirmManually(saved, operation)
             else if (retryCard) {
                 val target = smartXTarget(SmartXIntegration.CARD) ?: throw CatalogFailure("smartx","Включите оплату картой на терминале")
-                splitTerminal.retryCard(saved, operation, target, observer(saved))
+                splitTerminal.retryCard(saved, operation, target, observer())
             } else splitTerminal.confirmUnpaid(saved, operation)
         }
     }
@@ -490,7 +497,11 @@ class SaleViewModel(private val db: CatalogDatabase,private val verifyLoyalty: s
             terminalAmount = amount, terminalMessage = null, terminalCancelled = false, splitDialogClosed = false, retryPartId = null) }
         terminalJob = viewModelScope.launch {
             try {
-                val next = withContext(Dispatchers.IO) {
+                val diagnostic = observer()
+                val trace = SmartXOpenTrace(active = { diagnostic != null }) { entry, _ ->
+                    diagnostic?.invoke(SmartXExchange(entry.request, entry.http, entry.response, entry.operation))
+                }
+                val next = withContext(Dispatchers.IO + trace) {
                     block()
                     readState(false)
                 }

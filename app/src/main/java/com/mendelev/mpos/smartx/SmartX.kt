@@ -208,6 +208,8 @@ internal object SmartXProtocol {
             hasPaymentEvidence = code == 200 || json.hasPaymentEvidence(),
             detail = if (code == 200) null else json.failureDetail()
         )
+        if (code == 440) return if (json.cancelledWithoutPayment()) SmartXResult.Rejected(code)
+            else unknown.copy(hasPaymentEvidence = true)
         if (code in preflightRejections && !unknown.hasPaymentEvidence) return SmartXResult.Rejected(code)
         if (http != 200 || code != 200 || json.optString("registerNumberSKO") != register ||
             !json.hasExactPayment(amount, method, given, cardAmount = cardAmount))
@@ -226,6 +228,19 @@ internal object SmartXProtocol {
         nonblank("uid") != null || nonblank("numberCheck") != null || nonblank("rrn") != null ||
             optJSONArray("payments")?.length()?.let { it > 0 } == true
 
+    // A cancelled operation can still carry a payment row with a zero amount.
+    private fun JSONObject.cancelledWithoutPayment(): Boolean {
+        if (opt("isSucceed") == true || nonblank("uid") != null || nonblank("rrn") != null ||
+            nonblank("numberCheck")?.let { it != "0" } == true ||
+            optJSONObject("header")?.nonblank("chequeNumber")?.let { it != "0" } == true) return false
+        if (isNull("payments")) return true
+        val payments = optJSONArray("payments") ?: return false
+        return (0 until payments.length()).all { index ->
+            val row = payments.optJSONObject(index) ?: return@all false
+            row.optString("sum").minor() == 0L && row.nonblank("ref") == null
+        }
+    }
+
     fun statusResult(http: Int, json: JSONObject, operation: String, amount: Long, method: String = "card", given: Long? = null,
         cardAmount: Long? = null): SmartXResult {
         val code = json.optInt("resultCode").takeIf { it > 0 }
@@ -240,8 +255,8 @@ internal object SmartXProtocol {
         )
         // A cancelled bank operation may have no fiscal header or a zero total.
         val cancelledByTerminal = code == 440 && json.optString("type") == "OPERATION_ID" && http in listOf(200, 400)
-        val failedSale = http == 200 && matchingSale && failed && (code == null || code == 200 || code == 440)
-        if ((cancelledByTerminal || failedSale) && !unknown.hasPaymentEvidence) {
+        val failedSale = http == 200 && matchingSale && failed && (code == null || code in setOf(200, 399, 440))
+        if ((cancelledByTerminal || failedSale) && json.cancelledWithoutPayment()) {
             if (json.has("operationId") && json.optString("operationId") != operation) return unknown
             if (json.has("operationType") && json.optString("operationType") != "Sale") return unknown
             if (header != null && header.optString("currency", "BYN") != "BYN") return unknown
@@ -266,6 +281,8 @@ internal object SmartXProtocol {
         401, 405 -> "Авторизуйтесь в iKassa на терминале"
         423, 424 -> "Включите встроенную оплату картой в iKassa"
         440 -> "Оплата отменена на терминале"
+        410 -> "В iKassa есть незавершённая продажа. Проверьте её на терминале."
+        499 -> "На терминале уже выполняется операция. Дождитесь её завершения."
         494 -> "iKassa · $operation · 494. Терминал сообщает, что экран заблокирован. Разбудите и разблокируйте экран терминала."
         495 -> "iKassa · $operation · 495. Терминал сообщает, что iKassa не на переднем плане. Откройте экран продажи в iKassa и закройте окна поверх него."
         else -> "iKassa отклонила операцию (код $code)"
