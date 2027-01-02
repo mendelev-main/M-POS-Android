@@ -202,12 +202,13 @@ internal object SmartXProtocol {
     fun saleResult(http: Int, json: JSONObject, register: String, amount: Long, method: String = "card", given: Long? = null,
         cardAmount: Long? = null): SmartXResult {
         val code = json.optInt("resultCode", -1)
-        if (http !in listOf(200, 400) || json.optString("type") != "SALE") return SmartXResult.Unknown()
         val unknown = SmartXResult.Unknown(
             code.takeIf { it > 0 },
-            hasPaymentEvidence = code == 200 || json.hasPaymentEvidence(),
+            hasPaymentEvidence = code == 200 || json.hasPaymentEvidence() || json.opt("isSucceed") == true ||
+                json.optJSONObject("header")?.nonblank("chequeNumber")?.let { it != "0" } == true,
             detail = if (code == 200) null else json.failureDetail()
         )
+        if (http !in listOf(200, 400) || json.optString("type") != "SALE") return unknown
         if (code == 440) return if (json.cancelledWithoutPayment()) SmartXResult.Rejected(code)
             else unknown.copy(hasPaymentEvidence = true)
         if (code in preflightRejections && !unknown.hasPaymentEvidence) return SmartXResult.Rejected(code)
@@ -237,7 +238,7 @@ internal object SmartXProtocol {
         val payments = optJSONArray("payments") ?: return false
         return (0 until payments.length()).all { index ->
             val row = payments.optJSONObject(index) ?: return@all false
-            row.optString("sum").minor() == 0L && row.nonblank("ref") == null
+            row.optString("sum").minor() == 0L && row.nonblank("ref") == null && row.nonblank("rrn") == null
         }
     }
 
@@ -247,21 +248,24 @@ internal object SmartXProtocol {
         val header = json.optJSONObject("header")
         val failed = json.opt("isSucceed") == false
         val matchingSale = json.optString("operationId") == operation && json.optString("operationType") == "Sale"
-        val number = header?.nonblank("chequeNumber")
         val unknown = SmartXResult.Unknown(
             code,
-            hasPaymentEvidence = json.hasPaymentEvidence() || number != null && number != "0" ||
-                json.opt("isSucceed") == true
+            hasPaymentEvidence = !json.cancelledWithoutPayment(),
+            detail = json.failureDetail()
         )
+        // Never allow an unrelated or malformed response to authorize a fresh sale.
+        if (http !in listOf(200, 400) ||
+            json.nonblank("uuid") != null && !matchingSale ||
+            !json.isNull("isSucceed") && json.opt("isSucceed") !is Boolean ||
+            json.nonblank("operationId")?.let { it != operation } == true ||
+            json.nonblank("operationType")?.let { it != "Sale" } == true ||
+            json.nonblank("type")?.let { it !in setOf("OPERATION_ID", "SALE") } == true ||
+            header?.nonblank("currency")?.let { it != "BYN" } == true ||
+            !json.isNull("total") && json.optString("total").minor() !in listOf(0L, amount)
+        ) return unknown.copy(code = null)
         // A cancelled bank operation may have no fiscal header or a zero total.
-        val cancelledByTerminal = code == 440 && json.optString("type") == "OPERATION_ID" && http in listOf(200, 400)
-        val failedSale = http == 200 && matchingSale && failed && (code == null || code in setOf(200, 399, 440))
-        if ((cancelledByTerminal || failedSale) && json.cancelledWithoutPayment()) {
-            if (json.has("operationId") && json.optString("operationId") != operation) return unknown
-            if (json.has("operationType") && json.optString("operationType") != "Sale") return unknown
-            if (header != null && header.optString("currency", "BYN") != "BYN") return unknown
-            val total = json.optString("total").minor()
-            if (!json.isNull("total") && total != 0L && total != amount) return unknown
+        val failedSale = matchingSale && failed && (code == null || code in setOf(200, 399))
+        if ((code == 440 || failedSale) && !unknown.hasPaymentEvidence) {
             return SmartXResult.Rejected(440)
         }
         if (http != 200 || !matchingSale ||

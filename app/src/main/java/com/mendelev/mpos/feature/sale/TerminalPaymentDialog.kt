@@ -80,7 +80,7 @@ internal fun TerminalPaymentDialog(
             Text(it, Modifier.fillMaxWidth(), style = MaterialTheme.typography.displaySmall, textAlign = TextAlign.Center)
         }
         if (status == TerminalPaymentStatus.Unknown) {
-            Text(if (onRetry != null) "Повторяйте оплату, только если списания не было." else "Закрытие окна не отменяет платёж.",
+            Text(if (onRetry != null) "Проверьте чек на терминале. Нажимая «Повторить попытку», вы подтверждаете, что списания не было." else "Закрытие окна не отменяет платёж.",
                 Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (onCheck != null) MposButton("Проверить результат", onCheck, Modifier.fillMaxWidth(), enabled = !busy)

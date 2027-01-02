@@ -259,6 +259,54 @@ class SaleRepositoryTest {
         }
     }
 
+    @Test fun cashierRetryAfterInconclusiveLookupSendsOneNewSale(): Unit = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
+        val store = ViewModelStore()
+        val terminal = Terminal()
+        try {
+            seed(db, PaymentInput("card", 200))
+            val model = withContext(Dispatchers.Main) {
+                ViewModelProvider(store, object : ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                        SaleViewModel(db, smartXTarget = { terminal.target }, terminal = terminal) as T
+                })[SaleViewModel::class.java]
+            }
+            suspend fun settled() = withTimeout(20_000) { model.state.first { !it.loading && !it.pending } }
+            settled()
+            terminal.saleResponse = { SmartXResult.Unknown(399) }
+            withContext(Dispatchers.Main) { model.payCard() }
+            val first = checkNotNull(settled().terminalOperation)
+            val reply = JSONObject().put("type", "OPERATION_ID").put("resultCode", 399)
+            terminal.saleResponse = { SmartXResult.Confirmed(terminal.evidence) }
+            for (code in listOf(410, 489, 499)) {
+                terminal.statusResponse = SmartXProtocol.statusResult(400, reply.put("resultCode", code), first, 200)
+                withContext(Dispatchers.Main) { model.retryTerminalCard() }
+                assertEquals(first, settled().terminalOperation)
+                assertEquals(1, terminal.charges)
+            }
+            reply.put("resultCode", 399).put("operationId", "another")
+            terminal.statusResponse = SmartXProtocol.statusResult(400, reply, first, 200)
+            withContext(Dispatchers.Main) { model.retryTerminalCard() }
+            assertEquals(first, settled().terminalOperation)
+            assertEquals(1, terminal.charges)
+            reply.remove("operationId")
+            terminal.statusResponse = SmartXProtocol.statusResult(400, reply, first, 200)
+            withContext(Dispatchers.Main) {
+                model.retryTerminalCard()
+                model.retryTerminalCard()
+            }
+            assertEquals("3192", settled().completed?.second?.terminalReceipt)
+            assertNotEquals(first, terminal.operation)
+            assertEquals(2, terminal.charges)
+            assertEquals(1, db.sales().history().size)
+            assertEquals("9", db.catalog().balance("p")!!.quantity)
+        } finally {
+            withContext(Dispatchers.Main) { store.clear() }
+            db.close()
+        }
+    }
+
     @Test fun retryMissingChequeButNeverRepeatEvidenceOfPayment(): Unit = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(context, CatalogDatabase::class.java).build()
         val store = ViewModelStore()

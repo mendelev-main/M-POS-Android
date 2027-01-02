@@ -86,16 +86,23 @@ internal class SmartXPayments(
         }
         if (retryTarget != null) {
             if (result == null) throw CatalogFailure("smartx", "Нет ответа терминала. Проверьте исходную оплату перед повтором")
-            if (result is SmartXResult.Unknown && result.code != 427) {
+            // Only a cashier action can release an inconclusive lookup. Never replay SALE automatically.
+            if (result is SmartXResult.Unknown && result.code !in setOf(399, 427, 488)) {
                 rememberUnknown(saved, attempt, result)
                 val reason = when (result.code) {
                     410, 499 -> SmartXProtocol.problem(result.code, "SALE")
-                    else -> "Терминал не подтвердил отмену. Проверьте оплату перед повтором."
+                    489 -> "В чеке есть незавершённая оплата. Проверьте её на терминале."
+                    else -> "Не удалось сверить платёж на терминале. Проверьте чек перед повтором." +
+                        (result.code?.let { " Код iKassa $it." } ?: "")
                 }
                 throw CatalogFailure("smartx", reason)
             }
         }
-        val action = if (retryTarget == null) "smartx.payment.closed_unresolved" else "smartx.payment.retry_unpaid"
+        val action = when {
+            retryTarget == null -> "smartx.payment.closed_unresolved"
+            result is SmartXResult.Unknown -> "smartx.payment.retry_unresolved"
+            else -> "smartx.payment.retry_unpaid"
+        }
         releaseAfterCheck(saved, attempt, result, action)
     }
 
